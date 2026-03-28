@@ -1,2 +1,0 @@
-[console_scripts]
-codemesh = codemesh.api.cli:main
