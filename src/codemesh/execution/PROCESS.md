@@ -1,0 +1,320 @@
+# PROCESS
+
+## 本轮推进：workspace 恢复分类补硬（2026-03-28）
+
+### 本轮完成内容
+
+- 在既有 `recovery_action` 之上新增 `WorkspaceRecoveryState`，把 workspace 的恢复语义进一步收成 `live / retryable / manual_intervention / cleanup_ready / finalized` 五类，调用方不必再直接拿 `lifecycle_status` 做流程翻译。
+- metadata / tombstone 额外补出 `manual_resolution_required` 与 `terminal`，让 `merge_blocked / cleaned` 这类状态可以被更机械地消费，而不是继续靠字符串约定。
+- 保持完全向后兼容：历史 metadata 通过 `read_task_workspace_record()` 回填新字段，不要求迁移旧 state。
+
+### 测试结果
+
+- `PYTHONPATH=src .venv/bin/pytest tests/execution/test_workspace.py -q`
+- 结果：`14 passed in 0.11s`
+- `.venv/bin/mypy src/codemesh/execution`
+- 结果：`Success: no issues found in 6 source files`
+
+### 阶段性判断
+
+- 这轮补的不是新流程，而是把“恢复动作”和“恢复状态”拆开：前者回答下一步建议做什么，后者回答当前现场属于哪一类恢复语义。
+- 这样 execution 上层即使不接 CLI / API，也能稳定判断一个 workspace 是还能继续开、可以直接重试、必须人工介入、已经可清理，还是已经彻底终态。
+
+## 本轮推进：workspace 恢复语义显式化（2026-03-28）
+
+### 本轮完成内容
+
+- workspace metadata / tombstone 现在会稳定补出 `recovery_action / openable / retry_safe / cleanup_safe / last_transition_at`，不再只告诉上层“状态是什么”，而会额外告诉上层“下一步安全动作是什么”。
+- 这条恢复语义对 `active / retained / merged / merge_blocked / cleaned` 五类状态都给出了机械化输出，避免 shell / TUI / HTTP 继续把 lifecycle 当自由文本解释。
+- execution 导出面同步补出 `WorkspaceRecoveryAction`，让上层无需硬编码字符串枚举。
+
+### 测试结果
+
+- `PYTHONPATH=src .venv/bin/pytest tests/execution/test_workspace.py -q`
+- 结果：`14 passed in 0.10s`
+
+### 阶段性判断
+
+- execution 这一轮补的是“恢复语义”，不是再包一层新 git 抽象。这样上层终于能稳定回答“现场该留、该开、该重试还是该清理”，而不是继续把复杂度丢给人猜。
+
+## 本轮推进：workspace 生命周期补上恢复语义（2026-03-28）
+
+- `workspace` metadata / tombstone 现在不只记录生命周期状态，还会补 `recovery_action / openable / retry_safe / cleanup_safe / last_transition_at`，上层终于可以机械判断“该打开、该重试、该人工解决，还是已经可以安全清理”。
+- 这轮保持了完全向后兼容：`read_task_workspace_record()` 会对旧 metadata 自动补齐这些字段，不要求历史 state 迁移。
+- 对应单测已补：初始化 metadata、merge blocked、merged、cleaned tombstone、legacy metadata 回填都已覆盖。
+
+## 本轮推进：workspace merge 阻断原因结构化（2026-03-28）
+
+### 本轮完成内容
+
+- `WorkspaceLifecycleStatus` 从最小的 `active / merged / cleaned` 扩成了可区分 `merge_blocked` 的读模型，execution 不再把“保留现场”混成普通异常。
+- 新增 `WorkspaceMergeBlockReason` 与 `mark_task_workspace_merge_blocked()`，把 `project_root_drifted / out_of_scope_changes / target_branch_mismatch / git_merge_failed / invalid_metadata` 这类失败原因结构化写回 workspace 记录。
+- `prepare_task_workspace()` / `merge_task_workspace()` / `cleanup_task_workspace()` 产出的元数据现在统一带 `mergeable / merge_block_reason / merge_block_detail`，上层终于能机械回答“还能不能 merge、为什么不能 merge、最终为什么结束”。
+- 对应 execution 回归已补齐：stale workspace、git merge 失败、目标分支不匹配、手工标记 merge_blocked、cleanup tombstone 都会验证新的生命周期字段。
+
+### 测试结果
+
+- `.venv/bin/ruff check src/codemesh/execution tests/execution/test_workspace.py`
+- 结果：`All checks passed!`
+- `.venv/bin/mypy src/codemesh/execution`
+- 结果：`Success: no issues found in 6 source files`
+- `PYTHONPATH=src .venv/bin/pytest tests/execution/test_workspace.py -q`
+- 结果：`13 passed in 0.11s`
+
+### 阶段性判断
+
+- execution 模块现在不只是“知道 merge 失败了”，而是能稳定表达“为什么失败、工作区该保留还是已收尾、后续还能不能继续 merge”。
+- 这一步补完后，上层 mission/control 与未来 TUI 都可以消费同一份机械状态，不必继续解析异常文本猜语义。
+
+## 本轮推进：executor 错误语义结构化（2026-03-28）
+
+### 本轮完成内容
+
+- `ExecutionReport` 新增 `executor_failure_kind`，把启动失败、非零退出、空 stdout、坏 JSON、坏 envelope、坏 report payload 从纯文本 `blocked_reason` 提升成机器可读分类。
+- `CodexCliRequestEnvelope.scope` 从松散 dict 收成 `CodexCliExecutionScope`，JSON 形状保持兼容，但协议类型不再靠调用方自己猜键名。
+- `CommandCodexExecutor` 现在会尽量把协议错误翻译成受控 `blocked + escalate`，而不是把空 stdout、坏 JSON 一路往上抛。
+- 补齐 execution 回归，覆盖启动失败、非零退出、空 stdout、坏 JSON、坏 envelope、cwd 传递与结构化 scope 传递。
+
+### 测试结果
+
+- `.venv/bin/ruff check src/codemesh/execution tests/execution/test_execution_service.py`
+- 结果：`All checks passed!`
+- `.venv/bin/mypy src/codemesh/execution`
+- 结果：`Success: no issues found in 6 source files`
+- `PYTHONPATH=src .venv/bin/pytest -q tests/execution/test_execution_service.py`
+- 结果：`14 passed in 0.22s`
+
+### 阶段性判断
+
+- `execution` 模块现在开始稳定表达“外部执行器到底怎么坏了”，而不是只留下自然语言错误。
+- 这一步是接真实 Codex executor 前必须先补硬的协议底座。
+
+## 本轮推进：workspace 生命周期显式化（2026-03-28）
+
+### 本轮完成内容
+
+- `workspace` 元数据现在显式记录 `lifecycle_status / workspace_exists / merged_paths / finalized_reason`，不再让上层靠“目录还在不在”猜工作区状态。
+- 新增 `mark_task_workspace()` 与 `read_task_workspace_record()`，execution 自己就能把 workspace 标成 `active / merged / cleaned`，并读取当前记录。
+- `merge_task_workspace()` 成功后会把 workspace 标成 `merged`；`cleanup_task_workspace()` 清理前会先写 tombstone，再删除目录，因此 cleanup 后仍可知道它是一个已经收尾的 workspace。
+- `merge_task_workspace()` 现在还会拒绝重复 merge 一个已完成生命周期的 workspace，避免同一工作区被二次合并。
+
+### 测试结果
+
+- `.venv/bin/ruff check src/codemesh/execution tests/execution/test_workspace.py`
+- 结果：`All checks passed!`
+- `PYTHONPATH=src .venv/bin/pytest -q tests/execution/test_workspace.py`
+- 结果：`12 passed in 0.09s`
+
+### 阶段性判断
+
+- `execution` 模块这轮真正补硬的不是“怎么删目录”，而是“workspace 自己如何表达生命周期”。
+- 这样后续不论是 workflow 自动 cleanup，还是正式 TUI 展示 task 状态，都有了稳定、可读、可测试的底层记录。
+
+## 本轮推进：workspace cleanup 升格为公共 API（2026-03-28）
+
+### 本轮完成内容
+
+- 把原本藏在 `prepare_task_workspace()` 内部的私有清理逻辑提升成正式 `cleanup_task_workspace()` API。
+- 新 API 统一收口 copy workspace 和 git worktree 两种清理路径：copy 直接删目录，git worktree 优先走 `git worktree remove --force`，并可通过 `drop_branch=True` 显式决定是否顺带删除 task branch。
+- 这条清理能力是幂等的：workspace 已不存在时直接返回 `False`，不会把上层生命周期管理拖进异常分支。
+- `prepare_task_workspace()` 在复用同名工作区时，也已改为调用这条公共 API，不再维护一套私有清理分支。
+
+### 测试结果
+
+- `PYTHONPATH=src .venv/bin/pytest tests/execution/test_workspace.py -q`
+- 结果：待主线程集成验收
+
+### 阶段性判断
+
+- `execution` 模块现在不只会“创建/合并工作区”，也开始明确承担“如何安全收尾工作区”的职责。
+- 剩余风险不在 cleanup API 本身，而在上层 workflow 何时调用、失败后保留多久、以及是否在 merge 成功后自动 drop branch 的产品策略。
+
+## 本轮推进：execution 测试与仓库级 lint 收口（2026-03-28）
+
+### 本轮完成内容
+
+- 收整 `tests/execution/test_execution_service.py` 与 `tests/execution/test_workspace.py` 的长行、git stub 断言和路径变量组织。
+- execution 行为本身没有变化，但测试现在更明确地区分了 copy workspace、git worktree 和 merge 冲突三类路径。
+
+### 测试结果
+
+- `.venv/bin/ruff check src tests`
+- 结果：`All checks passed!`
+- `PYTHONPATH=src .venv/bin/pytest tests/execution/test_execution_service.py tests/execution/test_workspace.py -q`
+- 结果：通过
+- `PYTHONPATH=src .venv/bin/pytest -q`
+- 全量结果：`170 passed in 3.61s`
+
+### 阶段性判断
+
+- `execution` 模块现在不只是功能测试存在，测试文件本身的工程质量也被收口到了可持续维护的状态。
+
+## 本轮推进：正式执行协议进入公共运行时（2026-03-28）
+
+### 本轮完成内容
+
+- `CodexCliExecutor` 不再只是 execution 模块里的一个备用类；CLI/runtime 现在已经能通过 `executor_protocol=codemesh_v1` 真实选中它。
+- `raw_request` 与 `codemesh_v1` 两条外部执行协议现在都被产品面承认，组合根、CLI、SDK 文档口径一致。
+- `httpx` dev 依赖同步补齐，execution 与 API 的全量集成回归终于能在同一套开发依赖下跑通。
+
+### 测试结果
+
+- `PYTHONPATH=src .venv/bin/pytest tests/execution/test_execution_service.py tests/api/test_cli.py tests/app/test_bootstrap.py -q`
+- 结果：`31 passed in 1.04s`
+- `.venv/bin/mypy src`
+- 结果：`Success: no issues found in 49 source files`
+
+### 阶段性判断
+
+- execution 模块现在已经不只是“协议定义好了”，而是“协议已经被上层产品入口真实消费”。
+
+## 本轮推进：git worktree 真正进入 merge 流程（2026-03-28）
+
+### 本轮完成内容
+
+- `merge_task_workspace()` 现在会先读取工作区元数据；复制型 workspace 继续走目录级回写，而 git worktree 会走真实 git merge 路径。
+- git worktree merge 前会检查工作区实际改动是否仍然落在 `owned_paths` 内，避免“合同声明只管一块，branch 却顺手改一片”。
+- 如果工作区里存在已修改内容，会先在 task branch 上 `git add -A -- <owned_paths>` 并提交，再在 `project_root` 当前检出的 `target_branch` 上执行 `git merge --no-ff --no-edit <task-branch>`。
+- 如果目标工程当前分支不是 `target_branch`，或 merge 失败，执行层会抛 `WorkspaceMergeConflictError`，交给上层 workflow 翻译成 `blocked + escalate` 或 `failed + abort`。
+- 新增 execution 单测，覆盖 git worktree merge 成功路径、“目标分支未检出”阻断路径，以及 git merge 失败后的 `merge --abort`。
+
+### 实现说明
+
+- 这里故意没有偷偷帮用户切换 `project_root` 当前分支。CodeMesh 是外置工具，不该在目标工程里做隐式分支跳转。
+- v1 的务实策略是：`task_branch` 真正用 git 来合并，但要求 `project_root` 当前已经在目标分支上；否则就明确阻断，等上层或人类决策。
+- 这样做比继续“假装是 task branch、实际仍然拷文件”更诚实，也更符合我们对外的产品口径。
+
+### 测试结果
+
+- `PYTHONPATH=src python3 -m pytest tests/execution/test_workspace.py -q`
+- 结果：`8 passed in 0.16s`
+- `PYTHONPATH=src python3 -m pytest tests/missions/test_mission_workflow.py tests/api/test_cli.py tests/api/test_shell.py -q`
+- 结果：`29 passed in 1.05s`
+
+### 阶段性判断
+
+- execution 模块现在终于把 `task_branch` 从“只负责建 worktree 的名字”推进成了“真实 git merge 行为”。
+- 剩余缺口不再是 merge 有没有发生，而是更完整的并发调度、分支生命周期清理和 observability 展示。
+
+## 本轮推进：Codex CLI 协议与 git-aware 工作区（2026-03-28）
+
+### 本轮完成内容
+
+- 新增 `CodexCliExecutor`，把 execution 对外协议正式化为 `codemesh.execution.v1`。
+- `CommandCodexExecutor` 保持兼容：外部命令既可以直接返回 `ExecutionReport`，也可以返回带 `report` 的 envelope。
+- `prepare_task_workspace()` 现在会先检查 `project_root` 是否为 git 仓库；如果是，并且策略允许，就创建 task 级 git worktree/branch；否则自动回退到目录复制模式。
+- 工作区元数据补充了 `workspace_mode` 与 `git_ref`，让上层能知道本次隔离执行到底走了哪条路径。
+- 补齐 execution 单测，覆盖 Codex CLI envelope、包裹式响应、git repo 检测，以及 git worktree 路径。
+
+### 实现说明
+
+- 这里先把“真实 Codex 执行器协议”和“真实 git-aware 隔离执行单元”做成 execution 模块自己的稳定接口，不把复杂度泄漏到上层。
+- git worktree 这一步是“能用则用，不能用就回退”，因为 target project 不一定总是 git 仓库；执行器不应该因为仓库形态不同就直接瘫掉。
+- merge 仍然保持现有的受控行为，不在这一步引入更复杂的 git merge 决策逻辑。
+
+### 测试结果
+
+- `PYTHONPATH=src python3 -m pytest tests/execution -q`
+- 结果：`15 passed in 0.34s`
+
+### 阶段性判断
+
+- execution 模块现在已经不只是“有个通用 command adapter”，而是有了面向 Codex 的正式协议与面向 git 的隔离执行单元。
+- 剩余风险主要在上层接入：workflow/pipeline 还没有根据 `workspace_mode` 做更细的 observability 呈现，也还没把 git worktree 的清理/冲突处理提升成更完整的产品策略。
+
+## 本轮推进：workspace merge 冲突受控化（2026-03-28）
+
+### 本轮完成内容
+
+- `prepare_task_workspace()` 现在会把合同里的 `owned_paths` 一起写进工作区元数据，避免 merge 冲突检测脱离 TaskContract。
+- `merge_task_workspace()` 保持拒绝 stale workspace 的硬边界；但上层 workflow 不再把这个异常裸抛出去。
+- 默认 `conflict_policy=escalate` 时，冲突会被翻译成 `blocked + escalate`；显式 `abort` 时则转成 `failed + abort`。
+- 新增 stale workspace 单测，验证项目根目录漂移后 merge 会被拒绝。
+
+### 实现说明
+
+- 冲突本身不是 bug，静默覆盖才是 bug。
+- `execution` 模块只负责给出明确的冲突信号与工作区元数据，不偷做上层 phase/gate 决策。
+
+### 测试结果
+
+- `PYTHONPATH=src python3 -m pytest tests/execution/test_workspace.py tests/missions/test_mission_workflow.py -q`
+- 结果：`14 passed in 0.28s`
+- `PYTHONPATH=src python3 -m pytest -q`
+- 全量结果：`142 passed in 1.54s`
+
+### 阶段性判断
+
+- `execution` 模块现在不只是“生成工作区和 patch”，也开始稳定地表达 merge 冲突。
+- 下一步真正该做的是把目录级 merge 继续推进成 task branch / isolated worktree，而不是再包装一层新名字。
+
+## 本轮推进：`merge_policy` 开始驱动执行隔离（2026-03-28）
+
+### 本轮完成内容
+
+- `prepare_task_workspace()` 现在会把 `merge_strategy / target_branch / branch_name` 写进工作区元数据，不再只有 mission/task 标识。
+- `MissionWorkflowService.execute_foundation()` 已经开始按 `TaskContract.merge_policy.requires_isolated_workspace` 决定是否真的物化 task workspace。
+- 只有进入隔离工作区的任务才会生成 patch 元数据；关闭隔离时，workflow 会直接使用 `project_root`，并跳过 patch 回填。
+- 补齐 workspace 元数据测试，以及“关闭隔离后退回 project_root”的 workflow 回归测试。
+
+### 实现说明
+
+- 这一步还不是完整的 branch/worktree merge 系统，但它已经让 `merge_policy` 真正开始影响执行路径，而不再只是合同里的漂亮字段。
+- 先把“进不进隔离工作区”做成可观测行为，比空谈更复杂的 merge 抽象有价值。
+
+### 测试结果
+
+- `PYTHONPATH=src python3 -m pytest tests/execution/test_workspace.py tests/missions/test_mission_workflow.py -q`
+- 结果：`11 passed in 0.12s`
+- `PYTHONPATH=src python3 -m pytest -q`
+- 全量结果：`136 passed in 10.36s`
+
+### 阶段性判断
+
+- `execution` 模块现在已经让 `merge_policy` 真实参与执行隔离，而不是只参与合同展示。
+- 下一步要继续做的，不是再写一层模型，而是把 branch/worktree 策略推进到真正的合并与冲突处理。
+
+## 本轮 P0-1 收口：外部命令执行器接缝（2026-03-28）
+
+### 本轮完成内容
+
+- 新增 `CommandCodexExecutor`，把真实执行器接入从“概念”推进为正式协议。
+- 约定 `ExecutionRequest` 通过 stdin 输入，`ExecutionReport` 通过 stdout JSON 返回。
+- 补齐外部命令成功返回与非零退出的测试。
+
+### 实现说明
+
+- `CommandCodexExecutor` 不关心具体外部命令是不是 Codex，只负责收口协议边界。
+- 启动失败或外部命令非零退出时，统一产出 `blocked + escalate` 的 `ExecutionReport`，不让上层自己猜退出语义。
+
+### 测试结果
+
+- `PYTHONPATH=src python3 -m pytest tests/execution/test_execution_service.py -q`，结果 `6 passed in 0.08s`。
+- `PYTHONPATH=src python3 -m pytest -q`，结果 `101 passed in 0.46s`。
+
+### 阶段性判断
+
+- `execution` 模块已经不只有 stub，也具备了接真实执行器的正式协议缝。
+
+## 本轮完成内容
+
+- 创建 `ExecutionRequest`、`ExecutionReport`、`ExecutorMode`、`RetryDirective` 等强类型模型。
+- 创建 `CodexExecutor` 协议、`StubExecutor` 和 `ExecutionService`。
+- 补充 `docs_updated`、`unresolved_risks` 字段，覆盖 worker 完成报告的缺失部分。
+- 补充模块 `README.md`、`PROCESS.md` 与 pytest 测试。
+
+## 实现说明
+
+- `ExecutionRequest` 把 task contract 与执行模式绑定起来。
+- `ExecutionReport` 收口执行状态、改动文件、测试目标与重试指令。
+- `ExecutionReport` 同时记录本轮更新文档和残留风险，避免 worker “绿了就走”。
+- `StubExecutor` 让这一层在真实 Codex 对接前也能被端到端测试。
+- 明确构造期校验通过 `ValidationError` 暴露，执行器运行时错误通过 `ExecutionError` 暴露。
+
+## 测试结果
+
+- `PYTHONPATH=src python3 -m pytest tests/execution -q` 通过，结果 `4 passed`。
+
+## 阶段性判断
+
+- `execution` 已经脱离纯占位，能够为 `qa` 提供稳定输入。

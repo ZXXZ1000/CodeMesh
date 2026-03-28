@@ -1,0 +1,33 @@
+# tui
+
+职责：提供最小可用的 Textual 终端工作台，不改变既有 mission/workflow/execution/qa 核心逻辑，只把现有 `mission_control_service` 能力投影成可交互的 TUI。
+
+输入：
+- `CodeMeshRuntime`
+- `mission_id`
+- 用户在按钮区和命令栏输入的动作
+
+输出：
+- `sidebar + main panel + actions + command output` 四块工作台读面
+- 对 `create/resume/status/inspect/approve/revise/reject/watch/back` 等基本动作的驱动
+
+公共 API：
+- `CodeMeshTuiPresenter`
+- `launch_tui_session`
+
+说明：
+- TUI 复用了现有 shell 的命令语义，但没有反向侵入 `api.shell`。
+- `codemesh start/resume` 仍然保持旧的最小 shell；正式 Textual 入口走 `codemesh tui start|resume ...`。
+- 为了不破坏旧 CLI，Textual 依赖采用惰性导入；只有真正进入 TUI 时才会导入 `textual`。
+
+启动方式：
+- 先执行 `uv sync`
+- 新建 mission：`codemesh tui start "Build a user service" --project-root .`
+- 恢复 mission：`codemesh tui resume <mission_id> --project-root .`
+
+当前工作台：
+- Header：展示 mission/phase/status/gate
+- Sidebar：展示 mission 读面摘要与最近 timeline
+- Main Panel：默认聚焦当前最该看的 gate/task/proposal，可被 `inspect` 覆盖
+- Action：展示可直接触发的命令
+- Command：允许输入 `status / inspect / approve / revise / reject / watch / back / quit`

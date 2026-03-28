@@ -1,0 +1,668 @@
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator, Callable
+from typing import Any, TypeVar, cast
+
+from fastapi import FastAPI, Header, HTTPException, Request, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import StreamingResponse
+
+from codemesh import __version__
+from codemesh.api.schemas import (
+    ArtifactPayloadResponse,
+    GateDecisionRequest,
+    MissionCreateRequest,
+    MissionListResponse,
+    MissionResponse,
+    MissionTimelineResponse,
+    ProposalDecisionRequest,
+    PublicApiResponse,
+)
+from codemesh.api.services import (
+    MissionApiService,
+    MissionRuntime,
+    MissionServiceUnavailableError,
+)
+from codemesh.api.services import (
+    MissionControlError as ApiMissionControlError,
+)
+from codemesh.api.services import (
+    MissionNotFoundError as ApiMissionNotFoundError,
+)
+from codemesh.app import CodeMeshRuntime, build_runtime
+from codemesh.gates import GateDecision, GateName
+from codemesh.missions import MissionControlError as RuntimeMissionControlError
+from codemesh.missions import MissionNotFoundError as RuntimeMissionNotFoundError
+from codemesh.observability import OperationStatus
+
+T = TypeVar("T")
+
+
+PUBLIC_API = (
+    "build_runtime",
+    "MissionControlService",
+    "DecisionService",
+    "PlanningService",
+    "ExecutionService",
+    "QAService",
+    "GovernanceService",
+    "create_app",
+    "main",
+)
+
+
+def create_app(
+    *,
+    runtime: CodeMeshRuntime | MissionRuntime | None = None,
+) -> FastAPI:
+    active_runtime = runtime or build_runtime()
+    app = FastAPI(title="CodeMesh", version=__version__)
+    app.state.runtime = active_runtime
+
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok", "version": __version__}
+
+    @app.get("/meta/public-api", response_model=PublicApiResponse)
+    def public_api() -> PublicApiResponse:
+        return PublicApiResponse(version=__version__, public_api=PUBLIC_API)
+
+    @app.post(
+        "/api/v1/missions",
+        response_model=MissionResponse,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def create_mission(payload: MissionCreateRequest, request: Request) -> MissionResponse:
+        service = _get_mission_service(request)
+        created = _invoke(
+            lambda: service.create_mission(
+                payload.requirement,
+                payload.module,
+                payload.modules,
+            )
+        )
+        return _coerce_mission_response(created)
+
+    @app.get("/api/v1/missions", response_model=MissionListResponse)
+    def list_missions(request: Request) -> MissionListResponse:
+        service = _get_mission_service(request)
+        missions = tuple(_coerce_mission_response(item) for item in _invoke(service.list_missions))
+        return MissionListResponse(missions=missions)
+
+    @app.get("/api/v1/missions/{mission_id}", response_model=MissionResponse)
+    def get_mission(mission_id: str, request: Request) -> MissionResponse:
+        service = _get_mission_service(request)
+        return _coerce_mission_response(_invoke(lambda: service.get_mission(mission_id)))
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/gates/{gate_name}",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_gate_packet(
+        mission_id: str,
+        gate_name: GateName,
+        request: Request,
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(
+                _invoke(lambda: service.get_gate_packet(mission_id, gate_name))
+            ),
+        )
+
+    @app.get("/api/v1/missions/{mission_id}/snapshot", response_model=ArtifactPayloadResponse)
+    def get_mission_snapshot(mission_id: str, request: Request) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(_invoke(lambda: service.get_mission(mission_id))),
+        )
+
+    @app.post(
+        "/api/v1/missions/{mission_id}/gates/{gate_name}/decision",
+        response_model=MissionResponse,
+    )
+    def decide_gate(
+        mission_id: str,
+        gate_name: GateName,
+        payload: GateDecisionRequest,
+        request: Request,
+    ) -> MissionResponse:
+        service = _get_mission_service(request)
+        updated = _invoke(
+            lambda: service.decide_gate(
+                mission_id,
+                GateDecision(
+                    gate=gate_name,
+                    action=payload.action,
+                    comments=payload.comments,
+                    decided_by=payload.decided_by,
+                ),
+            )
+        )
+        return _coerce_mission_response(updated)
+
+    @app.get("/api/v1/missions/{mission_id}/brief", response_model=ArtifactPayloadResponse)
+    def get_mission_brief(mission_id: str, request: Request) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(_invoke(lambda: service.get_brief(mission_id))),
+        )
+
+    @app.get("/api/v1/missions/{mission_id}/cards", response_model=ArtifactPayloadResponse)
+    def get_mission_cards(mission_id: str, request: Request) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(_invoke(lambda: service.get_cards(mission_id))),
+        )
+
+    @app.get("/api/v1/missions/{mission_id}/option-memo", response_model=ArtifactPayloadResponse)
+    def get_option_memo(mission_id: str, request: Request) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(_invoke(lambda: service.get_option_memo(mission_id))),
+        )
+
+    @app.get("/api/v1/missions/{mission_id}/acceptance", response_model=ArtifactPayloadResponse)
+    def get_acceptance(mission_id: str, request: Request) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(_invoke(lambda: service.get_acceptance(mission_id))),
+        )
+
+    @app.get("/api/v1/missions/{mission_id}/governance", response_model=ArtifactPayloadResponse)
+    def get_governance(mission_id: str, request: Request) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(_invoke(lambda: service.get_governance(mission_id))),
+        )
+
+    @app.get("/api/v1/missions/{mission_id}/decision-log", response_model=ArtifactPayloadResponse)
+    def get_decision_log(mission_id: str, request: Request) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(_invoke(lambda: service.get_decision_log(mission_id))),
+        )
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/failure-registry",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_failure_registry(mission_id: str, request: Request) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(_invoke(lambda: service.get_failure_registry(mission_id))),
+        )
+
+    @app.get("/api/v1/missions/{mission_id}/proposals", response_model=ArtifactPayloadResponse)
+    def get_proposals(mission_id: str, request: Request) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(_invoke(lambda: service.get_proposals(mission_id))),
+        )
+
+    @app.get("/api/v1/missions/{mission_id}/artifacts", response_model=ArtifactPayloadResponse)
+    def get_artifact_refs(mission_id: str, request: Request) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(_invoke(lambda: service.get_artifact_refs(mission_id))),
+        )
+
+    @app.get("/api/v1/missions/{mission_id}/task-tree", response_model=ArtifactPayloadResponse)
+    def get_task_tree(mission_id: str, request: Request) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(_invoke(lambda: service.get_task_tree(mission_id))),
+        )
+
+    @app.get("/api/v1/missions/{mission_id}/task-contracts", response_model=ArtifactPayloadResponse)
+    def get_task_contracts(mission_id: str, request: Request) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(_invoke(lambda: service.get_task_contracts(mission_id))),
+        )
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/execution-reports",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_execution_reports(mission_id: str, request: Request) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(_invoke(lambda: service.get_execution_reports(mission_id))),
+        )
+
+    @app.get("/api/v1/missions/{mission_id}/qa-reports", response_model=ArtifactPayloadResponse)
+    def get_qa_reports(mission_id: str, request: Request) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(_invoke(lambda: service.get_qa_reports(mission_id))),
+        )
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/branch-acceptance-reports",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_branch_acceptance_reports(mission_id: str, request: Request) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(
+                _invoke(lambda: service.get_branch_acceptance_reports(mission_id))
+            ),
+        )
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/repository-qa-report",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_repository_qa_report(
+        mission_id: str,
+        request: Request,
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(
+                _invoke(lambda: service.get_repository_qa_report(mission_id))
+            ),
+        )
+
+    @app.get("/api/v1/missions/{mission_id}/operations", response_model=ArtifactPayloadResponse)
+    def get_operations(
+        mission_id: str,
+        request: Request,
+        task_id: str | None = None,
+        status_filter: OperationStatus | None = None,
+        module: str | None = None,
+        trace_id: str | None = None,
+        span_id: str | None = None,
+        parent_span_id: str | None = None,
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(
+                _invoke(
+                    lambda: service.get_operations(
+                        mission_id,
+                        task_id=task_id,
+                        status=status_filter,
+                        module=module,
+                        trace_id=trace_id,
+                        span_id=span_id,
+                        parent_span_id=parent_span_id,
+                    )
+                )
+            ),
+        )
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/operations/summary",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_operations_summary(
+        mission_id: str,
+        request: Request,
+        task_id: str | None = None,
+        module: str | None = None,
+        trace_id: str | None = None,
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(
+                _invoke(
+                    lambda: service.get_operations_summary(
+                        mission_id,
+                        task_id=task_id,
+                        module=module,
+                        trace_id=trace_id,
+                    )
+                )
+            ),
+        )
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/operations/traces",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_operation_traces(
+        mission_id: str,
+        request: Request,
+        task_id: str | None = None,
+        module: str | None = None,
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(
+                _invoke(
+                    lambda: service.get_operation_traces(
+                        mission_id,
+                        task_id=task_id,
+                        module=module,
+                    )
+                )
+            ),
+        )
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/operations/traces/{trace_id}",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_operation_trace_tree(
+        mission_id: str,
+        trace_id: str,
+        request: Request,
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(
+                _invoke(lambda: service.get_operation_trace_tree(mission_id, trace_id))
+            ),
+        )
+
+    @app.get("/api/v1/missions/{mission_id}/workspaces", response_model=ArtifactPayloadResponse)
+    def list_task_workspaces(
+        mission_id: str,
+        request: Request,
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(_invoke(lambda: service.list_task_workspaces(mission_id))),
+        )
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/workspaces/{task_id}",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_task_workspace(
+        mission_id: str,
+        task_id: str,
+        request: Request,
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(
+                _invoke(lambda: service.get_task_workspace(mission_id, task_id))
+            ),
+        )
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/patches/{task_id}",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_patch(
+        mission_id: str,
+        task_id: str,
+        request: Request,
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(_invoke(lambda: service.get_patch(mission_id, task_id))),
+        )
+
+    @app.get("/api/v1/missions/{mission_id}/timeline", response_model=MissionTimelineResponse)
+    def get_timeline(mission_id: str, request: Request) -> MissionTimelineResponse:
+        service = _get_mission_service(request)
+        events = _invoke(lambda: service.get_timeline(mission_id))
+        return MissionTimelineResponse(
+            mission_id=mission_id,
+            events=tuple(_coerce_payload(event) for event in events),
+        )
+
+    @app.get("/api/v1/missions/{mission_id}/events")
+    async def stream_events(
+        mission_id: str,
+        request: Request,
+        last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+    ) -> StreamingResponse:
+        service = _get_mission_service(request)
+        return StreamingResponse(
+            _stream_sse_messages(
+                service=service,
+                mission_id=mission_id,
+                request=request,
+                last_event_id=last_event_id,
+            ),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @app.post(
+        "/api/v1/missions/{mission_id}/proposals/{proposal_id}/decision",
+        response_model=MissionResponse,
+    )
+    def decide_proposal(
+        mission_id: str,
+        proposal_id: str,
+        payload: ProposalDecisionRequest,
+        request: Request,
+    ) -> MissionResponse:
+        service = _get_mission_service(request)
+        updated = _invoke(
+            lambda: service.decide_proposal(
+                mission_id,
+                proposal_id,
+                action=payload.action,
+                comments=payload.comments,
+                decided_by=payload.decided_by,
+            )
+        )
+        return _coerce_mission_response(updated)
+
+    return app
+
+
+def _get_mission_service(request: Request) -> MissionApiService:
+    runtime = getattr(request.app.state, "runtime", None)
+    service = getattr(runtime, "mission_control_service", None)
+    if service is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="runtime.mission_control_service is not configured",
+        )
+    return cast(MissionApiService, service)
+
+
+def _coerce_mission_response(payload: Any) -> MissionResponse:
+    normalized = _coerce_payload(payload)
+    if isinstance(normalized, dict):
+        snapshot = normalized.get("mission_snapshot")
+        if isinstance(snapshot, dict):
+            normalized = snapshot
+        normalized = {
+            key: value
+            for key, value in normalized.items()
+            if key in MissionResponse.model_fields
+        }
+    return MissionResponse.model_validate(normalized)
+
+
+def _coerce_payload(payload: Any) -> Any:
+    try:
+        if hasattr(payload, "model_dump"):
+            return payload.model_dump(mode="python")
+        if isinstance(payload, tuple):
+            return [_coerce_payload(item) for item in payload]
+        if isinstance(payload, list):
+            return [_coerce_payload(item) for item in payload]
+        if isinstance(payload, dict):
+            return {key: _coerce_payload(value) for key, value in payload.items()}
+        return payload
+    except (ApiMissionNotFoundError, RuntimeMissionNotFoundError) as exc:
+        raise _not_found(exc) from exc
+    except MissionServiceUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except (ApiMissionControlError, RuntimeMissionControlError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+
+def _not_found(exc: Exception) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+
+def _invoke(operation: Callable[[], T]) -> T:
+    try:
+        return operation()
+    except (ApiMissionNotFoundError, RuntimeMissionNotFoundError) as exc:
+        raise _not_found(exc) from exc
+    except MissionServiceUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except (ApiMissionControlError, RuntimeMissionControlError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+
+def _build_sse_messages(
+    *,
+    service: MissionApiService,
+    mission_id: str,
+    timeline: tuple[Any, ...] | list[Any],
+    last_event_id: str | None,
+) -> tuple[str, ...]:
+    messages, _ = _resolve_sse_replay(
+        service=service,
+        mission_id=mission_id,
+        timeline=timeline,
+        last_event_id=last_event_id,
+    )
+    return messages
+
+
+def _resolve_sse_replay(
+    *,
+    service: MissionApiService,
+    mission_id: str,
+    timeline: tuple[Any, ...] | list[Any],
+    last_event_id: str | None,
+) -> tuple[tuple[str, ...], int]:
+    normalized_timeline = tuple(timeline)
+    latest_event_id = 0
+    if normalized_timeline:
+        latest_event_id = int(getattr(normalized_timeline[-1], "event_id", 0))
+
+    if last_event_id is None:
+        return tuple(_encode_sse_event(event) for event in normalized_timeline), latest_event_id
+
+    try:
+        cursor = int(last_event_id)
+    except ValueError:
+        return (_encode_snapshot_event(service, mission_id, normalized_timeline),), latest_event_id
+
+    if cursor < 0 or cursor > latest_event_id:
+        return (_encode_snapshot_event(service, mission_id, normalized_timeline),), latest_event_id
+
+    return (
+        tuple(
+            _encode_sse_event(event)
+            for event in normalized_timeline
+            if int(getattr(event, "event_id", 0)) > cursor
+        ),
+        latest_event_id,
+    )
+
+
+async def _stream_sse_messages(
+    *,
+    service: MissionApiService,
+    mission_id: str,
+    request: Request,
+    last_event_id: str | None,
+) -> AsyncIterator[str]:
+    subscription = _invoke(lambda: service.subscribe_events(mission_id))
+    try:
+        timeline = _invoke(lambda: service.get_timeline(mission_id))
+        replay_messages, last_seen_event_id = _resolve_sse_replay(
+            service=service,
+            mission_id=mission_id,
+            timeline=timeline,
+            last_event_id=last_event_id,
+        )
+        for message in replay_messages:
+            yield message
+
+        while True:
+            if await request.is_disconnected():
+                break
+            try:
+                event = await subscription.receive(timeout=0.25)
+            except TimeoutError:
+                continue
+            event_id = int(getattr(event, "event_id", 0))
+            if event_id <= last_seen_event_id:
+                continue
+            last_seen_event_id = event_id
+            yield _encode_sse_event(event)
+    finally:
+        subscription.close()
+
+
+def _encode_snapshot_event(
+    service: MissionApiService,
+    mission_id: str,
+    timeline: tuple[Any, ...],
+) -> str:
+    latest_event_id = 0
+    if timeline:
+        latest_event_id = int(getattr(timeline[-1], "event_id", 0))
+    return _encode_sse_frame(
+        event_id=latest_event_id + 1,
+        event_type="mission:snapshot",
+        payload={
+            "mission": _coerce_payload(_invoke(lambda: service.get_mission(mission_id))),
+            "reason": "gap_too_large",
+        },
+    )
+
+
+def _encode_sse_event(event: Any) -> str:
+    return _encode_sse_frame(
+        event_id=int(event.event_id),
+        event_type=str(event.event_type),
+        payload=_coerce_payload(event.payload),
+    )
+
+
+def _encode_sse_frame(
+    *,
+    event_id: int,
+    event_type: str,
+    payload: Any,
+) -> str:
+    serialized = json.dumps(jsonable_encoder(payload), ensure_ascii=False)
+    return f"id: {event_id}\nevent: {event_type}\ndata: {serialized}\n\n"

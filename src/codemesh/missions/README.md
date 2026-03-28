@@ -1,0 +1,76 @@
+# missions
+
+职责：承载 Mission 的领域模型、状态机与快照逻辑，负责把原始需求与后续阶段性工件串成单一主线。
+
+输入：
+- 原始需求
+- gate 决策
+- 任务树与执行回传事件
+- ArtifactStore 中的 mission 级工件
+
+输出：
+- Mission snapshot
+- Mission timeline events
+- Phase 迁移结果
+- 对外可读的 Mission 级工件引用
+- 可被 API 直接消费的 mission read model
+
+公共 API：
+- `Mission`
+- `MissionEvent`
+- `MissionEventStore`
+- `MissionSnapshot`
+- `MissionArtifactRefs`
+- `MissionRecord`
+- `MissionService`
+- `MissionWorkflowService`
+- `MissionPipelineService`
+- `MissionOrchestrator`
+- `MissionControlService`
+- `build_execution_batches`
+
+当前已落地：
+- `MissionPhase`
+- `MissionStatus`
+- `Mission`
+- `MissionEvent`
+- `MissionEventStore`
+- `MissionSnapshot`
+- `MissionArtifactRefs`
+- `MissionRecord`
+- `MissionService`
+- `MissionWorkflowService`
+- `MissionPipelineService`
+- `MissionOrchestrator`
+- `MissionControlService`
+- `build_execution_batches`
+
+说明：
+- `build_execution_batches(contracts)` 是 `missions` 层独立的依赖批次调度帮助函数。它只消费 `TaskContract.depends_on`，输出稳定排序的批次结构 `((contract_a, contract_b), (contract_c,), ...)`，供上层 workflow 在“同批可并行、跨批必须等待”这条规则下自行决定是否并发执行。
+- 这个调度函数故意不做真实并发、线程池、工作区物化或 merge 策略，只回答“这一刻哪些任务 ready”。这样上层把执行引擎、workspace 生命周期、QA 围栏接进来时，不会把调度规则和副作用耦在一起。
+- 坏输入不会被静默吞掉：缺失依赖会抛 `MissingTaskDependencyError`，环依赖会抛 `CircularTaskDependencyError`，重复 task id 会抛 `DuplicateTaskContractError`。
+- `MissionService` 负责 phase / gate 状态迁移。
+- `MissionWorkflowService` 负责 foundation 级 planning/execution/qa 子流程。
+- `MissionWorkflowService` 现在会按 `TaskContract.merge_policy.requires_isolated_workspace` 决定是否进入 task workspace，并把 patch 产出绑定到隔离执行路径。
+- `MissionWorkflowService` 现在已经正式消费依赖批次调度：`prepare workspace` 保持串行，worker phase 只在“启用了隔离 workspace 且同批 `owned_paths` 不重叠”时并发执行，`merge / cleanup / task QA / artifact attach / branch acceptance / repository QA` 一律回到主线程串行提交。
+- 当合同直接依赖 branch 节点时，workflow 会先把 branch 展开成叶子依赖用于粗粒度 batching，但真正的放行条件仍然是 branch 的 `COMPOSED_PASS`。也就是说，下游任务不会因为“子叶都跑完了”就越过 branch barrier。
+- `MissionWorkflowService` 在隔离工作区 merge 被拒绝时，会按 `conflict_policy` 把任务转成受控结果：默认 `blocked + escalate`，显式 `abort` 时才是 `failed + abort`。无论哪种策略，mission 都会保留在 `executing`，不会再因为未处理异常把整条流程炸掉。
+- `MissionOrchestrator` 负责最小主流程编排。
+- `MissionPipelineService.run_demo()` 现在也遵循同一套执行完成语义：失败时停在 `executing`，成功但带 unresolved risks 时停在 `gate_c`，不再伪造 completed。
+- `MissionControlService` 负责两种控制面：`create_and_run()` 的全自动最小主流程，以及 `create_mission()/decide_gate()` 的分阶段 gate 驱动流程。
+- `MissionControlService` 现在支持 `module` 与 `modules` 两类模块偏好入口，并把显式偏好持久化到 `MissionRecord.planning_modules`，供后续跨进程 `gate / resume` 继续使用。
+- `MissionControlService` 现在支持 Gate A 的增量 revise 重跑：每次 `REVISE` 都会累积历史 comments，并触发一次新的 `brief/cards/option_memo` 收敛；最新结论会前移到 `artifact_refs`，历史版本仍保留在 `artifact_ids`。
+- `MissionControlService` 当前已经能查询 `brief/cards/option_memo/acceptance/governance/decision_log/failure_registry/proposals`，以及 `artifact_refs/task_tree/task_contracts/execution_reports/qa_reports/branch_acceptance_reports`，并提供统一 `get_gate_packet()` 审批包读面。
+- `MissionControlService` 现在还会暴露 `workspace_protocol_enabled()/list_task_workspaces()/get_task_workspace()`，让 CLI/TUI 可以在不越界读 execution 内部目录结构的前提下，读取真实任务工作区生命周期并打开活跃工作区。
+- `list_task_workspaces()` 不再只返回“目录还在”的条目；已 cleanup 的 workspace tombstone 现在也会进入同一读面，调用方可以明确看到 `workspace_exists / lifecycle_status / mergeable / finalized_reason / merge_block_reason`，而不是靠目录是否存在猜测状态。
+- `MissionControlService` 现在写入治理失败记录时，会把 `execution_report / qa_report` 的 artifact id 一起挂进 `failure_registry.artifact_refs`，Gate C 不再只看到脱离上下文的失败摘要。
+- `MissionControlService` 暴露的 `proposal_id` 现在是稳定内容 ID：同一组 `failure refs + unresolved risks` 重复汇总时不会无意义变号。
+- `MissionControlService.get_mission()` 返回 `MissionRecord`，这也是 API `/snapshot` 的后端来源；它不只是一个 `MissionSnapshot`，还带着验收、治理和工件引用视图。
+- `MissionControlService.get_gate_packet()` 返回 `GatePacket`，是 API `/gates/{gate_name}` 和 CLI `gate-package` 的后端来源。
+- `MissionControlService.get_timeline()` 返回按 `event_id` 排序的 `MissionEvent` 元组，支撑 API `/timeline` 与 `/events`。
+- timeline 事件现在会在 payload 里带 `_event_context`，至少统一暴露 `namespace / entity / verb / trace_id`，主流程关键事件还会补 `phase / current_gate / status / task_id / artifact_id`，因此 timeline 开始具备稳定的排障证据链，而不只是字符串日志。
+- `MissionEventStore` 按 mission 维护单调递增的 `event_id`，让 API 层可以实现 `Last-Event-ID` 增量回放，以及在游标失效时退化到 snapshot fallback。
+- Gate A 通过后的主流程现在还会额外发出 `workspace:lifecycle` 事件，把 task workspace 的 `lifecycle_status / workspace_exists / mergeable / merge_block_reason` 接进同一条 timeline，前端不需要再单独猜 execution 私有目录状态。
+- `MissionWorkflowService` 现在会在叶子任务 QA 通过后，以 `codebase_root` 作为 verify 工作目录执行真实 `branch_acceptance` 命令，生成 `branch_acceptance_report`；`ready_for_gate_b` 绑定到这个真实分支级组合验收，而不是只看叶子结果。
+- `MissionWorkflowService` 现在还会执行 scoped repository QA（基于当前 TaskContract 路径集合），写出 `repository_qa_report`，并把结果纳入 `ready_for_gate_b` 判定。
+- `MissionControlService` 现在也负责最小 Gate C 审批流：Gate B 批准后若 governance summary 里存在 proposal，则 mission 停在 `gate_c`；调用 `decide_proposal()` 后才会真正完成。

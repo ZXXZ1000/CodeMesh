@@ -1,0 +1,444 @@
+# PROCESS
+
+## 本轮推进：branch verify 真实接主流程 + trace_id 贯穿任务轨迹（2026-03-28）
+
+### 本轮完成内容
+
+- `_finalize_ready_branches()` 现在会把 `codebase_root` 显式传入 QA branch verify，branch acceptance 不再停留在模块内“会执行，但 workflow 没喂对上下文”的半接入状态。
+- workflow 任务链上的 `execution.task.run`、`qa.task.evaluate`、`execution.workspace.*`、`qa.branch.compose`、`qa.repository.evaluate` 现在都带稳定 `trace_id`，至少能按 `mission:task:<task_id>`、`mission:branch:<branch_id>`、`mission:repository:qa` 聚合。
+- 分支验收记录现在在 operations 里明确暴露 `failed_checks`，后续 TUI/审计页不需要先翻完整 `BranchAcceptanceReport` 才知道失败落在哪条命令。
+- workflow 集成测试新增了真实 branch verify 路径，明确验证“命令真的执行”“working_directory 真的是 `project_root`”“通过后才能 `ready_for_gate_b`”。
+
+### 测试结果
+
+- `PYTHONPATH=src .venv/bin/pytest tests/missions/test_mission_workflow.py -q`
+- 结果：通过
+
+### 阶段性判断
+
+- `missions` 这一层现在对 branch acceptance 的定义已经变成真正的“组合验收”，而不是“等叶子都过了我就顺手标个 PASS”。
+
+## 本轮推进：依赖批次接入 workflow + branch barrier 收硬（2026-03-28）
+
+### 本轮完成内容
+
+- `MissionWorkflowService` 已正式消费 `build_execution_batches()`，不再把 contracts 当作一条平铺串行链路执行。
+- foundation 执行链路现在被明确拆成三段：
+  - `prepare workspace` 串行
+  - `worker phase` 仅在启用了隔离 workspace 且同批 `owned_paths` 不重叠时并发
+  - `merge / cleanup / task QA / artifact attach / branch acceptance / repository QA` 串行提交
+- branch 依赖不再只是文档承诺：workflow 会先把 branch 展开成叶子依赖用于粗粒度 batching，但真正放行仍以 branch acceptance 为准；branch 未 `COMPOSED_PASS` 时，下游任务会直接产出受控 `blocked` 报告，而不是偷偷越过 barrier。
+- 对应回归已经补上两条最关键的新语义：
+  - branch 失败会阻断 branch-dependent task，且不会调用 executor
+  - 启用隔离 workspace 时，同批独立任务的 worker phase 确实会并发运行
+
+### 测试结果
+
+- `.venv/bin/ruff check src tests`
+- 结果：`All checks passed!`
+- `.venv/bin/mypy src`
+- 结果：`Success: no issues found in 53 source files`
+- `PYTHONPATH=src .venv/bin/pytest -q`
+- 结果：`212 passed in 2.64s`
+
+### 阶段性判断
+
+- `missions` 这一层现在已经不只是“有一个纯调度函数”，而是把依赖批次、branch barrier、workspace 隔离和主流程提交语义真正收成了一条安全主干。
+- 剩余缺口也更清楚了：不是再争论要不要并发，而是继续把并发 worktree 生命周期、冲突恢复和真正的 branch verify 合同做深。
+
+## 本轮推进：任务依赖批次调度模型独立落地（2026-03-28）
+
+### 本轮完成内容
+
+- 新增 `scheduler.py`，把“按依赖拓扑分批、同批任务可并行、跨批任务必须等待”收成独立帮助模块，不再要求上层 workflow 自己从平铺拓扑序里反推批次。
+- 新公共 API 为 `build_execution_batches(contracts)`，输入是 `TaskContract` 列表或元组，输出是稳定排序的批次结构 `((contract_a, contract_b), (contract_c,), ...)`。
+- 调度层现在对三类坏输入给出机械失败：
+  - 缺失依赖：`MissingTaskDependencyError`
+  - 循环依赖：`CircularTaskDependencyError`
+  - 重复 task id：`DuplicateTaskContractError`
+- 排序策略显式固定为 `task_id` 稳定顺序，因此同一组 contracts 即使输入顺序被打乱，批次结构也不会轻易漂移。
+
+### 测试结果
+
+- `PYTHONPATH=src .venv/bin/pytest tests/missions/test_scheduler.py -q`
+- 结果：`6 passed in 0.07s`
+- `PYTHONPATH=src .venv/bin/pytest tests/missions/test_scheduler.py tests/planning/test_planning_service.py -q`
+- 结果：`15 passed in 0.07s`
+- 覆盖点：
+  - 独立任务同批
+  - 链式依赖拆批
+  - 菱形依赖分批
+  - 缺失依赖失败
+  - 循环依赖失败
+  - 输入重排后批次顺序稳定
+
+### 阶段性判断
+
+- `missions` 现在已经具备一个可单测、可复用、无副作用的批次调度层。后续 workflow 要接真正并发，只需要消费这个批次输出，在每一批内部决定并发策略；不需要把拓扑推导、坏输入校验和执行器逻辑揉成一团。
+- 剩余风险也很明确：这个模块当前只基于 `TaskContract.depends_on` 调度，不关心 branch 节点，也不处理“任务运行中途失败后的动态重排”。这不是缺陷，而是有意收窄职责，避免把简单问题重新做复杂。
+
+## 本轮推进：operations 证据链 + retained / merge_blocked 生命周期收硬（2026-03-28）
+
+### 本轮完成内容
+
+- `MissionWorkflowService` 现在会把 execution、workspace、QA 的关键动作写入统一 `operations` 记录，和 timeline 并行存在。
+- `MissionControlService` 已把 `operations` 暴露成公共读面，并接入持久化恢复、HTTP `/api/v1/missions/{mission_id}/operations`、CLI `mission inspect <mission_id> operations` 与交互 shell `inspect operations`。
+- mission 侧消费的 workspace 生命周期不再停留在 `active / merged / cleaned`；主流程已经稳定表达 `active / retained / merged / merge_blocked / cleaned`，并保持 `workspace:lifecycle` 事件与 workspace 读面的语义一致。
+- `list_task_workspaces()` 与 `get_task_workspace()` 现在都以生命周期对象为准，而不是继续让上层通过目录存在性自己猜状态。
+
+### 测试结果
+
+- `PYTHONPATH=src .venv/bin/pytest tests/missions/test_mission_workflow.py tests/missions/test_mission_control.py tests/observability/test_service.py -q`
+- 结果：通过
+- `PYTHONPATH=src .venv/bin/pytest -q`
+- 全量结果：`201 passed in 2.52s`
+
+### 阶段性判断
+
+- `missions` 这一层现在已经同时能回答“系统做到哪了”和“系统为什么这样做”。这是后续 TUI 真正可排障的前提，不再只是漂亮的状态页。
+
+## 本轮推进：timeline 事件上下文结构化 + workspace 生命周期入链（2026-03-28）
+
+### 本轮完成内容
+
+- `MissionEventStore` 现在会对所有 timeline 事件补齐 `_event_context`，至少稳定带出 `namespace / entity / verb / trace_id`，不再让调用方只拿到一坨无上下文 payload。
+- `MissionControlService._record_event()` 进一步把 mission 级上下文补进同一结构：关键主流程事件现在会稳定带 `phase / current_gate / status / task_id / artifact_id`。
+- Gate A 通过后的执行链路中，`task:execution_completed`、`task:qa_verdict`、`branch:composed_*`、`repository:qa_verdict` 事件都已经开始写入 artifact 证据与状态上下文。
+- 当启用 workspace protocol 时，missions 层现在还会发出 `workspace:lifecycle` 事件，把 execution 的 `lifecycle_status / workspace_exists / mergeable / merge_block_reason / workspace_mode` 接进统一 timeline。
+
+### 测试结果
+
+- `.venv/bin/ruff check src/codemesh/missions tests/missions/test_events.py tests/missions/test_mission_control.py`
+- 结果：`All checks passed!`
+- `.venv/bin/mypy src/codemesh/missions`
+- 结果：`Success: no issues found in 9 source files`
+- `PYTHONPATH=src .venv/bin/pytest tests/missions/test_events.py tests/missions/test_mission_control.py -q`
+- 结果：`28 passed in 0.23s`
+
+### 阶段性判断
+
+- missions 模块的 timeline 现在更像真正的产品观测面了：同一条事件流里既有状态变化，也有证据定位点和 workspace 生命周期信息。
+- 这一步补完后，后续 CLI/TUI/排障脚本都可以优先消费 timeline 的结构化上下文，而不是继续猜 payload 形状或回头翻源码。
+
+## 本轮推进：workspace tombstone 进入 mission 统一读面（2026-03-28）
+
+### 本轮完成内容
+
+- `MissionControlService.list_task_workspaces()` 不再只枚举仍然存在的工作区目录；同一 mission 下的 cleaned tombstone 现在也会并入统一读面。
+- 这意味着 `missions` 层第一次能稳定回答“这个 task 的 workspace 还活着吗、是否已经清理、为什么结束”，而不是把这类判断继续留给 CLI/TUI 去猜目录状态。
+- shell/status 已经能消费这条读面，把 `workspace_tasks` 显示为 `task_id(lifecycle_status)`；但 `open-workspace` 只对可打开工作区可见，避免把 tombstone 误导成可交互目录。
+- 对应补齐回归：mission 读面会同时返回 active workspace 与 cleaned tombstone，且顺序稳定。
+
+### 测试结果
+
+- `PYTHONPATH=src .venv/bin/pytest tests/missions/test_mission_control.py tests/api/test_shell.py -q`
+- 结果：通过
+- `PYTHONPATH=src .venv/bin/pytest tests/missions/test_mission_control.py tests/api/test_app.py tests/api/test_cli.py tests/api/test_shell.py -q`
+- 结果：`73 passed in 1.34s`
+
+### 阶段性判断
+
+- `missions` 模块的 workspace 读面现在更接近真正产品对象了：活跃目录和历史 tombstone 被统一收进一个稳定接口，后续 TUI 可以直接消费，不需要继续碰 execution 私有文件名规则。
+
+## 本轮推进：executor 协议失败受控化 + retained workspace 读面（2026-03-28）
+
+### 本轮完成内容
+
+- `MissionWorkflowService` / `MissionPipelineService` 现在会把 `ExecutionError` 翻译成受控 `blocked` 报告，而不是让坏 executor 直接中断 mission 主流程。
+- 当隔离 workspace 因 `blocked / failed` 被保留时，missions 主流程会把保留原因写回 workspace lifecycle 记录，不再只留下一个目录让人猜。
+- `MissionControlService.get_task_workspace()` 在目录已被 cleanup 但 tombstone 记录仍在时，会明确说明 workspace 已被清理，而不是统一报“目录不存在”。
+- 对应回归已补上：坏 executor 不再炸 workflow/pipeline，retained workspace 有明确 metadata，cleaned workspace 的错误语义可判。
+
+### 测试结果
+
+- `PYTHONPATH=src .venv/bin/pytest tests/missions/test_mission_workflow.py tests/missions/test_mission_pipeline.py tests/missions/test_mission_control.py -q`
+- 结果：通过
+- `PYTHONPATH=src .venv/bin/pytest -q`
+- 全量结果：`190 passed in 2.70s`
+
+### 阶段性判断
+
+- `missions` 模块现在已经开始稳定吸收 execution 的坏结果，而不是假设下游协议永远正确。
+- 这一步补完后，主流程对“任务为什么停住、workspace 为什么还在/不在”的表达明显更像产品，而不只是内部实现细节。
+
+## 本轮推进：workflow summary 直连事件流与仓库级 QA 读面（2026-03-28）
+
+### 本轮完成内容
+
+- `MissionControlService._advance_after_gate_a()` 现在直接从本轮 `workflow_summary` 的 artifact ids 反序列化 `execution_report / qa_report / branch_acceptance_report / repository_qa_report`，再生成 timeline 事件。
+- 这修掉了一个很真实的时序 bug：之前事件层会在 `MissionRecord.artifact_refs` 更新前去读工件，导致 `task:execution_completed` 和 `repository:qa_verdict` 等事件在 Gate A approve 后丢失。
+- `MissionArtifactRefs` 已正式纳入 `repository_qa_report_id`，Gate B review package 也会带上仓库级 QA 工件，mission 读面终于不需要靠 acceptance summary 去猜 repository verdict。
+- workflow / pipeline 的成功任务清理策略也已经接进主流程：只有隔离工作区 + 成功 + `task_branch` 策略才自动清理，失败和阻断会保留 workspace 现场。
+- `MissionControlService.get_task_workspace()` 现在会在工作区存在 `.codemesh-workspace.json` 时直接回传 `metadata`，因此 workspace 生命周期信息开始进入 mission 读面，而不再只是 execution 目录里的私有实现细节。
+
+### 测试结果
+
+- `PYTHONPATH=src .venv/bin/pytest tests/missions/test_mission_control.py tests/missions/test_mission_workflow.py -q`
+- 结果：通过
+- `PYTHONPATH=src .venv/bin/pytest -q`
+- 全量结果：`178 passed in 2.14s`
+
+### 阶段性判断
+
+- `missions` 模块现在的主流程读写关系更干净了：workflow 产出什么，事件层就消费什么，不再绕回旧快照造成时序漂移。
+
+## 本轮补强：workflow/control 测试命名与断言收口（2026-03-28）
+
+### 本轮完成内容
+
+- 收整 `tests/missions/test_mission_workflow.py` 里的重复测试名和过长断言，把多模块规划与 workspace merge 行为拆成更清晰的单元。
+- 保留原有 mission 语义不变，只把“重复定义同名测试”这种纯工程噪音清掉，避免后续回归结果被测试文件质量拖累。
+
+### 测试结果
+
+- `.venv/bin/ruff check src tests`
+- 结果：`All checks passed!`
+- `PYTHONPATH=src .venv/bin/pytest tests/missions/test_mission_control.py tests/missions/test_mission_workflow.py -q`
+- 结果：通过
+- `PYTHONPATH=src .venv/bin/pytest -q`
+- 全量结果：`170 passed in 3.61s`
+
+### 阶段性判断
+
+- `missions` 模块这轮没有改主流程语义，但把关键回归测试重新收到了可长期维护的状态。
+
+## 本轮补强：Gate A revise 的规划继承链路验收（2026-03-28）
+
+### 本轮完成内容
+
+- 新增回归测试，明确验证 `Gate A revise -> 重算 decision bundle -> 再 approve Gate A` 后，后续 foundation planning 必须继承最新 revise 产出的 `option_memo.modules`。
+- 这条测试故意不只看“memo 变了没有”，而是继续追到 `planning_modules` 和最终生成的 `task_contract.module`，确保人类 revise 真的影响后续架构/任务规划，而不是只改了一份审阅材料。
+
+### 测试结果
+
+- `PYTHONPATH=src .venv/bin/pytest tests/missions/test_mission_control.py -q`
+- 结果：`18 passed in 0.31s`
+- `PYTHONPATH=src .venv/bin/pytest -q`
+- 全量结果：`167 passed in 3.20s`
+
+### 阶段性判断
+
+- `missions` 模块现在对“人类 revise 参与并影响决议/架构生成”这条产品承诺，有了更硬的回归保护。
+
+## 本轮推进：workspace 读面进入 MissionControl（2026-03-28）
+
+### 本轮完成内容
+
+- `MissionControlService` 现在正式承担 workspace 读面：`workspace_protocol_enabled()`、`list_task_workspaces()`、`get_task_workspace()`。
+- 这让 CLI/TUI 可以通过 missions 模块的公共 API 打开任务工作区，而不是越界去猜 execution 目录结构。
+- 同步把模块 README 和项目级文档更新为同一口径：workspace 属于 `state_root` 管理的任务执行资产，不属于目标工程公共 API 的一部分。
+
+### 测试结果
+
+- `PYTHONPATH=src python3 -m pytest tests/api/test_shell.py tests/missions/test_mission_control.py -q`
+- 结果：`26 passed in 0.54s`
+
+### 阶段性判断
+
+- `missions` 模块现在不仅输出 mission 快照和工件，还开始稳定输出“任务工作区在哪里”这类产品级只读信息。
+- 这一步让后续 TUI 的 `open-workspace`、任务导航和人工核查都能建立在同一份读模型上。
+
+## 本轮推进：Gate A revise 增量迭代 + repository QA 接 Gate B（2026-03-28）
+
+### 本轮完成内容
+
+- `MissionControlService` 的 Gate A `REVISE` 现在是增量重跑闭环：会累积历史 revise comments，重算 `mission_brief / viewpoint_cards / option_memo`，并重新打开 Gate A。
+- 每轮重跑的决策工件改为版本化 id（`:rev:<n>`），最新版本写入 `artifact_refs`，历史版本继续保留在 `artifact_ids`，不覆盖。
+- `MissionWorkflowService` 新增 scoped repository QA：基于当前 contracts 的路径集合做仓库级检查，写出 `repository_qa_report`，并将结果纳入 `ready_for_gate_b`。
+- `MissionPipelineService.run_demo()` 同步接入 repository QA 语义，保持和 workflow 一致。
+- 新增事件：`decision:reconverged`、`repository:qa_verdict`，让 timeline 能直接看见“重跑发生了什么”和“仓库级 QA 判定”。
+
+### 测试结果
+
+- `PYTHONPATH=src python3 -m pytest tests/missions/test_mission_workflow.py tests/missions/test_mission_pipeline.py tests/missions/test_mission_control.py -q`
+- 结果：`34 passed in 0.34s`
+
+### 阶段性判断
+
+- Gate A revise 现在不再是“记录意见”，而是“增量输入 -> 重跑决议 -> 生成新结论”的真实闭环。
+- Gate B 准入从“只看 task QA”升级为“task QA + branch acceptance + scoped repository QA”三层组合。
+
+## 本轮推进：demo pipeline 回到主流程语义（2026-03-28）
+
+### 本轮完成内容
+
+- `MissionPipelineService.run_demo()` 现在会消费 `TaskContract.merge_policy`，不再走一条和 workflow 脱节的旧路径。
+- 执行失败时，demo pipeline 会把 mission 留在 `executing`；成功但带 unresolved risks 时，则会停在 `gate_c`，而不是直接 completed。
+- `build_runtime()` 传入的默认执行器现在也会真正影响 demo pipeline，不再只有 control 流程能吃到外部执行器。
+
+### 测试结果
+
+- `PYTHONPATH=src python3 -m pytest tests/missions/test_mission_pipeline.py tests/app/test_bootstrap.py -q`
+- 结果：`6 passed in 0.12s`
+- `PYTHONPATH=src python3 -m pytest -q`
+- 全量结果：`142 passed in 1.54s`
+
+### 阶段性判断
+
+- `missions` 模块现在不再维护两套偷偷分叉的“完成条件”，demo 路径和正式主流程终于重新对齐。
+
+## 本轮推进：mission 把治理失败和执行证据绑回一起（2026-03-28）
+
+### 本轮完成内容
+
+- `MissionControlService._advance_after_gate_b()` 现在会在构建 `failure_registry` 时补上 `artifact_refs`，把每条治理失败回指到对应的 `execution_report / qa_report`。
+- Gate C review package 里的 failure registry 因此不再只是摘要数组，而是可跳回工件证据的读模型。
+- 补齐 mission control 回归，保证这条追溯链在 Gate C 入口仍然成立。
+
+### 测试结果
+
+- `PYTHONPATH=src python3 -m pytest tests/governance/test_governance_service.py tests/missions/test_mission_control.py -q`
+- 结果：`23 passed in 0.20s`
+- `PYTHONPATH=src python3 -m pytest -q`
+- 全量结果：`142 passed in 1.54s`
+
+### 阶段性判断
+
+- `missions` 模块现在不只是拼 governance summary，也开始负责把治理摘要和底层执行证据连起来。
+
+## 本轮推进：workflow 收住 merge 冲突语义（2026-03-28）
+
+### 本轮完成内容
+
+- `MissionWorkflowService` 现在会在 workspace merge 之后再做最终 QA 判定，避免“QA 先通过、merge 后失败”的状态倒挂。
+- 默认 `conflict_policy=escalate` 时，merge 冲突会产出 `blocked + escalate` 的 `execution_report`，对应 `qa_report` 也会 blocked。
+- 显式 `conflict_policy=abort` 时，workflow 会产出 `failed + abort` 的执行结果。
+- mission 在这两类冲突下都会留在 `executing`，`ready_for_gate_b=False`，不会再因为未处理异常把整条主流程打断。
+
+### 测试结果
+
+- `PYTHONPATH=src python3 -m pytest tests/execution/test_workspace.py tests/missions/test_mission_workflow.py -q`
+- 结果：`14 passed in 0.28s`
+- `PYTHONPATH=src python3 -m pytest -q`
+- 全量结果：`142 passed in 1.54s`
+
+### 阶段性判断
+
+- `missions` 模块现在已经把 merge 冲突从“执行层异常”翻译成“主流程可理解的受控状态”。
+- 这一步收稳后，后续再接真正的 task branch / worktree，主流程语义就不会再漂。
+
+## 本轮推进：workflow 开始消费 `merge_policy`（2026-03-28）
+
+### 本轮完成内容
+
+- `MissionWorkflowService.execute_foundation()` 现在会按 `TaskContract.merge_policy.requires_isolated_workspace` 决定是否真的物化 task workspace。
+- 只有进入隔离工作区的任务才会生成 patch 元数据；关闭隔离时，workflow 会直接把 `project_root` 传给执行器。
+- 补齐“关闭隔离回退 project_root”的 workflow 测试，避免后续重构把这层行为再打回纯字段。
+
+### 测试结果
+
+- `PYTHONPATH=src python3 -m pytest tests/missions/test_mission_workflow.py -q`
+- 结果：`9 passed in 0.11s`
+- `PYTHONPATH=src python3 -m pytest -q`
+- 全量结果：`136 passed in 10.36s`
+
+### 阶段性判断
+
+- `missions` 模块现在不只是转 phase 和搬 artifact，也开始真正把执行围栏翻译成运行行为。
+
+## 本轮推进：mission 级模块偏好持久化（2026-03-28）
+
+### 本轮完成内容
+
+- `MissionRecord` 新增 `planning_modules`，显式模块偏好不再只是创建时的一次性参数。
+- `MissionControlService.create_mission()` 现在会记录 `module/modules` 偏好；`decide_gate()` 在 Gate A 后会优先消费这份已持久化的规划输入。
+- `create/start` 与后续跨进程 `gate/resume` 终于消费同一份模块计划，不再依赖调用方手动重复传参。
+
+### 测试结果
+
+- `PYTHONPATH=src python3 -m pytest tests/missions/test_mission_control.py tests/missions/test_persistence.py -q`
+- 结果：`19 passed in 0.28s`
+- `PYTHONPATH=src python3 -m pytest -q`
+- 全量结果：`133 passed in 11.87s`
+
+### 阶段性判断
+
+- `missions` 模块现在不只是管理 phase 和 artifact refs，也开始管理“任务规划输入的持续性”。
+- 这一步收稳后，多模块 planner 才真正从“本进程内的一次调用结果”变成“mission 生命周期内可恢复的真实计划”。
+
+## 本轮 P0-2 收口：统一 Gate 审批包（2026-03-28）
+
+### 本轮完成内容
+
+- `MissionControlService` 新增 `get_gate_packet()`，把 Gate A/B/C 审批输入收口成统一 `GatePacket`。
+- 审批包现在统一带 `review_package`、`artifact_refs`、`decision_history` 和 `allowed_actions`，不再让调用端自己拼 mission 读面。
+- 同步 `missions` 模块 README，明确 `/gates/{gate_name}` 与 CLI `gate-package` 的后端来源就在 `MissionControlService`。
+
+### 测试结果
+
+- `PYTHONPATH=src python3 -m pytest tests/missions/test_mission_control.py -q`，结果 `15 passed in 0.19s`。
+- `PYTHONPATH=src python3 -m pytest -q`，结果 `101 passed in 0.46s`。
+
+### 阶段性判断
+
+- `missions` 模块已经不只是暴露 mission snapshot 和 timeline，还直接承担统一审批包的读模型聚合职责。
+
+## 本轮治理与 Gate C 收口（2026-03-28）
+
+### 本轮完成内容
+
+- 在 `MissionControlService` 中接入 governance proposal 判定：Gate B 后存在 proposal 时停在 `gate_c`，决策 proposal 后再完成 mission。
+- 新增 governance 读接口与 `decide_proposal()` 控制面，并同步到 missions 模块文档。
+
+### 测试结果
+
+- `PYTHONPATH=src python3 -m pytest -q`
+- 结果：`82 passed in 0.34s`
+
+## 本轮文档同步（2026-03-28）
+
+### 本轮完成内容
+
+- 同步 `missions` 模块 README 与项目级说明文档，补齐 `MissionRecord`、`MissionEvent`、`MissionEventStore` 对 snapshot / timeline / SSE 接口的支撑关系。
+- 记录 `MissionControlService.get_timeline()` 的对外读面职责，以及 `MissionEventStore` 按 mission 递增 `event_id` 的约束。
+- 明确 snapshot fallback 不是 missions 模块额外发明的新状态，而是 API 层基于 `MissionRecord + MissionEvent` 做的恢复协议。
+- 本轮只改文档，不修改 `missions` 模块代码。
+
+### 实现说明
+
+- 文档依据来自 `src/codemesh/missions/control.py` 的 `get_mission()/get_timeline()` 读接口、`src/codemesh/missions/events.py` 的事件存储实现，以及 `src/codemesh/missions/models.py` 的 `MissionRecord` 结构。
+- 说明重点放在真实数据结构上：snapshot 背后是 `MissionRecord`，timeline 背后是 `MissionEvent` 序列，而不是客户端自己拼状态。
+
+### 测试结果
+
+- 测试命令：`PYTHONPATH=src python3 -m pytest -q`
+- 说明：当前主流程已验证通过，结果 `82 passed in 0.34s`。
+
+### 阶段性判断
+
+- `missions` 模块文档现在已经把读模型、事件时间线和 API 恢复协议之间的边界讲清楚了。
+
+## 本轮完成内容
+
+- 建立模块目录骨架。
+- 创建 `Mission` / `MissionSnapshot` / `MissionPhase` / `MissionStatus`。
+- 增加 `MissionArtifactRefs` / `MissionRecord`，把 mission 级 read model 结构固定下来。
+- 创建 `MissionService`，提供基础阶段迁移和 Gate 决策应用。
+- 创建 `MissionWorkflowService`、`MissionPipelineService`、`MissionOrchestrator`，把主流程接成可运行链条。
+- 创建 `MissionControlService`，提供 `create_and_run`、`create_mission`、`decide_gate`、`list_missions`、`get_mission` 与 mission 级工件查询能力。
+- 扩展 `MissionControlService` 的工件读取面，补齐 `artifact_refs`、`task_tree`、`task_contracts`、`execution_reports`、`qa_reports`、`branch_acceptance_reports` 查询。
+- 补充模块 `README.md`、`PROCESS.md` 与 pytest 测试。
+
+## 实现说明
+
+- 用不可变 Mission 模型表达状态。
+- 所有阶段变化都通过 `MissionService` 返回新对象，不直接在外部修改 Mission。
+- 先覆盖最重要的主干迁移：创建、开 Gate、应用 Gate A/B 决策、生成 snapshot。
+- 在 missions 层编排 decision -> planning -> execution -> qa -> governance 的最小 demo flow。
+- 通过 `MissionControlService` 复用现有 `ArtifactStore`、`DecisionService`、`PlanningService`、`MissionWorkflowService` 和 `GovernanceService`，把最小主流程产出注册成 API 可消费的内存 read model，而不引入额外持久化。
+- 任务与报告工件查询直接从 `ArtifactStore` 读取并做模型校验，避免 API 层自己猜测 artifact 结构。
+- `create_mission()` 现在停在 `Gate A pending`，`decide_gate()` 再推进后续 planning/execution/governance，避免所有入口都被强行折叠成一次性自动执行。
+- `MissionWorkflowService` 现在会在所有子任务 QA 通过后生成 `branch_acceptance_report`，并把 `ready_for_gate_b` 绑定到分支级组合验收。
+
+## 测试结果
+
+- `PYTHONPATH=src python3 -m pytest tests/missions -q` 通过，结果 `18 passed`。
+
+## 阶段性判断
+
+- 当前已经超过“纯骨架”阶段，具备最小可运行主干。
+- 当前模块已具备最小 end-to-end orchestration 能力。
+- 当前模块也具备了最小 mission registry/query 能力，可以作为 API 层的稳定后端接口。
+- 当前 mission read model 已经不只暴露 mission snapshot，还能暴露规划与执行阶段的关键审计工件。
+- 当前主流程已经从“只有自动跑到底”进化成“可停在 Gate A，再由 gate 决策继续推进”的最小 human-in-the-loop 骨架。
+- 当前已经具备 branch acceptance 执行闭环；workflow 现在会把 `codebase_root` 传给 QA，分支级 `acceptance_checks` 不再是声明式通过，而是真实 verify 命令执行。

@@ -1,0 +1,80 @@
+# execution
+
+职责：承载执行器抽象、执行循环、重试与升级策略，负责把单个任务合同落到代码实现上。
+
+输入：
+- `task_contract`
+- 代码快照
+- 上游摘要上下文
+
+输出：
+- `execution_report`
+- retry 结果
+- escalation 结果
+
+公共 API：
+- `ExecutorFailureKind`
+- `ExecutionRequest`
+- `ExecutionReport`
+- `ExecutionStatus`
+- `ExecutorMode`
+- `RetryDirective`
+- `ExecutionProtocolVersion`
+- `CodexCliExecutionScope`
+- `CodexCliRequestEnvelope`
+- `CodexCliResponseEnvelope`
+- `CodexExecutor`
+- `StubExecutor`
+- `CommandCodexExecutor`
+- `CodexCliExecutor`
+- `ExecutionService`
+- `is_git_repository`
+- `WorkspaceMode`
+- `WorkspaceLifecycleStatus`
+- `WorkspaceMergeBlockReason`
+- `cleanup_task_workspace`
+- `mark_task_workspace`
+- `mark_task_workspace_merge_blocked`
+- `merge_task_workspace`
+- `prepare_task_workspace`
+- `read_task_workspace_record`
+- `write_task_patch`
+
+当前已落地：
+- 强类型执行请求与执行报告
+- `executor_failure_kind` 机器可读错误分类
+- `docs_updated` / `unresolved_risks` 协议字段
+- `StubExecutor`
+- `CommandCodexExecutor`
+- `CodexCliExecutor`
+- `prepare_task_workspace()`：优先在 git 仓库上创建 task 级 worktree/branch，不可用时回退为目录复制模式，并写入工作区元数据
+- `mark_task_workspace()` / `read_task_workspace_record()`：显式写入与读取 workspace 生命周期记录，不再让上层靠“目录还在不在”猜状态
+- `WorkspaceRecoveryAction`：把 workspace 当前最合理的恢复动作显式化为稳定枚举
+- `cleanup_task_workspace()`：安全清理 task workspace；copy 模式直接删目录，git worktree 模式优先走 `git worktree remove`，并可显式选择是否一并删除 task branch
+- `write_task_patch()`：把工作区相对于 `project_root` 的 diff 写到 `.codemesh/patches/<mission>/<task>.patch`
+- `ExecutionService.run()`
+- `WorkspaceMergeConflictError`
+- `merge_task_workspace()`
+
+校验语义：
+- 构造期字段不合法通过 Pydantic `ValidationError` 暴露
+- 执行器返回错误任务结果等运行时问题通过 `ExecutionError` 在 service 层暴露
+- `CommandCodexExecutor` 现在会把启动失败、非零退出、空 stdout、坏 JSON、坏 envelope、坏 report payload 统一翻译成 `blocked` 报告，并写入 `executor_failure_kind`
+- `CommandCodexExecutor` 继续兼容“直接返回 `ExecutionReport` JSON”与“返回 envelope”的两种外部协议
+- `CodexCliExecutor` 使用 `codemesh.execution.v1` 协议，通过 stdin/stdout 发送/接收 envelope，并显式携带结构化 `request + scope`
+- 组合根与 CLI 现在都可以显式选择这两条协议：`executor_protocol=raw_request` 走 `CommandCodexExecutor`，`executor_protocol=codemesh_v1` 走 `CodexCliExecutor`
+- 当 runtime 提供 `workspace_root` 时，workflow/pipeline 已经开始按 `TaskContract.merge_policy.requires_isolated_workspace` 决定是否真的物化 task workspace，再把 `ExecutionRequest.codebase_root` 指向该工作区
+- 工作区元数据现在显式记录 `workspace_mode` 与 `git_ref`，因此上层能够分辨本次执行是 git worktree 还是复制回退
+- 工作区记录现在还显式带 `lifecycle_status / workspace_exists / mergeable / merged_paths / finalized_reason / merge_block_reason / merge_block_detail`，因此 execution 本身就能表达“活跃 / 已合并 / merge 阻断保留现场 / 已清理”的状态迁移
+- 工作区记录现在还会稳定补出 `recovery_action / openable / retry_safe / cleanup_safe / last_transition_at`，因此 execution 不只表达“状态是什么”，还开始表达“下一步安全动作是什么”
+- 工作区记录现在还会补 `recovery_action / openable / retry_safe / cleanup_safe / last_transition_at`，因此 execution 不只知道“现在是什么状态”，还知道“下一步推荐怎么处理”
+- cleanup 时会在 workspace 同级目录留下 tombstone 文件（`<task_id>.codemesh-workspace.finalized.json`），这样即使目录已删，上层仍能知道它是“清理过的 workspace”，不是“从未存在过”
+- `cleanup_task_workspace()` 是幂等的：workspace 不存在时返回 `False`，不会因为重复清理把主流程打炸
+- 当 runtime 同时提供 `patch_root` 时，只有进入隔离工作区的任务才会在执行后生成 patch，并把 `patch_path / patch_empty / patch_changed_files` 回填进 `ExecutionReport`
+- 当隔离工作区准备 merge 回 `project_root` 时，当前实现会先校验 workspace 创建时记录的 `owned_paths` 快照；若 `project_root` 已漂移，则抛出 `WorkspaceMergeConflictError`
+- copy 工作区模式下，merge 仍然是把 `owned_paths` 受控回写到 `project_root`
+- git worktree 模式下，execution 会先检查 workspace 变更是否仍在 `owned_paths` 内，再把变更提交到 task branch，并尝试把该 branch merge 回 `target_branch`
+- 当前 git 自动 merge 的前提是：`project_root` 当前检出的分支必须就是 `target_branch`；否则系统会拒绝自动 merge，交给上层走 `blocked + escalate` 或 `failed + abort`
+- 对 git 仓库的 `task_branch` 策略，`merge_task_workspace()` 现在会走真实 git 路径：先检查工作区实际变更是否仍在 `owned_paths` 内，再把 task worktree 的改动提交到 task branch，并在 `project_root` 当前检出的 `target_branch` 上执行受控 `git merge --no-ff --no-edit`
+- 如果目标工程当前不在 `target_branch`，或者 git merge 失败，execution 层会给出明确阻断，而不是偷偷切换分支或退回文件级覆盖
+- merge 阻断不再只有异常字符串：当前会结构化记录 `project_root_drifted / out_of_scope_changes / target_branch_mismatch / git_merge_failed / invalid_metadata` 等原因，上层可以直接消费这些状态，而不需要解析异常文本
