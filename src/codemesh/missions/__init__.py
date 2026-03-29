@@ -29,6 +29,12 @@ from codemesh.missions.persistence import (
 )
 from codemesh.missions.pipeline import MissionPipelineService
 from codemesh.missions.pipeline import MissionRunResult as MissionPipelineRunResult
+from codemesh.missions.runtime_health import (
+    RuntimeHealthCheck,
+    RuntimeHealthCheckStatus,
+    RuntimeHealthReport,
+    RuntimeHealthSeverity,
+)
 from codemesh.missions.scheduler import (
     CircularTaskDependencyError,
     DuplicateTaskContractError,
@@ -69,6 +75,10 @@ __all__ = [
     "MissionTransitionError",
     "MissionWorkflowService",
     "MissionWorkflowSummary",
+    "RuntimeHealthCheck",
+    "RuntimeHealthCheckStatus",
+    "RuntimeHealthReport",
+    "RuntimeHealthSeverity",
     "TaskInterventionRecord",
     "MissingTaskDependencyError",
     "PersistedMissionState",

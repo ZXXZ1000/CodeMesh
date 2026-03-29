@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from codemesh.artifacts import ArtifactEnvelope, ArtifactNotFoundError, ArtifactStore
@@ -51,6 +52,14 @@ from codemesh.missions.models import (
 )
 from codemesh.missions.orchestrator import MissionOrchestrator
 from codemesh.missions.persistence import MissionStateRepository, PersistedMissionState
+from codemesh.missions.runtime_health import (
+    RuntimeHealthCheck,
+    RuntimeHealthCheckStatus,
+    RuntimeHealthReport,
+    RuntimeHealthSeverity,
+    aggregate_runtime_health_severity,
+    build_runtime_health_guidance,
+)
 from codemesh.missions.service import MissionService
 from codemesh.missions.workflow import MissionWorkflowService
 from codemesh.observability import (
@@ -110,6 +119,7 @@ class MissionControlService:
         default_executor: CodexExecutor | None = None,
         state_repository: MissionStateRepository | None = None,
         workspace_root: str | Path | None = None,
+        project_root: str | Path | None = None,
     ) -> None:
         self._artifact_store = artifact_store
         self._mission_service = mission_service
@@ -136,6 +146,11 @@ class MissionControlService:
         self._workspace_root = (
             Path(workspace_root).expanduser().resolve()
             if workspace_root is not None
+            else None
+        )
+        self._project_root = (
+            Path(project_root).expanduser().resolve()
+            if project_root is not None
             else None
         )
         self._restore_persisted_state()
@@ -366,6 +381,91 @@ class MissionControlService:
             trace_id=trace_id,
         )
         return summary.diagnosis.model_copy(deep=True)
+
+    def get_runtime_health(self, mission_id: str) -> RuntimeHealthReport:
+        mission = self._get_mission_state(mission_id)
+        record = self.get_mission(mission_id)
+        state_root = (
+            self._state_repository.root_dir
+            if self._state_repository is not None
+            else None
+        )
+        state_json_path = (
+            self._state_repository.mission_state_path(mission_id)
+            if self._state_repository is not None
+            else None
+        )
+        operations_jsonl_path = (
+            self._state_repository.mission_operations_path(mission_id)
+            if self._state_repository is not None
+            else None
+        )
+        workspace_root = (
+            self._workspace_root / mission_id
+            if self._workspace_root is not None
+            else None
+        )
+        patch_root = (
+            self._state_repository.mission_patch_dir(mission_id)
+            if self._state_repository is not None
+            else None
+        )
+
+        checks = (
+            self._runtime_check_state_repository(mission_id, state_json_path),
+            self._runtime_check_state_snapshot(
+                mission=mission,
+                state_json_path=state_json_path,
+            ),
+            self._runtime_check_artifact_integrity(
+                mission=mission,
+                record=record,
+            ),
+            self._runtime_check_patch_integrity(
+                mission_id=mission_id,
+                patch_root=patch_root,
+            ),
+            self._runtime_check_workspace_lifecycle(
+                mission_id=mission_id,
+                workspace_root=workspace_root,
+            ),
+            self._runtime_check_operations_export(
+                mission_id=mission_id,
+                operations_jsonl_path=operations_jsonl_path,
+            ),
+        )
+        severity = aggregate_runtime_health_severity(checks)
+        primary_selector, suggested_selectors, suggested_queries = (
+            build_runtime_health_guidance(severity)
+        )
+        summary = self._runtime_health_summary(severity, checks)
+        return RuntimeHealthReport(
+            mission_id=mission_id,
+            severity=severity,
+            summary=summary,
+            project_root=(
+                str(self._project_root)
+                if self._project_root is not None
+                else None
+            ),
+            state_root=str(state_root) if state_root is not None else None,
+            state_json_path=(
+                str(state_json_path)
+                if state_json_path is not None
+                else None
+            ),
+            operations_jsonl_path=(
+                str(operations_jsonl_path)
+                if operations_jsonl_path is not None
+                else None
+            ),
+            workspace_root=str(workspace_root) if workspace_root is not None else None,
+            patch_root=str(patch_root) if patch_root is not None else None,
+            checks=checks,
+            primary_inspect_selector=primary_selector,
+            suggested_inspect_selectors=suggested_selectors,
+            suggested_queries=suggested_queries,
+        )
 
     def get_operation_traces(
         self,
@@ -2217,6 +2317,330 @@ class MissionControlService:
             and decision.action == GateAction.REVISE
             and decision.comments is not None
             and decision.comments.strip()
+        )
+
+    def _runtime_check_state_repository(
+        self,
+        mission_id: str,
+        state_json_path: Path | None,
+    ) -> RuntimeHealthCheck:
+        if self._state_repository is None or state_json_path is None:
+            return RuntimeHealthCheck(
+                check_id="state_repository_configured",
+                status=RuntimeHealthCheckStatus.WARN,
+                severity=RuntimeHealthSeverity.WARNING,
+                detail=(
+                    "runtime started without persistent state repository; "
+                    "resume/recovery across restarts is unavailable"
+                ),
+                recommendation=(
+                    "start runtime with --state-root to persist mission state under "
+                    "<project_root>/.codemesh"
+                ),
+            )
+        if not state_json_path.exists():
+            return RuntimeHealthCheck(
+                check_id="state_file_present",
+                status=RuntimeHealthCheckStatus.FAIL,
+                severity=RuntimeHealthSeverity.CRITICAL,
+                detail=(
+                    f"state snapshot is missing for mission {mission_id!r}: "
+                    f"{state_json_path}"
+                ),
+                recommendation="re-run mission action to force persistence or recover from backup",
+            )
+        return RuntimeHealthCheck(
+            check_id="state_file_present",
+            status=RuntimeHealthCheckStatus.PASS,
+            severity=RuntimeHealthSeverity.HEALTHY,
+            detail=f"state snapshot is present at {state_json_path}",
+        )
+
+    def _runtime_check_state_snapshot(
+        self,
+        *,
+        mission: Mission,
+        state_json_path: Path | None,
+    ) -> RuntimeHealthCheck:
+        if state_json_path is None or not state_json_path.exists():
+            return RuntimeHealthCheck(
+                check_id="state_snapshot_consistency",
+                status=RuntimeHealthCheckStatus.WARN,
+                severity=RuntimeHealthSeverity.WARNING,
+                detail="state snapshot consistency check skipped because state file is unavailable",
+                recommendation="inspect state repository health first",
+            )
+        try:
+            payload = json.loads(state_json_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            return RuntimeHealthCheck(
+                check_id="state_snapshot_consistency",
+                status=RuntimeHealthCheckStatus.FAIL,
+                severity=RuntimeHealthSeverity.CRITICAL,
+                detail=f"state snapshot is invalid JSON: {exc}",
+                recommendation="repair or regenerate state.json before resuming mission",
+            )
+        if not isinstance(payload, dict):
+            return RuntimeHealthCheck(
+                check_id="state_snapshot_consistency",
+                status=RuntimeHealthCheckStatus.FAIL,
+                severity=RuntimeHealthSeverity.CRITICAL,
+                detail="state snapshot payload is not a JSON object",
+                recommendation="repair state.json structure and re-run mission persistence",
+            )
+        persisted_mission = payload.get("mission")
+        if not isinstance(persisted_mission, dict):
+            return RuntimeHealthCheck(
+                check_id="state_snapshot_consistency",
+                status=RuntimeHealthCheckStatus.FAIL,
+                severity=RuntimeHealthSeverity.CRITICAL,
+                detail="state snapshot does not include a valid mission payload",
+                recommendation="repair state.json and ensure mission payload is persisted",
+            )
+        drift_fields: list[str] = []
+        persisted_phase = persisted_mission.get("phase")
+        if persisted_phase != mission.phase.value:
+            drift_fields.append("phase")
+        persisted_status = persisted_mission.get("status")
+        if persisted_status != mission.status.value:
+            drift_fields.append("status")
+        persisted_gate = persisted_mission.get("current_gate")
+        current_gate = mission.current_gate.value if mission.current_gate is not None else None
+        if persisted_gate != current_gate:
+            drift_fields.append("current_gate")
+        if persisted_mission.get("mission_id") != mission.mission_id:
+            drift_fields.append("mission_id")
+        if drift_fields:
+            return RuntimeHealthCheck(
+                check_id="state_snapshot_consistency",
+                status=RuntimeHealthCheckStatus.WARN,
+                severity=RuntimeHealthSeverity.WARNING,
+                detail=(
+                    "state snapshot differs from in-memory mission fields: "
+                    + ", ".join(sorted(drift_fields))
+                ),
+                recommendation="run any mission mutation command to persist latest snapshot",
+            )
+        return RuntimeHealthCheck(
+            check_id="state_snapshot_consistency",
+            status=RuntimeHealthCheckStatus.PASS,
+            severity=RuntimeHealthSeverity.HEALTHY,
+            detail="state snapshot matches in-memory mission phase/status/gate",
+        )
+
+    def _runtime_check_artifact_integrity(
+        self,
+        *,
+        mission: Mission,
+        record: MissionRecord,
+    ) -> RuntimeHealthCheck:
+        reference_ids: list[str] = []
+        refs_payload = record.artifact_refs.model_dump(mode="python")
+        for value in refs_payload.values():
+            if isinstance(value, str):
+                if value:
+                    reference_ids.append(value)
+                continue
+            if isinstance(value, tuple):
+                reference_ids.extend(
+                    item for item in value if isinstance(item, str) and item
+                )
+        missing_refs = sorted(
+            artifact_id
+            for artifact_id in set(reference_ids)
+            if not self._artifact_store.exists(artifact_id)
+        )
+        if missing_refs:
+            preview = ", ".join(missing_refs[:3])
+            if len(missing_refs) > 3:
+                preview += ", ..."
+            return RuntimeHealthCheck(
+                check_id="artifact_reference_integrity",
+                status=RuntimeHealthCheckStatus.FAIL,
+                severity=RuntimeHealthSeverity.CRITICAL,
+                detail=(
+                    f"{len(missing_refs)} artifact reference(s) are missing from artifact store: "
+                    f"{preview}"
+                ),
+                recommendation=(
+                    "restore missing artifacts from persisted state or regenerate mission artifacts"
+                ),
+            )
+        missing_from_snapshot = sorted(set(reference_ids) - set(mission.artifact_ids))
+        if missing_from_snapshot:
+            preview = ", ".join(missing_from_snapshot[:3])
+            if len(missing_from_snapshot) > 3:
+                preview += ", ..."
+            return RuntimeHealthCheck(
+                check_id="artifact_reference_integrity",
+                status=RuntimeHealthCheckStatus.WARN,
+                severity=RuntimeHealthSeverity.WARNING,
+                detail=(
+                    "artifact refs are available but mission snapshot artifact_ids misses "
+                    f"{len(missing_from_snapshot)} item(s): {preview}"
+                ),
+                recommendation=(
+                    "trigger mission persistence to refresh mission_snapshot.artifact_ids"
+                ),
+            )
+        return RuntimeHealthCheck(
+            check_id="artifact_reference_integrity",
+            status=RuntimeHealthCheckStatus.PASS,
+            severity=RuntimeHealthSeverity.HEALTHY,
+            detail=(
+                f"artifact references are consistent ({len(reference_ids)} refs resolved)"
+            ),
+        )
+
+    def _runtime_check_patch_integrity(
+        self,
+        *,
+        mission_id: str,
+        patch_root: Path | None,
+    ) -> RuntimeHealthCheck:
+        reports = self.get_execution_reports(mission_id)
+        patch_reports = tuple(report for report in reports if report.patch_path is not None)
+        if not patch_reports:
+            return RuntimeHealthCheck(
+                check_id="patch_artifact_integrity",
+                status=RuntimeHealthCheckStatus.PASS,
+                severity=RuntimeHealthSeverity.HEALTHY,
+                detail="no patch artifacts recorded for current mission scope",
+            )
+        missing_tasks: list[str] = []
+        outside_patch_root_tasks: list[str] = []
+        for report in patch_reports:
+            patch_path = Path(str(report.patch_path)).expanduser().resolve()
+            if not patch_path.exists():
+                missing_tasks.append(report.task_id)
+                continue
+            if patch_root is not None and not patch_path.is_relative_to(patch_root):
+                outside_patch_root_tasks.append(report.task_id)
+        if missing_tasks:
+            return RuntimeHealthCheck(
+                check_id="patch_artifact_integrity",
+                status=RuntimeHealthCheckStatus.FAIL,
+                severity=RuntimeHealthSeverity.CRITICAL,
+                detail=(
+                    "patch artifact files are missing for tasks: "
+                    + ", ".join(sorted(missing_tasks))
+                ),
+                recommendation="re-run affected tasks to regenerate patch artifacts",
+            )
+        if outside_patch_root_tasks:
+            return RuntimeHealthCheck(
+                check_id="patch_artifact_integrity",
+                status=RuntimeHealthCheckStatus.WARN,
+                severity=RuntimeHealthSeverity.WARNING,
+                detail=(
+                    "patch artifacts exist outside state patch root for tasks: "
+                    + ", ".join(sorted(outside_patch_root_tasks))
+                ),
+                recommendation="align patch storage under state_root/patches/<mission_id>",
+            )
+        return RuntimeHealthCheck(
+            check_id="patch_artifact_integrity",
+            status=RuntimeHealthCheckStatus.PASS,
+            severity=RuntimeHealthSeverity.HEALTHY,
+            detail=f"patch artifacts are readable for {len(patch_reports)} task(s)",
+        )
+
+    def _runtime_check_workspace_lifecycle(
+        self,
+        *,
+        mission_id: str,
+        workspace_root: Path | None,
+    ) -> RuntimeHealthCheck:
+        if workspace_root is None:
+            return RuntimeHealthCheck(
+                check_id="workspace_lifecycle_integrity",
+                status=RuntimeHealthCheckStatus.WARN,
+                severity=RuntimeHealthSeverity.WARNING,
+                detail="workspace protocol is disabled for this runtime",
+                recommendation="start runtime with --state-root to enable workspace lifecycle",
+            )
+        entries = self.list_task_workspaces(mission_id)
+        if not entries:
+            return RuntimeHealthCheck(
+                check_id="workspace_lifecycle_integrity",
+                status=RuntimeHealthCheckStatus.PASS,
+                severity=RuntimeHealthSeverity.HEALTHY,
+                detail="workspace lifecycle has no tracked entries yet",
+            )
+        manual_resolution = [
+            str(entry.get("task_id"))
+            for entry in entries
+            if entry.get("manual_resolution_required") is True
+        ]
+        if manual_resolution:
+            return RuntimeHealthCheck(
+                check_id="workspace_lifecycle_integrity",
+                status=RuntimeHealthCheckStatus.WARN,
+                severity=RuntimeHealthSeverity.WARNING,
+                detail=(
+                    "workspace lifecycle requires manual resolution for tasks: "
+                    + ", ".join(sorted(manual_resolution))
+                ),
+                recommendation="inspect workspaces and apply recover-workspace actions",
+            )
+        return RuntimeHealthCheck(
+            check_id="workspace_lifecycle_integrity",
+            status=RuntimeHealthCheckStatus.PASS,
+            severity=RuntimeHealthSeverity.HEALTHY,
+            detail=f"workspace lifecycle is healthy for {len(entries)} tracked task(s)",
+        )
+
+    def _runtime_check_operations_export(
+        self,
+        *,
+        mission_id: str,
+        operations_jsonl_path: Path | None,
+    ) -> RuntimeHealthCheck:
+        operation_count = len(self.get_operations(mission_id))
+        if operations_jsonl_path is None:
+            return RuntimeHealthCheck(
+                check_id="operations_export_integrity",
+                status=RuntimeHealthCheckStatus.WARN,
+                severity=RuntimeHealthSeverity.WARNING,
+                detail="operations export path is not configured without state repository",
+                recommendation="enable --state-root or inject a custom operation exporter",
+            )
+        if operation_count > 0 and not operations_jsonl_path.exists():
+            return RuntimeHealthCheck(
+                check_id="operations_export_integrity",
+                status=RuntimeHealthCheckStatus.WARN,
+                severity=RuntimeHealthSeverity.WARNING,
+                detail=(
+                    "operations exist in memory but operations.jsonl is missing at "
+                    f"{operations_jsonl_path}"
+                ),
+                recommendation="check exporter wiring and replay mission operations if needed",
+            )
+        if operations_jsonl_path.exists():
+            return RuntimeHealthCheck(
+                check_id="operations_export_integrity",
+                status=RuntimeHealthCheckStatus.PASS,
+                severity=RuntimeHealthSeverity.HEALTHY,
+                detail=f"operations export file exists at {operations_jsonl_path}",
+            )
+        return RuntimeHealthCheck(
+            check_id="operations_export_integrity",
+            status=RuntimeHealthCheckStatus.PASS,
+            severity=RuntimeHealthSeverity.HEALTHY,
+            detail="no operations recorded yet; exporter file is not required",
+        )
+
+    @staticmethod
+    def _runtime_health_summary(
+        severity: RuntimeHealthSeverity,
+        checks: tuple[RuntimeHealthCheck, ...],
+    ) -> str:
+        passed = sum(1 for check in checks if check.status == RuntimeHealthCheckStatus.PASS)
+        warned = sum(1 for check in checks if check.status == RuntimeHealthCheckStatus.WARN)
+        failed = sum(1 for check in checks if check.status == RuntimeHealthCheckStatus.FAIL)
+        return (
+            f"runtime health={severity.value}; "
+            f"pass={passed}, warn={warned}, fail={failed}"
         )
 
     def _restore_persisted_state(self) -> None:

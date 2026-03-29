@@ -22,6 +22,7 @@
 - `MissionSnapshot`
 - `MissionArtifactRefs`
 - `MissionRecord`
+- `RuntimeHealthReport`
 - `MissionService`
 - `MissionWorkflowService`
 - `MissionPipelineService`
@@ -38,6 +39,7 @@
 - `MissionSnapshot`
 - `MissionArtifactRefs`
 - `MissionRecord`
+- `RuntimeHealthReport`
 - `MissionService`
 - `MissionWorkflowService`
 - `MissionPipelineService`
@@ -63,6 +65,7 @@
 - `MissionControlService` 当前已经能查询 `brief/cards/option_memo/acceptance/governance/decision_log/failure_registry/proposals`，以及 `artifact_refs/task_tree/task_contracts/execution_reports/qa_reports/branch_acceptance_reports`，并提供统一 `get_gate_packet()` 审批包读面。
 - `MissionControlService` 新增 `record_task_intervention()` 与 `get_task_interventions()`：`abort_branch` 不再只做 workspace cleanup，而是会生成 mission 级干预记录（`branch_task_id / waived_task_ids / blocked_task_ids`）并触发 Gate B 就绪重评估。
 - `MissionControlService` 现在还会暴露 `workspace_protocol_enabled()/list_task_workspaces()/get_task_workspace()`，让 CLI/TUI 可以在不越界读 execution 内部目录结构的前提下，读取真实任务工作区生命周期并打开活跃工作区。
+- `MissionControlService.get_runtime_health()` 已作为 mission 级诊断读面公开，统一检查 `state.json / operations.jsonl / artifacts / patch / workspace` 一致性，并返回结构化建议动作。
 - `list_task_workspaces()` 不再只返回“目录还在”的条目；已 cleanup 的 workspace tombstone 现在也会进入同一读面，调用方可以明确看到 `workspace_exists / lifecycle_status / mergeable / finalized_reason / merge_block_reason`，而不是靠目录是否存在猜测状态。
 - `MissionControlService` 现在写入治理失败记录时，会把 `execution_report / qa_report` 的 artifact id 一起挂进 `failure_registry.artifact_refs`，Gate C 不再只看到脱离上下文的失败摘要。
 - `MissionControlService` 暴露的 `proposal_id` 现在是稳定内容 ID：同一组 `failure refs + unresolved risks` 重复汇总时不会无意义变号。

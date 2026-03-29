@@ -156,6 +156,7 @@ def build_runtime(
             default_executor=default_executor,
             state_repository=state_repository,
             workspace_root=resolved_workspace_root,
+            project_root=resolved_project_root,
         ),
         mission_service=mission_service,
         mission_orchestrator=mission_orchestrator,

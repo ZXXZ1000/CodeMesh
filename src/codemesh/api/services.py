@@ -97,6 +97,9 @@ class MissionApiService(Protocol):
     def get_task_interventions(self, mission_id: str) -> Any:
         """Return serialized task intervention records for a mission."""
 
+    def get_runtime_health(self, mission_id: str) -> Any:
+        """Return runtime/state consistency diagnostics for one mission."""
+
     def get_operations(
         self,
         mission_id: str,

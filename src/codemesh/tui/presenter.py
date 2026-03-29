@@ -24,6 +24,7 @@ INSPECT_SELECTORS = (
     "qa",
     "qa <task_id>",
     "repository-qa",
+    "runtime-health",
     "workspaces",
     "proposals",
     "proposal <proposal_id>",
@@ -306,6 +307,7 @@ class CodeMeshTuiPresenter:
             self._main_panel_command(),
             self._proposal_inspect_command(),
             "inspect repository-qa",
+            "inspect runtime-health",
             "inspect workspaces",
             "inspect operations-diagnosis",
             "inspect operations-traces",
@@ -444,6 +446,9 @@ class CodeMeshTuiPresenter:
         elif selector in {"repository_qa", "repository-qa", "repository_qa_report"}:
             title = "Repository QA"
             payload = self._service.get_repository_qa_report(self.mission_id)
+        elif selector in {"runtime-health", "runtime_health"}:
+            title = "Runtime Health"
+            payload = self._service.get_runtime_health(self.mission_id)
         elif selector in {"workspaces", "workspace-list", "workspace_list"}:
             title = "Workspaces"
             payload = self._service.list_task_workspaces(self.mission_id)

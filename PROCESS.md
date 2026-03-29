@@ -2,6 +2,35 @@
 
 > 当前口径以顶部最新记录为准。下文出现的 `Phase 1 完成，Phase 2 入口` 等表述，都是对应日期下的历史快照，不代表今天的阶段判断。
 
+## 本轮推进：runtime-health 运行时一致性读面（2026-03-29）
+
+### 完成项
+
+- `MissionControlService` 新增 `get_runtime_health(mission_id)`，正式产出 `RuntimeHealthReport`：
+  - 覆盖 `state_repository/state.json`、状态快照一致性、artifact refs、patch 可读性、workspace 生命周期、operations JSONL 导出六类检查；
+  - 输出统一 `severity`、`checks[]`、`primary_inspect_selector` 与 `suggested_queries`，可直接驱动 CLI/TUI 排障。
+- 对外协议已打通：
+  - HTTP：`GET /api/v1/missions/{mission_id}/runtime-health`
+  - batch CLI：`codemesh mission inspect <mission_id> runtime-health --json`
+  - 交互 shell / Textual TUI：`inspect runtime-health`
+- `MissionStateRepository` 增补 mission 目录路径 helpers（`mission_state_path / mission_operations_path / mission_patch_dir`），避免上层继续拼字符串路径。
+- 根文档与 SDK/API 文档已补齐 `runtime-health` 能力口径；TODO 基线同步到最新全测结果。
+
+### 测试结果
+
+- `uv run ruff check src tests`
+- 结果：`All checks passed!`
+- `uv run mypy src`
+- 结果：`Success: no issues found in 60 source files`
+- `PYTHONPATH=src uv run pytest -q tests/api/test_cli.py tests/api/test_shell.py tests/tui/test_presenter.py tests/api/test_app.py`
+- 结果：`121 passed`
+- `PYTHONPATH=src uv run pytest -q`
+- 结果：`345 passed in 31.13s`
+
+### 阶段性判断
+
+- `P3-2` 从“纯文档讨论”推进到“有可执行诊断读面”的状态：目录协议虽然还未完全物化，但现在已经能机械判断当前运行时是否一致、哪里异常、下一步该看什么。
+
 ## 本轮推进：分支终止联动收口（2026-03-29）
 
 ### 完成项

@@ -53,6 +53,7 @@
 - `codemesh mission proposal <mission_id> <proposal_id> approve --project-root . --json`
 - `codemesh mission gate-package <mission_id> gate_a --project-root . --json`
 - `codemesh mission inspect <mission_id> operations --project-root . --json`
+- `codemesh mission inspect <mission_id> runtime-health --project-root . --json`
 - `codemesh mission inspect <mission_id> operations-summary --project-root . --json`
 - `codemesh mission inspect <mission_id> operations-diagnosis --project-root . --json`
 - `codemesh mission inspect <mission_id> operations-traces --project-root . --json`
@@ -76,7 +77,7 @@ CLI 当前运行时根目录约定：
 - copy workspace 当前会按 `owned_paths` 做目录级回写；git worktree 当前会先把任务改动提交到 task branch，再尝试 merge 回 `target_branch`。为了避免适配层偷偷切换目标工程分支，只有当 `project_root` 当前检出的分支就是 `target_branch` 时，才允许自动 git merge。
 - 对启用了 `task_branch` 隔离且最终成功合并的任务，workflow 会在安全条件成立时自动 cleanup workspace；失败、blocked、冲突任务会保留现场供人工介入。
 - `mission auto/create/drive/show` 的 JSON payload 当前会额外回显 `runtime.project_root / runtime.state_root / runtime.workspace_root / runtime.patch_root`，方便 TUI 和人工核对当前会话绑定的是哪套工程与状态目录。
-- `start / resume`：进入最小长期交互壳；会话内支持 `status / inspect <artifact> / inspect targets / approve / revise <comments> / reject <comments> / approve-all / reject-all / watch [limit] / open-workspace <task_id> / recover-workspace <task_id> <retry|cleanup> [comments...] / help(?) / quit`。shell inspect 同时接受连字符和下划线形式，已支持 `operations-summary`、`operations-diagnosis`、`operations-traces`、`operations_trace <trace_id>`。
+- `start / resume`：进入最小长期交互壳；会话内支持 `status / inspect <artifact> / inspect targets / approve / revise <comments> / reject <comments> / approve-all / reject-all / watch [limit] / open-workspace <task_id> / recover-workspace <task_id> <retry|cleanup> [comments...] / help(?) / quit`。shell inspect 同时接受连字符和下划线形式，已支持 `runtime-health`、`operations-summary`、`operations-diagnosis`、`operations-traces`、`operations_trace <trace_id>`。
 - `tui start / tui resume`：进入正式 Textual TUI；它复用同一套 mission 读写协议，但现在已经是 `sidebar + main panel + actions + command output` 的 mission desk，并支持 `missions / switch <mission_id> / back`。其中 `main panel` 会默认聚焦当前 gate/task/proposal，`watch [limit]` 会切到 timeline watch mode。
 - TUI 当前 inspect 已支持 `operations`、`operations-summary`、`operations-diagnosis`、`operations-traces`、`operations_trace <trace_id>`；并且同样接受连字符与下划线 selector。
 - 不显式传模块偏好时，Gate A 通过后会按 `option_memo.modules` 生成多模块 foundation plan；显式传 `--module` 会收窄为单模块，显式传 `--modules` 会固定模块顺序。
@@ -123,6 +124,7 @@ CLI 当前运行时根目录约定：
 - `GET /api/v1/missions/{mission_id}/qa-reports`
 - `GET /api/v1/missions/{mission_id}/branch-acceptance-reports`
 - `GET /api/v1/missions/{mission_id}/repository-qa-report`
+- `GET /api/v1/missions/{mission_id}/runtime-health`
 - `GET /api/v1/missions/{mission_id}/operations`
 - `GET /api/v1/missions/{mission_id}/operations/summary`
 - `GET /api/v1/missions/{mission_id}/operations/diagnosis`
@@ -173,7 +175,7 @@ CLI 当前运行时根目录约定：
 - `GET /api/v1/missions/{mission_id}/governance|decision-log|failure-registry|proposals`
   - response: `{"mission_id": "...", "payload": <governance payload>}`
   - 说明：`failure-registry` 当前每条 failure 已带 `artifact_refs`，调用方可以直接跳回对应的 `execution_report / qa_report`
-- `GET /api/v1/missions/{mission_id}/artifacts|task-tree|task-contracts|execution-reports|qa-reports|branch-acceptance-reports|repository-qa-report|task-interventions`
+- `GET /api/v1/missions/{mission_id}/artifacts|task-tree|task-contracts|execution-reports|qa-reports|branch-acceptance-reports|repository-qa-report|task-interventions|runtime-health`
   - response: `{"mission_id": "...", "payload": <artifact payload>}`
   - 说明：`execution-report` payload 当前额外包含 `patch_path`、`patch_empty`、`patch_changed_files`，用于追踪当前任务的 patch 工件
   - 说明：foundation workflow 当前还会产出 `repository_qa_report:{mission_id}` 工件，用于记录 scoped repository QA 的结构化结果（检查项、总判定、检查时刻）
@@ -200,6 +202,9 @@ CLI 当前运行时根目录约定：
   - response: `{"mission_id": "...", "payload": [OperationRecord, ...]}`
   - 可选过滤：`task_id`、`status_filter`、`module`、`trace_id`、`span_id`、`parent_span_id`
   - 说明：这是结构化 observability 读面，和 timeline 并行存在；调用方可以按 `module / entity / verb / status / task_id / gate_id` 解释执行、QA、workspace merge/cleanup 的原因链，并可按 trace/span 回溯链路。
+- `GET /api/v1/missions/{mission_id}/runtime-health`
+  - response: `{"mission_id": "...", "payload": RuntimeHealthReport}`
+  - 说明：返回 mission 级运行时目录一致性诊断（`state.json / operations.jsonl / artifacts / patch / workspace`），并附带 `primary_inspect_selector / suggested_queries` 便于 CLI/TUI 直接引导排障。
 - `GET /api/v1/missions/{mission_id}/operations/summary`
   - response: `{"mission_id": "...", "payload": OperationMetricsSummary}`
   - 可选过滤：`task_id`、`module`、`trace_id`
@@ -260,9 +265,12 @@ CLI 当前运行时根目录约定：
 当前 operations / diagnosis 的读面也要分清：
 
 - Python 直接读面：`MissionControlService.get_operations()`、`get_operations_summary()`、`get_operations_diagnosis()`、`get_operation_traces()`、`get_operation_trace_tree(mission_id, trace_id)`
+- Python 直接读面：`MissionControlService.get_runtime_health(mission_id)`
 - HTTP 直接读面：`/operations`、`/operations/summary`、`/operations/diagnosis`、`/operations/traces`、`/operations/traces/{trace_id}`
+- HTTP 直接读面：`/runtime-health`
 - batch CLI inspect target：`operations`、`operations-summary`、`operations-diagnosis`、`operations-traces`、`operation-trace-tree --trace-id <trace_id>`
-- 交互 shell inspect selector：同时接受连字符与下划线，如 `operations-summary|operations_summary`、`operations-diagnosis|operations_diagnosis`
+- batch CLI inspect target：`runtime-health`
+- 交互 shell inspect selector：同时接受连字符与下划线，如 `runtime-health|runtime_health`、`operations-summary|operations_summary`、`operations-diagnosis|operations_diagnosis`
 - Textual TUI：当前支持 `operations`、`operations-summary`、`operations-diagnosis`、`operations-traces`、`operations_trace <trace_id>`；同样支持连字符与下划线 selector
 
 `MissionResponse` 当前包含：

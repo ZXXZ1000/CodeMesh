@@ -1,5 +1,16 @@
 # PROCESS
 
+## 2026-03-29（runtime-health 主面板诊断入口）
+
+- Presenter `inspect` 新增 `runtime-health` selector，并接入同一 mission service 读面。
+- `Inspect Targets` 列表和动作面板现在都包含 `inspect runtime-health`，排障时可以直接在 TUI 下钻运行时目录一致性诊断。
+- 新增回归覆盖：`inspect runtime-health` 可渲染 `Runtime Health` 主面板，并验证 selector 暴露稳定。
+
+## Verification
+
+- `PYTHONPATH=src uv run pytest -q tests/tui/test_presenter.py`
+- 结果：通过
+
 ## 2026-03-29（命令发现性与主面板容错收口）
 
 - Presenter 新增命令发现能力：

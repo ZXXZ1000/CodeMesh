@@ -146,6 +146,32 @@ class _ShellRecoveryService:
         del mission_id
         return []
 
+    def get_runtime_health(self, mission_id: str) -> dict[str, object]:
+        del mission_id
+        return {
+            "mission_id": "mission-001",
+            "severity": "warning",
+            "summary": "runtime health=warning; pass=3, warn=1, fail=0",
+            "checks": [
+                {
+                    "check_id": "state_file_present",
+                    "status": "pass",
+                    "severity": "healthy",
+                    "detail": "state snapshot is present",
+                },
+                {
+                    "check_id": "workspace_lifecycle_integrity",
+                    "status": "warn",
+                    "severity": "warning",
+                    "detail": "workspace lifecycle requires manual resolution",
+                    "recommendation": "inspect workspaces",
+                },
+            ],
+            "primary_inspect_selector": "runtime-health",
+            "suggested_inspect_selectors": ["runtime-health", "workspaces"],
+            "suggested_queries": ["inspect runtime-health", "inspect workspaces"],
+        }
+
     def record_task_intervention(
         self,
         mission_id: str,
@@ -300,11 +326,19 @@ def test_interactive_shell_inspect_task_interventions_is_supported() -> None:
     assert "[]" in output
 
 
+def test_interactive_shell_inspect_runtime_health_is_supported() -> None:
+    output = _run_recovery_shell("inspect runtime-health", "quit")
+
+    assert '"severity": "warning"' in output
+    assert '"primary_inspect_selector": "runtime-health"' in output
+
+
 def test_interactive_shell_inspect_targets_lists_supported_selectors() -> None:
     output = _run_recovery_shell("inspect targets", "quit")
 
     assert '"selectors"' in output
     assert '"operations-diagnosis"' in output
+    assert '"runtime-health"' in output
     assert '"operation-trace <trace_id>"' in output
 
 

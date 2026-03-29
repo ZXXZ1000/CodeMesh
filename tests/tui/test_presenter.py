@@ -209,6 +209,31 @@ class _TuiWorkspaceService:
         del mission_id
         return deepcopy(self._repository_qa)
 
+    def get_runtime_health(self, mission_id: str) -> dict[str, object]:
+        del mission_id
+        return {
+            "mission_id": "mission-001",
+            "severity": "warning",
+            "summary": "runtime health=warning; pass=4, warn=1, fail=0",
+            "checks": [
+                {
+                    "check_id": "state_file_present",
+                    "status": "pass",
+                    "severity": "healthy",
+                    "detail": "state snapshot is present",
+                },
+                {
+                    "check_id": "workspace_lifecycle_integrity",
+                    "status": "warn",
+                    "severity": "warning",
+                    "detail": "workspace lifecycle requires manual resolution",
+                },
+            ],
+            "primary_inspect_selector": "runtime-health",
+            "suggested_inspect_selectors": ["runtime-health", "workspaces"],
+            "suggested_queries": ["inspect runtime-health", "inspect workspaces"],
+        }
+
     def get_operation_traces(self, mission_id: str) -> list[dict[str, object]]:
         del mission_id
         return deepcopy(self._operation_traces)
@@ -511,7 +536,17 @@ def test_tui_presenter_inspect_targets_lists_supported_selectors() -> None:
     assert result.view.main_title == "Inspect Targets"
     assert '"selectors"' in result.output
     assert '"operations-diagnosis"' in result.output
+    assert '"runtime-health"' in result.output
     assert '"operation-trace <trace_id>"' in result.output
+
+
+def test_tui_presenter_can_focus_runtime_health() -> None:
+    presenter = _build_workspace_presenter()
+
+    result = presenter.run_command("inspect runtime-health")
+
+    assert result.view.main_title == "Runtime Health"
+    assert '"severity": "warning"' in result.view.main_text
 
 
 def test_tui_presenter_unknown_command_suggests_closest_match() -> None:

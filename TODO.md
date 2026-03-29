@@ -6,7 +6,7 @@
 - **产品形态收口**：当前唯一主线是**单用户 CLI/TUI 工作台**；网页、多用户、SaaS 不进入本轮交付范围。
 - **当前已经可交付的边界**：本地可持久化 mission、Gate A/B/C、增量 `REVISE` 重收敛、真实 `branch_acceptance` verify、隔离 workspace / task branch merge、结构化 observability 读面、长期 shell、正式 Textual TUI 最小工作台，已经形成稳定主干。
 - **当前还不是的东西**：还不是设计稿里那个“真实多 agent 决策环 + 原生 Codex 执行器 + 完整运行时目录物化”的终局形态；但这不影响单用户 CLI/TUI 主线交付。
-- **当前本地校验基线（2026-03-29）**：`ruff check src tests` 通过；`mypy src` 通过；`PYTHONPATH=src pytest -q` 为 `332 passed`。
+- **当前本地校验基线（2026-03-29）**：`ruff check src tests` 通过；`mypy src` 通过；`PYTHONPATH=src pytest -q` 为 `345 passed`。
 - **当前主线原则**：先收真实缺口，不继续扩接口表面。凡是不影响“本地可用、可排障、可恢复、可继续迭代”的设计领先项，单独挂到后面的非阻塞清单。
 
 ## 已经收掉的主轴
@@ -18,6 +18,7 @@
 - [x] task workspace / patch / merge policy 已经进入真实实现，copy merge 与 git worktree merge 都有稳定主干。
 - [x] workflow 已具备依赖批次调度；同批任务在隔离 workspace 且 `owned_paths` 不重叠时，可并发进入 worker phase；提交面仍串行收口。
 - [x] observability 已形成 `operations / operations-summary / operations-diagnosis / operations-traces / operation-trace-tree` 五级读面。
+- [x] 运行时目录一致性读面已落地 `runtime-health`（Python/HTTP/CLI/shell/TUI inspect 可读），可直接诊断 `state.json / operations.jsonl / artifacts / patch / workspace` 的一致性。
 - [x] observability 已补 mission 级 JSONL 导出（`state_root/missions/<mission_id>/operations.jsonl`），导出失败不会打断主流程。
 - [x] shell 与 Textual TUI 都已可用，TUI 已是 `sidebar + main panel + actions + output` 的 mission desk，而不是纯按钮壳。
 - [x] 根文档已同步到当前实现，特别是 trace 读面、workspace 恢复语义、TUI 主面板模式。
@@ -86,7 +87,7 @@
 ### P3-2 运行时目录协议物化
 
 - [ ] 决定是否把 [运行时目录与CLI体验设计.md](docs/运行时目录与CLI体验设计.md) 中更细的目录协议彻底物化。
-- 当前差距：实际已经稳定落地的是 `state_root/missions/<mission_id>/state.json`、`workspaces/`、`patches/`；但设计稿中的 `timeline.jsonl`、`gate_a_packet.json`、`decision/`、`planning/`、`execution/`、`governance/`、`notes/mission_summary.md`、`memory/` 等目录/文件并没有完全物化成独立文件层。
+- 当前差距：实际已经稳定落地的是 `state_root/missions/<mission_id>/state.json`、`workspaces/`、`patches/`，并新增了 `runtime-health` 读面用于一致性诊断；但设计稿中的 `timeline.jsonl`、`gate_a_packet.json`、`decision/`、`planning/`、`execution/`、`governance/`、`notes/mission_summary.md`、`memory/` 等目录/文件并没有完全物化成独立文件层。
 - 为什么它不阻塞当前主线：当前恢复真相源已经足够，过早把所有工件都拆成磁盘文件，容易引入第二套一致性问题。
 - 当前边界：`memory/` 继续视为 `v3+` 占位，不在当前收口阶段扩成跨 mission 长期记忆系统。
 - 验收标准：如果继续推进，就要明确哪些目录是“真相源”，哪些只是派生缓存；不允许出现多份几乎相同但不知谁为准的持久化副本。

@@ -32,6 +32,7 @@ INSPECT_SELECTORS = (
     "qa <task_id>",
     "repository-qa",
     "task-interventions",
+    "runtime-health",
     "workspaces",
     "proposals",
     "proposal <proposal_id>",
@@ -347,6 +348,8 @@ class InteractiveMissionShell:
             "interventions",
         }:
             payload = self._service.get_task_interventions(self.mission_id)
+        elif selector in {"runtime-health", "runtime_health"}:
+            payload = self._service.get_runtime_health(self.mission_id)
         elif selector in {"workspaces", "workspace-list", "workspace_list"}:
             payload = self._service.list_task_workspaces(self.mission_id)
         elif selector in {"proposals", "proposal"} and len(args) == 1:

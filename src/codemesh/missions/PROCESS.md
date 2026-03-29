@@ -1,5 +1,35 @@
 # PROCESS
 
+## 本轮推进：runtime-health 读面与目录一致性检查（2026-03-29）
+
+### 本轮完成内容
+
+- 新增 `runtime_health.py` 模型层：
+  - `RuntimeHealthReport` / `RuntimeHealthCheck` / `RuntimeHealthSeverity` / `RuntimeHealthCheckStatus`
+  - 统一 severity 聚合和默认排障建议（`primary_inspect_selector/suggested_queries`）。
+- `MissionControlService` 新增 `get_runtime_health(mission_id)`：
+  - `state_repository_configured/state_file_present`
+  - `state_snapshot_consistency`
+  - `artifact_reference_integrity`
+  - `patch_artifact_integrity`
+  - `workspace_lifecycle_integrity`
+  - `operations_export_integrity`
+  六类检查都收为结构化检查项，避免调用方自行拼判断逻辑。
+- `MissionStateRepository` 新增路径 helper：
+  - `mission_state_path()`、`mission_operations_path()`、`mission_patch_dir()`
+  - 控制面不再散落字符串路径拼接。
+
+### 测试结果
+
+- `uv run mypy src`
+- 结果：通过
+- `PYTHONPATH=src uv run pytest -q tests/missions/test_mission_control.py tests/api/test_cli.py`
+- 结果：通过
+
+### 阶段性判断
+
+- missions 控制面现在已经能直接回答“当前运行时目录是否一致、有哪些高风险漂移、下一步怎么排障”，这为后续目录协议继续物化提供了可执行安全网。
+
 ## 本轮推进：`abort_branch` 从任务动作升级到分支终止语义（2026-03-29）
 
 ### 本轮完成内容

@@ -45,6 +45,7 @@ uv tool install -e .
 - `codemesh mission proposal <mission_id> <proposal_id> approve --project-root . --json`
 - `codemesh mission gate-package <mission_id> gate_a --project-root . --json`
 - `codemesh mission inspect <mission_id> operations --project-root . --json`
+- `codemesh mission inspect <mission_id> runtime-health --project-root . --json`
 - `codemesh mission inspect <mission_id> operations-summary --project-root . --json`
 - `codemesh mission inspect <mission_id> operations-diagnosis --project-root . --json`
 - `codemesh mission inspect <mission_id> operations-traces --project-root . --json`
@@ -84,7 +85,7 @@ uv tool install -e .
 - 典型恢复流程：
   - `retry`：`codemesh mission workspace-recover mission-001 T-3 retry --comments "retry after scope fix" --json`
   - `cleanup`：`codemesh mission workspace-recover mission-001 T-4 cleanup --json`
-- `codemesh start / resume` 进入长期交互壳后，当前支持 `status / inspect <artifact> / inspect targets / approve / revise <comments> / reject <comments> / approve-all / reject-all / watch [limit] / open-workspace <task_id> / recover-workspace <task_id> <retry|cleanup> [comments...] / intervene <task_id> <manual_fix|retry_with_guidance|skip|abort_branch> [payload...] / help(?) / quit`。shell 的 inspect selector 同时接受连字符和下划线形式：`operations-summary|operations_summary`、`operations-diagnosis|operations_diagnosis`、`operations-traces|operations_traces`、`operations_trace <trace_id>`。`watch [limit]` 会回放最近 N 条 timeline 并打印 `timeline(last=N)`；只有存在可打开的活跃工作区时，`open-workspace` 才会暴露；当存在可恢复现场时，`status` 会直接提示 `workspace_recovery: task[action]`。
+- `codemesh start / resume` 进入长期交互壳后，当前支持 `status / inspect <artifact> / inspect targets / approve / revise <comments> / reject <comments> / approve-all / reject-all / watch [limit] / open-workspace <task_id> / recover-workspace <task_id> <retry|cleanup> [comments...] / intervene <task_id> <manual_fix|retry_with_guidance|skip|abort_branch> [payload...] / help(?) / quit`。shell 的 inspect selector 同时接受连字符和下划线形式：`runtime-health|runtime_health`、`operations-summary|operations_summary`、`operations-diagnosis|operations_diagnosis`、`operations-traces|operations_traces`、`operations_trace <trace_id>`。`watch [limit]` 会回放最近 N 条 timeline 并打印 `timeline(last=N)`；只有存在可打开的活跃工作区时，`open-workspace` 才会暴露；当存在可恢复现场时，`status` 会直接提示 `workspace_recovery: task[action]`。
 - `codemesh tui start / tui resume` 会进入正式 Textual 工作台，当前已不是简单命令输出窗，而是 `sidebar + main panel + actions + command output` 的 mission desk：`main panel` 默认聚焦当前 gate/task/proposal，`watch [limit]` 会切到 timeline watch mode，`back` 会恢复默认主面板，`help` 按钮可直接展示命令与下一步建议。
 - TUI inspect 现在已支持 `operations`、`operations-summary`、`operations-diagnosis`、`operations-traces`、`operations_trace <trace_id>`，并且同时接受连字符与下划线 selector。
 - `mission auto`、`mission drive`、`mission gate` 还支持 `--executor-command "<shell style command>"`，可把 Gate A 之后的任务执行切换到外部命令执行器。
@@ -111,6 +112,7 @@ uv tool install -e .
 - `codemesh.missions.MissionControlService`
 - `codemesh.missions.MissionEvent`
 - `codemesh.missions.MissionRecord`
+- `codemesh.missions.RuntimeHealthReport`
 - `codemesh.observability.ObservabilityStore`
 - `codemesh.observability.OperationRecord`
 - `codemesh.observability.OperationStatus`
@@ -122,6 +124,7 @@ uv tool install -e .
 当前 `MissionControlService` 里和执行隔离最相关的公共读面包括：
 
 - `get_operations(mission_id)`
+- `get_runtime_health(mission_id)`
 - `get_operations_summary(mission_id)`
 - `get_operations_diagnosis(mission_id)`
 - `get_operation_traces(mission_id)`
@@ -212,6 +215,7 @@ runtime = build_runtime(
 - `runtime.mission_control_service.get_branch_acceptance_reports(mission_id)`
 - `runtime.mission_control_service.get_repository_qa_report(mission_id)`
 - `runtime.mission_control_service.get_operations(mission_id)`
+- `runtime.mission_control_service.get_runtime_health(mission_id)`
 - `runtime.mission_control_service.get_operations_summary(mission_id)`
 - `runtime.mission_control_service.get_operations_diagnosis(mission_id)`
 - `runtime.mission_control_service.get_operation_traces(mission_id)`

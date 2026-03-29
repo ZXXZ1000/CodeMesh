@@ -1,5 +1,24 @@
 # PROCESS
 
+## 本轮推进：runtime-health API/CLI/shell/TUI 入口对齐（2026-03-29）
+
+### 本轮完成内容
+
+- API 新增路由：`GET /api/v1/missions/{mission_id}/runtime-health`，统一返回 mission 级运行时一致性诊断。
+- batch CLI `mission inspect` 新增 target：`runtime-health`。
+- 交互 shell 新增 selector：`inspect runtime-health`（兼容 `runtime_health`）。
+- Textual presenter 新增 selector：`inspect runtime-health`，并可作为主面板稳定焦点。
+- `MissionApiService` 协议新增 `get_runtime_health(mission_id)`，保证适配层接口契约完整。
+
+### 测试结果
+
+- `PYTHONPATH=src uv run pytest -q tests/api/test_app.py tests/api/test_cli.py tests/api/test_shell.py tests/tui/test_presenter.py`
+- 结果：通过
+
+### 阶段性判断
+
+- API 侧现在不只有执行/观测读面，也具备“运行时目录一致性诊断”这条排障入口，CLI/shell/TUI 都复用同一协议，不再各自发明检查逻辑。
+
 ## 本轮推进：CLI/Shell 命令发现性与错误提示收口（2026-03-29）
 
 ### 本轮完成内容

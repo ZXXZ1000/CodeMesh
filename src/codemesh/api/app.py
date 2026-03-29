@@ -416,6 +416,22 @@ def create_app(
             ),
         )
 
+    @app.get(
+        "/api/v1/missions/{mission_id}/runtime-health",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_runtime_health(
+        mission_id: str,
+        request: Request,
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(
+                _invoke(lambda: service.get_runtime_health(mission_id))
+            ),
+        )
+
     @app.get("/api/v1/missions/{mission_id}/operations", response_model=ArtifactPayloadResponse)
     def get_operations(
         mission_id: str,

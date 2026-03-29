@@ -430,6 +430,31 @@ class FakeMissionService:
         self._ensure_exists(mission_id)
         return []
 
+    def get_runtime_health(self, mission_id: str) -> dict[str, Any]:
+        self._ensure_exists(mission_id)
+        return {
+            "mission_id": mission_id,
+            "severity": "warning",
+            "summary": "runtime health=warning; pass=4, warn=1, fail=0",
+            "checks": [
+                {
+                    "check_id": "state_file_present",
+                    "status": "pass",
+                    "severity": "healthy",
+                    "detail": "state snapshot is present",
+                },
+                {
+                    "check_id": "workspace_lifecycle_integrity",
+                    "status": "warn",
+                    "severity": "warning",
+                    "detail": "workspace lifecycle requires manual resolution",
+                },
+            ],
+            "primary_inspect_selector": "runtime-health",
+            "suggested_inspect_selectors": ["runtime-health", "workspaces"],
+            "suggested_queries": ["inspect runtime-health", "inspect workspaces"],
+        }
+
     def list_task_workspaces(self, mission_id: str) -> list[dict[str, Any]]:
         self._ensure_exists(mission_id)
         return deepcopy(self._workspace_entries[mission_id])
@@ -1167,6 +1192,7 @@ def test_artifact_endpoints_return_serialized_payloads() -> None:
     )
     repository_qa_response = client.get("/api/v1/missions/mission-001/repository-qa-report")
     task_interventions_response = client.get("/api/v1/missions/mission-001/task-interventions")
+    runtime_health_response = client.get("/api/v1/missions/mission-001/runtime-health")
     operations_response = client.get("/api/v1/missions/mission-001/operations")
     operations_summary_response = client.get("/api/v1/missions/mission-001/operations/summary")
     operations_diagnosis_response = client.get(
@@ -1211,6 +1237,11 @@ def test_artifact_endpoints_return_serialized_payloads() -> None:
     assert repository_qa_response.json()["payload"]["status"] == "pass"
     assert task_interventions_response.status_code == 200
     assert task_interventions_response.json()["payload"] == []
+    assert runtime_health_response.status_code == 200
+    assert runtime_health_response.json()["payload"]["severity"] == "warning"
+    assert runtime_health_response.json()["payload"]["primary_inspect_selector"] == (
+        "runtime-health"
+    )
     assert operations_response.status_code == 200
     assert operations_response.json()["payload"][0]["event"] == "missions.mission.create"
     assert operations_summary_response.status_code == 200

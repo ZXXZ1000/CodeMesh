@@ -1099,6 +1099,49 @@ def test_cli_inspect_command_reads_operations_diagnosis_payloads(tmp_path, capsy
     assert "reason" in inspect_payload
 
 
+def test_cli_inspect_command_reads_runtime_health_payloads(tmp_path, capsys) -> None:
+    state_root = tmp_path / "codemesh-state"
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+
+    create_exit_code = main(
+        [
+            "mission",
+            "auto",
+            "Build a user service",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            str(state_root),
+        ]
+    )
+    created_payload = json.loads(capsys.readouterr().out)
+    mission_id = created_payload["mission"]["mission_snapshot"]["mission_id"]
+
+    inspect_exit_code = main(
+        [
+            "mission",
+            "inspect",
+            mission_id,
+            "runtime-health",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            str(state_root),
+        ]
+    )
+    inspect_payload = json.loads(capsys.readouterr().out)
+
+    assert create_exit_code == 0
+    assert inspect_exit_code == 0
+    assert inspect_payload["mission_id"] == mission_id
+    assert inspect_payload["primary_inspect_selector"] == "runtime-health"
+    assert "checks" in inspect_payload
+    assert inspect_payload["severity"] in {"healthy", "warning", "critical"}
+
+
 def test_cli_inspect_command_reads_operation_traces_payloads(tmp_path, capsys) -> None:
     state_root = tmp_path / "codemesh-state"
     project_root = tmp_path / "project"
