@@ -1,5 +1,22 @@
 # PROCESS
 
+## 本轮推进：shell `watch failures` 过滤模式（2026-03-29）
+
+### 本轮完成内容
+
+- `watch` 命令升级为双参数格式：`watch [limit|mode] [limit|mode]`。
+- 新增 `mode=failures`，可只回放高风险 timeline 事件。
+- 输出头从 `timeline(last=N)` 升级为 `timeline(mode=<mode>,last=N)`，便于复现与排障沟通。
+
+### 测试结果
+
+- `PYTHONPATH=src uv run pytest -q tests/api/test_shell.py`
+- 结果：通过
+
+### 阶段性判断
+
+- shell 的长时间线回放从“全量刷屏”升级到“可按风险过滤”，更适合执行期排障。
+
 ## 本轮推进：shell 报错统一附带 next/help 引导（2026-03-29）
 
 ### 本轮完成内容

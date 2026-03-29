@@ -16,7 +16,12 @@ from codemesh.api.services import (
 )
 from codemesh.app import CodeMeshRuntime
 from codemesh.gates import GateAction, GateDecision, GateName
-from codemesh.missions import MissionArtifactError, MissionControlError, MissionControlService
+from codemesh.missions import (
+    MissionArtifactError,
+    MissionControlError,
+    MissionControlService,
+    MissionEvent,
+)
 
 PromptInput = Callable[[str], str]
 INSPECT_SELECTORS = (
@@ -49,6 +54,7 @@ INSPECT_SELECTORS = (
 TIMELINE_DEFAULT_LIMIT = 40
 TIMELINE_MAX_LIMIT = 500
 TIMELINE_PAYLOAD_PREVIEW_CHARS = 240
+WATCH_MODES = ("all", "failures")
 
 
 @dataclass(slots=True)
@@ -157,7 +163,7 @@ class InteractiveMissionShell:
             "reject <comments>",
             "approve-all",
             "reject-all",
-            "watch [limit]",
+            "watch [limit|mode] [limit|mode]",
         ]
         if self._workspace_command_visible():
             commands.append("open-workspace <task_id>")
@@ -236,11 +242,17 @@ class InteractiveMissionShell:
             self.out.write("next_actions: " + ",".join(next_actions) + "\n")
 
     def _write_timeline(self, args: list[str]) -> None:
-        limit = self._parse_watch_limit(args)
-        events = self._service.get_timeline(self.mission_id)
+        mode, limit = self._parse_watch_args(args)
+        events = list(self._service.get_timeline(self.mission_id))
+        if mode != "all":
+            events = [
+                event
+                for event in events
+                if self._timeline_matches_watch_mode(event, mode=mode)
+            ]
         if limit > 0:
             events = events[-limit:]
-        self.out.write(f"timeline(last={len(events)})\n")
+        self.out.write(f"timeline(mode={mode},last={len(events)})\n")
         for event in events:
             payload = self._to_payload(event.payload)
             serialized_payload = json.dumps(payload, ensure_ascii=False, sort_keys=True)
@@ -479,7 +491,7 @@ class InteractiveMissionShell:
             )
         actions.extend(
             [
-                ("watch [limit]", "持续观察最近 timeline 事件"),
+                ("watch [limit|mode] [limit|mode]", "观察 timeline，或只看 failures"),
                 ("help", "查看当前可用命令与参数格式"),
             ]
         )
@@ -512,6 +524,33 @@ class InteractiveMissionShell:
         if self._workspace_recovery_command_visible():
             commands.append("recover-workspace")
         return tuple(dict.fromkeys(commands))
+
+    @staticmethod
+    def _timeline_matches_watch_mode(
+        event: MissionEvent,
+        *,
+        mode: str,
+    ) -> bool:
+        if mode == "all":
+            return True
+        if mode != "failures":
+            return True
+        event_type = event.event_type.lower()
+        if any(
+            token in event_type
+            for token in ("fail", "blocked", "error", "reject", "abort")
+        ):
+            return True
+        payload = InteractiveMissionShell._to_payload(event.payload)
+        if isinstance(payload, dict):
+            for key in ("status", "result", "severity"):
+                value = payload.get(key)
+                if isinstance(value, str) and any(
+                    token in value.lower()
+                    for token in ("fail", "blocked", "error", "critical", "reject", "abort")
+                ):
+                    return True
+        return False
 
     def _unsupported_command_error(self, verb: str) -> MissionControlError:
         suggestion = self._closest_match(verb, self._available_commands())
@@ -723,18 +762,29 @@ class InteractiveMissionShell:
             return value
         return value[: limit - 3] + "..."
 
-    def _parse_watch_limit(self, args: list[str]) -> int:
-        if not args:
-            return TIMELINE_DEFAULT_LIMIT
-        if len(args) > 1:
-            raise MissionControlError("watch accepts at most one optional [limit] argument")
-        raw_limit = args[0].strip()
-        if not raw_limit.isdigit():
-            raise MissionControlError("watch limit must be a positive integer")
-        limit = int(raw_limit)
-        if limit <= 0:
-            raise MissionControlError("watch limit must be a positive integer")
-        return min(limit, TIMELINE_MAX_LIMIT)
+    def _parse_watch_args(self, args: list[str]) -> tuple[str, int]:
+        if len(args) > 2:
+            raise MissionControlError(
+                "watch accepts up to two optional arguments: [limit|mode] [limit|mode]"
+            )
+        mode = "all"
+        limit = TIMELINE_DEFAULT_LIMIT
+        for raw in args:
+            token = raw.strip().lower()
+            if token.isdigit():
+                parsed_limit = int(token)
+                if parsed_limit <= 0:
+                    raise MissionControlError("watch limit must be a positive integer")
+                limit = min(parsed_limit, TIMELINE_MAX_LIMIT)
+                continue
+            if token in WATCH_MODES:
+                mode = token
+                continue
+            modes = "|".join(WATCH_MODES)
+            raise MissionControlError(
+                f"watch mode must be one of: {modes} (or provide a positive integer limit)"
+            )
+        return mode, limit
 
     @staticmethod
     def _entry_metadata(entry: dict[str, object]) -> dict[str, object]:

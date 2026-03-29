@@ -43,6 +43,7 @@ INSPECT_SELECTORS = (
 TIMELINE_DEFAULT_LIMIT = 40
 TIMELINE_MAX_LIMIT = 500
 TIMELINE_PAYLOAD_PREVIEW_CHARS = 240
+WATCH_MODES = ("all", "failures")
 
 
 @dataclass(slots=True, frozen=True)
@@ -73,6 +74,7 @@ class CodeMeshTuiPresenter:
     watch_mode: bool = False
     watch_resume_inspect_args: tuple[str, ...] | None = None
     watch_limit: int = TIMELINE_DEFAULT_LIMIT
+    watch_filter_mode: str = "all"
 
     @property
     def _service(self) -> MissionControlService:
@@ -161,10 +163,13 @@ class CodeMeshTuiPresenter:
         if verb == "watch":
             if not self.watch_mode:
                 self.watch_resume_inspect_args = self.focused_inspect_args or ()
-            self.watch_limit = self._parse_watch_limit(args)
+            self.watch_filter_mode, self.watch_limit = self._parse_watch_args(args)
             self.watch_mode = True
             self.focused_inspect_args = None
-            return f"timeline watch mode enabled (last={self.watch_limit})", False
+            return (
+                f"timeline watch mode enabled (mode={self.watch_filter_mode}, "
+                f"last={self.watch_limit})"
+            ), False
         if verb == "open-workspace":
             task_id = self._required_arg(args, 0, "open-workspace requires <task_id>")
             payload = self._service.get_task_workspace(self.mission_id, task_id)
@@ -201,7 +206,7 @@ class CodeMeshTuiPresenter:
             "reject <comments>",
             "approve-all",
             "reject-all",
-            "watch [limit]",
+            "watch [limit|mode] [limit|mode]",
             "back",
         ]
         if self._workspace_command_visible():
@@ -274,8 +279,14 @@ class CodeMeshTuiPresenter:
             lines.append("next_actions: " + ",".join(next_actions))
         return "\n".join(lines)
 
-    def _build_timeline_text(self, *, limit: int = 20) -> str:
-        events = self._service.get_timeline(self.mission_id)
+    def _build_timeline_text(self, *, limit: int = 20, mode: str = "all") -> str:
+        events = list(self._service.get_timeline(self.mission_id))
+        if mode != "all":
+            events = [
+                event
+                for event in events
+                if self._timeline_matches_watch_mode(event, mode=mode)
+            ]
         if not events:
             return "timeline is empty"
         lines = []
@@ -302,7 +313,13 @@ class CodeMeshTuiPresenter:
 
     def _build_main_panel(self) -> tuple[str, str]:
         if self.watch_mode:
-            return "Timeline Watch", self._build_timeline_text(limit=self.watch_limit)
+            return (
+                "Timeline Watch",
+                self._build_timeline_text(
+                    limit=self.watch_limit,
+                    mode=self.watch_filter_mode,
+                ),
+            )
         inspect_args = self.focused_inspect_args or self._default_inspect_args()
         title, payload = self._resolve_inspect_payload(list(inspect_args))
         return title, self._serialize(payload)
@@ -425,7 +442,7 @@ class CodeMeshTuiPresenter:
             )
         actions.extend(
             [
-                ("watch [limit]", "持续观察最近 timeline 事件"),
+                ("watch [limit|mode] [limit|mode]", "观察 timeline，或只看 failures"),
                 ("help", "查看当前可用命令与参数格式"),
             ]
         )
@@ -869,6 +886,33 @@ class CodeMeshTuiPresenter:
             commands.append("recover-workspace")
         return tuple(dict.fromkeys(commands))
 
+    @staticmethod
+    def _timeline_matches_watch_mode(
+        event: Any,
+        *,
+        mode: str,
+    ) -> bool:
+        if mode == "all":
+            return True
+        if mode != "failures":
+            return True
+        event_type = str(getattr(event, "event_type", "")).lower()
+        if any(
+            token in event_type
+            for token in ("fail", "blocked", "error", "reject", "abort")
+        ):
+            return True
+        payload = CodeMeshTuiPresenter._to_payload(getattr(event, "payload", None))
+        if isinstance(payload, dict):
+            for key in ("status", "result", "severity"):
+                value = payload.get(key)
+                if isinstance(value, str) and any(
+                    token in value.lower()
+                    for token in ("fail", "blocked", "error", "critical", "reject", "abort")
+                ):
+                    return True
+        return False
+
     def _unsupported_command_error(self, verb: str) -> MissionControlError:
         suggestion = self._closest_match(verb, self._available_commands())
         if suggestion is None:
@@ -925,18 +969,29 @@ class CodeMeshTuiPresenter:
             return value
         return value[: limit - 3] + "..."
 
-    def _parse_watch_limit(self, args: list[str]) -> int:
-        if not args:
-            return TIMELINE_DEFAULT_LIMIT
-        if len(args) > 1:
-            raise MissionControlError("watch accepts at most one optional [limit] argument")
-        raw_limit = args[0].strip()
-        if not raw_limit.isdigit():
-            raise MissionControlError("watch limit must be a positive integer")
-        limit = int(raw_limit)
-        if limit <= 0:
-            raise MissionControlError("watch limit must be a positive integer")
-        return min(limit, TIMELINE_MAX_LIMIT)
+    def _parse_watch_args(self, args: list[str]) -> tuple[str, int]:
+        if len(args) > 2:
+            raise MissionControlError(
+                "watch accepts up to two optional arguments: [limit|mode] [limit|mode]"
+            )
+        mode = "all"
+        limit = TIMELINE_DEFAULT_LIMIT
+        for raw in args:
+            token = raw.strip().lower()
+            if token.isdigit():
+                parsed_limit = int(token)
+                if parsed_limit <= 0:
+                    raise MissionControlError("watch limit must be a positive integer")
+                limit = min(parsed_limit, TIMELINE_MAX_LIMIT)
+                continue
+            if token in WATCH_MODES:
+                mode = token
+                continue
+            modes = "|".join(WATCH_MODES)
+            raise MissionControlError(
+                f"watch mode must be one of: {modes} (or provide a positive integer limit)"
+            )
+        return mode, limit
 
     @staticmethod
     def _entry_metadata(entry: dict[str, object]) -> dict[str, object]:

@@ -2,6 +2,27 @@
 
 > 当前口径以顶部最新记录为准。下文出现的 `Phase 1 完成，Phase 2 入口` 等表述，都是对应日期下的历史快照，不代表今天的阶段判断。
 
+## 本轮推进：`watch failures` 长任务可读性收口（2026-03-29）
+
+### 完成项
+
+- shell 与 TUI 的 `watch` 支持模式参数：
+  - `watch` / `watch all`：全量 timeline
+  - `watch failures`：只看失败/阻断/错误/拒绝等高风险事件
+  - 两端统一参数格式：`watch [limit|mode] [limit|mode]`
+- timeline 头部统一输出 `timeline(mode=<mode>,last=N)`，让当前观察窗口可见且可复现。
+
+### 测试结果
+
+- `uv run ruff check src tests`
+- `uv run mypy src`
+- `PYTHONPATH=src uv run pytest -q`
+- 结果：`354 passed`
+
+### 阶段性判断
+
+- `P3-1` 的“长任务输出可读性”从纯截断推进到“可筛选高风险事件”，排障速度更稳定。
+
 ## 本轮推进：错误反馈统一引导（2026-03-29）
 
 ### 完成项

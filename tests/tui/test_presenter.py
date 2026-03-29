@@ -404,7 +404,7 @@ def test_tui_presenter_watch_switches_main_panel_to_timeline_mode(tmp_path) -> N
 
     result = presenter.run_command("watch")
 
-    assert result.output == "timeline watch mode enabled (last=40)"
+    assert result.output == "timeline watch mode enabled (mode=all, last=40)"
     assert result.view.main_title == "Timeline Watch"
     assert "mission:created" in result.view.main_text
 
@@ -422,7 +422,7 @@ def test_tui_presenter_watch_accepts_custom_limit(tmp_path) -> None:
 
     result = presenter.run_command("watch 1")
 
-    assert result.output == "timeline watch mode enabled (last=1)"
+    assert result.output == "timeline watch mode enabled (mode=all, last=1)"
     assert result.view.main_title == "Timeline Watch"
     assert len(result.view.main_text.splitlines()) == 1
 
@@ -432,8 +432,18 @@ def test_tui_presenter_watch_rejects_invalid_limit() -> None:
 
     result = presenter.run_command("watch nope")
 
-    assert "error: watch limit must be a positive integer" in result.output
+    assert "error: watch mode must be one of: all|failures" in result.output
     assert "hint: run 'next' for guided actions or 'help' for full commands" in result.output
+
+
+def test_tui_presenter_watch_failures_mode_filters_timeline() -> None:
+    presenter = _build_workspace_presenter()
+
+    result = presenter.run_command("watch failures")
+
+    assert result.output == "timeline watch mode enabled (mode=failures, last=40)"
+    assert result.view.main_title == "Timeline Watch"
+    assert result.view.main_text == "timeline is empty"
 
 
 def test_tui_presenter_back_restores_default_main_panel_after_watch(tmp_path) -> None:

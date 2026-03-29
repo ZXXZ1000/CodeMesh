@@ -1,5 +1,17 @@
 # PROCESS
 
+## 2026-03-29（watch failures 过滤模式）
+
+- Presenter `watch` 命令升级为 `watch [limit|mode] [limit|mode]`。
+- 新增 `mode=failures`：主面板 Timeline Watch 可只显示高风险事件，不再强制全量回放。
+- watch 激活提示统一为 `timeline watch mode enabled (mode=<mode>, last=<N>)`。
+- 补齐回归：覆盖默认模式、自定义 limit、failures 过滤和参数错误提示。
+
+## Verification
+
+- `PYTHONPATH=src uv run pytest -q tests/tui/test_presenter.py`
+- 结果：通过
+
 ## 2026-03-29（TUI 错误反馈统一 next/help 引导）
 
 - Presenter 在命令失败时，现在统一返回两行输出：

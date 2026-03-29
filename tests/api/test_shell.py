@@ -318,7 +318,7 @@ def test_interactive_shell_status_and_help_surface_workspace_recovery_actions() 
     assert "recover-workspace <task_id> <retry|cleanup> [comments...]" in output
     assert "next_actions:" in output
     assert "next" in output
-    assert "watch [limit]" in output
+    assert "watch [limit|mode] [limit|mode]" in output
 
 
 def test_interactive_shell_next_surfaces_ranked_actions_with_reason() -> None:
@@ -334,15 +334,21 @@ def test_interactive_shell_next_surfaces_ranked_actions_with_reason() -> None:
 def test_interactive_shell_watch_accepts_custom_limit() -> None:
     output = _run_recovery_shell("watch 1", "quit")
 
-    assert "timeline(last=1)" in output
+    assert "timeline(mode=all,last=1)" in output
     assert "mission:created" in output
 
 
 def test_interactive_shell_watch_rejects_invalid_limit() -> None:
     output = _run_recovery_shell("watch nope", "quit")
 
-    assert "error: watch limit must be a positive integer" in output
+    assert "error: watch mode must be one of: all|failures" in output
     assert "hint: run 'next' for guided actions or 'help' for full commands" in output
+
+
+def test_interactive_shell_watch_failures_mode_filters_timeline() -> None:
+    output = _run_recovery_shell("watch failures", "quit")
+
+    assert "timeline(mode=failures,last=0)" in output
 
 
 def test_interactive_shell_inspect_operations_diagnosis_uses_direct_surface() -> None:
