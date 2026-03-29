@@ -53,6 +53,7 @@ class _TuiWorkspaceService:
                 "children": [{"span_id": "span-2", "status": "blocked"}],
             }
         }
+        self._task_interventions: list[dict[str, object]] = []
         self._workspaces = {
             "T-3": self._workspace_payload(
                 "T-3",
@@ -208,6 +209,37 @@ class _TuiWorkspaceService:
     def get_repository_qa_report(self, mission_id: str) -> dict[str, object]:
         del mission_id
         return deepcopy(self._repository_qa)
+
+    def get_task_interventions(self, mission_id: str) -> list[dict[str, object]]:
+        del mission_id
+        return deepcopy(self._task_interventions)
+
+    def record_task_intervention(
+        self,
+        mission_id: str,
+        task_id: str,
+        *,
+        action: str,
+        guidance: str | None = None,
+        decided_by: str = "human_founder",
+    ) -> dict[str, object]:
+        del mission_id
+        payload = {
+            "task_id": task_id,
+            "action": action,
+            "branch_task_id": "B-1" if action == "abort_branch" else None,
+            "waived_task_ids": (task_id,),
+            "blocked_task_ids": ("T-8",) if action == "abort_branch" else (),
+            "guidance": guidance,
+            "decided_by": decided_by,
+            "ready_for_gate_b": False,
+            "gate_b_opened": False,
+            "intervention_count": len(self._task_interventions) + 1,
+            "current_phase": "executing",
+            "current_gate": None,
+        }
+        self._task_interventions.append(payload)
+        return deepcopy(payload)
 
     def get_runtime_health(self, mission_id: str) -> dict[str, object]:
         del mission_id
@@ -536,6 +568,7 @@ def test_tui_presenter_inspect_targets_lists_supported_selectors() -> None:
     assert result.view.main_title == "Inspect Targets"
     assert '"selectors"' in result.output
     assert '"operations-diagnosis"' in result.output
+    assert '"task-interventions"' in result.output
     assert '"runtime-health"' in result.output
     assert '"operation-trace <trace_id>"' in result.output
 
@@ -547,6 +580,25 @@ def test_tui_presenter_can_focus_runtime_health() -> None:
 
     assert result.view.main_title == "Runtime Health"
     assert '"severity": "warning"' in result.view.main_text
+
+
+def test_tui_presenter_intervene_skip_outputs_structured_payload() -> None:
+    presenter = _build_workspace_presenter()
+
+    result = presenter.run_command("intervene T-4 skip skip for now")
+
+    assert result.view.main_title == "Task Interventions"
+    assert '"task_id": "T-4"' in result.output
+    assert '"action": "skip"' in result.output
+    assert '"result": "task_skipped"' in result.output
+
+
+def test_tui_presenter_intervene_rejects_invalid_action() -> None:
+    presenter = _build_workspace_presenter()
+
+    result = presenter.run_command("intervene T-4 pause")
+
+    assert "error: intervene action must be one of:" in result.output
 
 
 def test_tui_presenter_unknown_command_suggests_closest_match() -> None:

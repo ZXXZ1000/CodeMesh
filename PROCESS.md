@@ -26,7 +26,7 @@
 - `PYTHONPATH=src uv run pytest -q tests/api/test_cli.py tests/api/test_shell.py tests/tui/test_presenter.py tests/api/test_app.py`
 - 结果：`121 passed`
 - `PYTHONPATH=src uv run pytest -q`
-- 结果：`347 passed in 44.59s`
+- 结果：`349 passed in 44.74s`
 
 ### 阶段性判断
 

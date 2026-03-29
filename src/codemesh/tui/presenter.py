@@ -5,8 +5,9 @@ import inspect
 import json
 import shlex
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
+from codemesh.api.services import MissionApiService, invoke_task_intervention
 from codemesh.app import CodeMeshRuntime
 from codemesh.gates import GateAction, GateDecision, GateName
 from codemesh.missions import MissionArtifactError, MissionControlError, MissionControlService
@@ -24,6 +25,7 @@ INSPECT_SELECTORS = (
     "qa",
     "qa <task_id>",
     "repository-qa",
+    "task-interventions",
     "runtime-health",
     "workspaces",
     "proposals",
@@ -163,6 +165,8 @@ class CodeMeshTuiPresenter:
             return str(payload["workspace_path"]), False
         if verb == "recover-workspace":
             return self._recover_workspace(args), False
+        if verb == "intervene":
+            return self._intervene_task(args), False
         if verb == "inspect":
             return self._inspect(args), False
         if verb == "approve":
@@ -197,6 +201,9 @@ class CodeMeshTuiPresenter:
             commands.append("open-workspace <task_id>")
         if self._workspace_recovery_command_visible():
             commands.append("recover-workspace <task_id> <retry|cleanup> [comments...]")
+        commands.append(
+            "intervene <task_id> <manual_fix|retry_with_guidance|skip|abort_branch> [payload...]"
+        )
         commands.extend(["help", "quit"])
         lines: list[str] = []
         if next_actions:
@@ -307,6 +314,7 @@ class CodeMeshTuiPresenter:
             self._main_panel_command(),
             self._proposal_inspect_command(),
             "inspect repository-qa",
+            "inspect task-interventions",
             "inspect runtime-health",
             "inspect workspaces",
             "inspect operations-diagnosis",
@@ -397,6 +405,42 @@ class CodeMeshTuiPresenter:
         self.focused_inspect_args = ("workspaces",)
         return self._serialize(payload)
 
+    def _intervene_task(self, args: list[str]) -> str:
+        task_id = self._required_arg(
+            args,
+            0,
+            (
+                "intervene requires <task_id> "
+                "<manual_fix|retry_with_guidance|skip|abort_branch> [payload...]"
+            ),
+        )
+        action = self._required_arg(
+            args,
+            1,
+            (
+                "intervene requires <task_id> "
+                "<manual_fix|retry_with_guidance|skip|abort_branch> [payload...]"
+            ),
+        ).lower()
+        allowed_actions = {"manual_fix", "retry_with_guidance", "skip", "abort_branch"}
+        if action not in allowed_actions:
+            allowed = "|".join(sorted(allowed_actions))
+            raise MissionControlError(f"intervene action must be one of: {allowed}")
+        payload_text = " ".join(args[2:]).strip() or None
+        intervention_payload = invoke_task_intervention(
+            cast(MissionApiService, self._service),
+            self.mission_id,
+            task_id,
+            action=action,
+            guidance=payload_text if action != "manual_fix" else None,
+            patch_content=payload_text if action == "manual_fix" else None,
+            project_root=self.runtime.project_root,
+        )
+        self.watch_mode = False
+        self.watch_resume_inspect_args = None
+        self.focused_inspect_args = ("task-interventions",)
+        return self._serialize(intervention_payload)
+
     def _resolve_inspect_payload(self, args: list[str]) -> tuple[str, Any]:
         selector = args[0].lower()
         payload: Any
@@ -446,6 +490,9 @@ class CodeMeshTuiPresenter:
         elif selector in {"repository_qa", "repository-qa", "repository_qa_report"}:
             title = "Repository QA"
             payload = self._service.get_repository_qa_report(self.mission_id)
+        elif selector in {"task-interventions", "task_interventions", "interventions"}:
+            title = "Task Interventions"
+            payload = self._service.get_task_interventions(self.mission_id)
         elif selector in {"runtime-health", "runtime_health"}:
             title = "Runtime Health"
             payload = self._service.get_runtime_health(self.mission_id)
@@ -739,6 +786,7 @@ class CodeMeshTuiPresenter:
             "reject-all",
             "watch",
             "back",
+            "intervene",
             "help",
             "quit",
         ]

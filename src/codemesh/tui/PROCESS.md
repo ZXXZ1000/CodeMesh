@@ -1,5 +1,17 @@
 # PROCESS
 
+## 2026-03-29（TUI 干预语义与 selector 对齐）
+
+- Presenter 命令分发新增 `intervene <task_id> <manual_fix|retry_with_guidance|skip|abort_branch> [payload...]`，并复用 `invoke_task_intervention(...)`，和 shell/CLI 共用同一语义。
+- TUI inspect 新增 `task-interventions` selector，主面板可直接查看干预历史。
+- 动作面板新增 `inspect task-interventions` 快捷路径，排障时可在 workspace/干预历史之间直接切换。
+- 补齐回归：覆盖 `intervene skip` 成功路径、非法动作报错、`inspect targets` 暴露新 selector。
+
+## Verification
+
+- `PYTHONPATH=src uv run pytest -q tests/tui/test_presenter.py`
+- 结果：通过
+
 ## 2026-03-29（runtime-health 主面板诊断入口）
 
 - Presenter `inspect` 新增 `runtime-health` selector，并接入同一 mission service 读面。

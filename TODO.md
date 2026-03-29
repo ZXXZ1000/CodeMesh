@@ -6,7 +6,7 @@
 - **产品形态收口**：当前唯一主线是**单用户 CLI/TUI 工作台**；网页、多用户、SaaS 不进入本轮交付范围。
 - **当前已经可交付的边界**：本地可持久化 mission、Gate A/B/C、增量 `REVISE` 重收敛、真实 `branch_acceptance` verify、隔离 workspace / task branch merge、结构化 observability 读面、长期 shell、正式 Textual TUI 最小工作台，已经形成稳定主干。
 - **当前还不是的东西**：还不是设计稿里那个“真实多 agent 决策环 + 原生 Codex 执行器 + 完整运行时目录物化”的终局形态；但这不影响单用户 CLI/TUI 主线交付。
-- **当前本地校验基线（2026-03-29）**：`ruff check src tests` 通过；`mypy src` 通过；`PYTHONPATH=src pytest -q` 为 `347 passed`。
+- **当前本地校验基线（2026-03-29）**：`ruff check src tests` 通过；`mypy src` 通过；`PYTHONPATH=src pytest -q` 为 `349 passed`。
 - **当前主线原则**：先收真实缺口，不继续扩接口表面。凡是不影响“本地可用、可排障、可恢复、可继续迭代”的设计领先项，单独挂到后面的非阻塞清单。
 
 ## 已经收掉的主轴

@@ -80,7 +80,8 @@ CLI 当前运行时根目录约定：
 - `mission auto/create/drive/show` 的 JSON payload 当前会额外回显 `runtime.project_root / runtime.state_root / runtime.workspace_root / runtime.patch_root`，方便 TUI 和人工核对当前会话绑定的是哪套工程与状态目录。
 - `start / resume`：进入最小长期交互壳；会话内支持 `status / inspect <artifact> / inspect targets / approve / revise <comments> / reject <comments> / approve-all / reject-all / watch [limit] / open-workspace <task_id> / recover-workspace <task_id> <retry|cleanup> [comments...] / help(?) / quit`。shell inspect 同时接受连字符和下划线形式，已支持 `runtime-health`、`operations-summary`、`operations-diagnosis`、`operations-traces`、`operations_trace <trace_id>`。
 - `tui start / tui resume`：进入正式 Textual TUI；它复用同一套 mission 读写协议，但现在已经是 `sidebar + main panel + actions + command output` 的 mission desk，并支持 `missions / switch <mission_id> / back`。其中 `main panel` 会默认聚焦当前 gate/task/proposal，`watch [limit]` 会切到 timeline watch mode。
-- TUI 当前 inspect 已支持 `operations`、`operations-summary`、`operations-diagnosis`、`operations-traces`、`operations_trace <trace_id>`；并且同样接受连字符与下划线 selector。
+- TUI 当前 inspect 已支持 `task-interventions`、`runtime-health`、`operations`、`operations-summary`、`operations-diagnosis`、`operations-traces`、`operations_trace <trace_id>`；并且同样接受连字符与下划线 selector。
+- TUI 命令分发当前也支持 `intervene <task_id> <manual_fix|retry_with_guidance|skip|abort_branch> [payload...]`，与 shell/batch CLI 共用同一任务干预语义。
 - 不显式传模块偏好时，Gate A 通过后会按 `option_memo.modules` 生成多模块 foundation plan；显式传 `--module` 会收窄为单模块，显式传 `--modules` 会固定模块顺序。
 - `--module` 与 `--modules` / `module` 与 `modules` 互斥；调用端应该在入口层就拒绝这类冲突输入，而不是把歧义留到 planner。
 - `create / start` 阶段传入的 `module/modules` 会持久化到 mission read model；后续跨进程 `gate / resume` 继续推进时不会丢失。
