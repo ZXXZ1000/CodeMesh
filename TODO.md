@@ -21,6 +21,7 @@
 - [x] 运行时目录一致性读面已落地 `runtime-health`（Python/HTTP/CLI/shell/TUI inspect 可读），可直接诊断 `state.json / operations.jsonl / artifacts / patch / workspace` 的一致性。
 - [x] observability 已补 mission 级 JSONL 导出（`state_root/missions/<mission_id>/operations.jsonl`），导出失败不会打断主流程。
 - [x] shell 与 Textual TUI 都已可用，TUI 已是 `sidebar + main panel + actions + output` 的 mission desk，而不是纯按钮壳。
+- [x] 已提供“真实 codex + human-in-loop”端到端联调入口：`codemesh.execution.codex_adapter` + `scripts/e2e_human_loop.py`。
 - [x] 根文档已同步到当前实现，特别是 trace 读面、workspace 恢复语义、TUI 主面板模式。
 - [x] 根文档已统一回 `CodeMesh` 命名，并把阶段定位收口为“Phase 2 主干已成立，当前处于收口阶段”。
 - [x] foundation planner 已升级到混合模板能力：`library_package / backend_crud / cli_tool`，支持 deterministic selector + 显式 `plan_template` 覆盖。

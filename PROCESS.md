@@ -2,6 +2,35 @@
 
 > 当前口径以顶部最新记录为准。下文出现的 `Phase 1 完成，Phase 2 入口` 等表述，都是对应日期下的历史快照，不代表今天的阶段判断。
 
+## 本轮推进：真实 Codex E2E 测试路径落地（2026-03-29）
+
+### 完成项
+
+- 落地真实 codex 执行适配器：`python -m codemesh.execution.codex_adapter`
+  - 消费 `codemesh.execution.v1` envelope
+  - 真实调用 `codex exec`
+  - 输出结构化 `ExecutionReport` envelope
+  - 写入围栏、测试失败、协议失败均有稳定机器语义
+- 新增端到端脚本：`scripts/e2e_human_loop.py`
+  - 指定 `project_root / state_root`
+  - 创建 mission 并在 Gate A/B/C 等待人工审批
+  - Gate A 通过后真实走执行环（`codex_adapter + codemesh_v1`）
+  - 输出最终 mission 状态、文档产出列表、runtime 真相源
+- 新增文档与回归测试：
+  - `docs/端到端真实Codex调用测试流程.md`
+  - `tests/execution/test_codex_adapter.py`
+  - README / `SDK使用说明.md` / `开发者API说明文档.md` 已同步外部入口口径
+
+### 测试结果
+
+- `uv run ruff check src/codemesh/execution/codex_adapter.py tests/execution/test_codex_adapter.py` 通过
+- `uv run mypy src/codemesh/execution/codex_adapter.py` 通过
+- `PYTHONPATH=src uv run pytest -q tests/execution/test_codex_adapter.py` 通过（`6 passed`）
+
+### 阶段性判断
+
+- 你现在可以不经过 stub，直接做“真实 codex + human-in-loop”的产品级联调。
+
 ## 本轮推进：doctor 文本输出补齐真相源提示（2026-03-29）
 
 ### 完成项

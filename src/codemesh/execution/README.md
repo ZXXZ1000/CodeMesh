@@ -29,6 +29,7 @@
 - `StubExecutor`
 - `CommandCodexExecutor`
 - `CodexCliExecutor`
+- `codex_adapter.main`（`python -m codemesh.execution.codex_adapter`）
 - `ExecutionService`
 - `is_git_repository`
 - `WorkspaceMode`
@@ -52,6 +53,7 @@
 - `StubExecutor`
 - `CommandCodexExecutor`
 - `CodexCliExecutor`
+- `codemesh.execution.codex_adapter`：可直接消费 `codemesh.execution.v1` envelope，并真实调用 `codex exec`
 - `prepare_task_workspace()`：优先在 git 仓库上创建 task 级 worktree/branch，不可用时回退为目录复制模式，并写入工作区元数据
 - `mark_task_workspace()` / `read_task_workspace_record()`：显式写入与读取 workspace 生命周期记录，不再让上层靠“目录还在不在”猜状态
 - `WorkspaceRecoveryAction`：把 workspace 当前最合理的恢复动作显式化为稳定枚举
@@ -80,6 +82,7 @@
 - 当 timeout 或命中 `retryable_exit_codes` 时，adapter 会在本地重试；最终仍失败时，报告会保留最后一次失败分类，并通过 `adapter_retry_count` 暴露已经尝试过多少次重试
 - `CommandCodexExecutor` 继续兼容“直接返回 `ExecutionReport` JSON”与“返回 envelope”的两种外部协议
 - `CodexCliExecutor` 使用 `codemesh.execution.v1` 协议，通过 stdin/stdout 发送/接收 envelope，并显式携带结构化 `request + scope`
+- `codemesh.execution.codex_adapter` 默认按 `contract + scope` 生成执行 prompt，调用 `codex exec`，并把变更按 `owned_paths + docs` 做围栏校验后回填 `ExecutionReport`
 - 组合根与 CLI 现在都可以显式选择这两条协议：`executor_protocol=raw_request` 走 `CommandCodexExecutor`，`executor_protocol=codemesh_v1` 走 `CodexCliExecutor`
 - 当 runtime 提供 `workspace_root` 时，workflow/pipeline 已经开始按 `TaskContract.merge_policy.requires_isolated_workspace` 决定是否真的物化 task workspace，再把 `ExecutionRequest.codebase_root` 指向该工作区
 - 工作区元数据现在显式记录 `workspace_mode` 与 `git_ref`，因此上层能够分辨本次执行是 git worktree 还是复制回退

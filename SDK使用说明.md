@@ -6,6 +6,7 @@
 
 如果你关心 `project_root / state_root / workspaces / patches / memory` 的目录协议，先看 [docs/运行时目录与CLI体验设计.md](docs/运行时目录与CLI体验设计.md)。
 如果你关心交互式终端会话、命令语义和 `/snapshot + /events` 的同步方式，再看 [docs/终端TUI交互设计.md](docs/终端TUI交互设计.md)。
+如果你要直接做“真实 Codex + 人工审批”联调，直接看 [docs/端到端真实Codex调用测试流程.md](docs/端到端真实Codex调用测试流程.md)。
 
 当前产品边界也需要先说清楚：CodeMesh 是一个外置工具，不是嵌进目标工程里的运行时框架。它围绕 `project_root` 工作，并把自己的状态、workspace、patch 和 mission 工件落到 `state_root`。
 
@@ -61,6 +62,7 @@ uv tool install -e .
 - `codemesh mission list --project-root . --json`
 - `codemesh mission doctor [mission_id] --project-root . --json`
 - `codemesh mission show <mission_id> --project-root . --json`
+- `uv run python scripts/e2e_human_loop.py --requirement "..." --project-root /path/to/target --modules app api`
 
 说明：
 
@@ -94,6 +96,7 @@ uv tool install -e .
 - TUI 命令分发当前也支持 `intervene <task_id> <manual_fix|retry_with_guidance|skip|abort_branch> [payload...]`，与 shell/CLI 共用同一任务干预语义。
 - `mission auto`、`mission drive`、`mission gate` 还支持 `--executor-command "<shell style command>"`，可把 Gate A 之后的任务执行切换到外部命令执行器。
 - `--executor-protocol raw_request|codemesh_v1` 现在已经进入 CLI 公共面：`raw_request` 兼容普通命令执行器，`codemesh_v1` 会切到 `CodexCliExecutor`，通过正式的 `codemesh.execution.v1` envelope（`request + scope`）对接外部 codex 执行器。
+- `scripts/e2e_human_loop.py` 默认执行器就是 `uv run python -m codemesh.execution.codex_adapter`，可用 `CODEMESH_CODEX_BIN / CODEMESH_CODEX_MODEL / CODEMESH_CODEX_EXTRA_FLAGS / CODEMESH_CODEX_UNSAFE` 覆盖底层 codex 调用参数。
 - execution 模块当前同时保留 `CommandCodexExecutor` 与 `CodexCliExecutor`，组合根会按 `build_runtime(..., executor_protocol=...)` 自动选型。
 - `build_runtime(..., repository_check_config=...)` 现在会把仓库级 QA 配置同时注入 workflow / pipeline；不传时保持旧行为，不会强制开启命令检查。
 - `build_runtime(..., operation_exporter=...)` 可以挂接外部 observability exporter；若 `state_root` 同时存在，组合根会把外部 exporter 与默认 JSONL exporter 以 fan-out 方式并行导出。

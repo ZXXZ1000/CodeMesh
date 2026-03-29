@@ -1,5 +1,42 @@
 # PROCESS
 
+## 本轮推进：真实 Codex 适配器与 E2E 人工审批脚本（2026-03-29）
+
+### 本轮完成内容
+
+- 新增 `codemesh.execution.codex_adapter`：
+  - 输入：`codemesh.execution.v1` envelope（兼容原始 `ExecutionRequest`）
+  - 执行：真实调用 `codex exec`
+  - 输出：结构化 `CodexCliResponseEnvelope(report=ExecutionReport)`
+- 适配器新增硬约束与收口语义：
+  - 基于 `owned_paths + docs` 的写入围栏校验
+  - 越界修改会直接产出 `blocked + escalate`
+  - 默认执行声明测试目标；测试失败产出 `failed + retry`
+  - 错误分类统一落到 `adapter_failure_category / executor_failure_kind`
+- 新增端到端脚本 `scripts/e2e_human_loop.py`：
+  - 指定 `project_root / state_root`
+  - 自动创建 mission
+  - 在 `Gate A/B/C` 逐次停顿并等待人类输入 `approve/revise/reject`
+  - Gate A 批准后走 `--executor-command "uv run python -m codemesh.execution.codex_adapter" --executor-protocol codemesh_v1`
+  - 结束后输出 mission 状态、文档产出和 runtime 真相源摘要
+
+### 实现说明
+
+- 适配器目标不是替代 `CommandCodexExecutor`，而是提供可直接落地的“真实 Codex 执行单元”。
+- 这次优先做“可跑通 + 可审计 + 可阻断”，而不是一次性塞进完整多 agent 决策生成。
+- 脚本以 Gate 人工输入为主轴，确保你能真实体验 human-in-loop，而不是只跑 `auto`。
+
+### 测试结果
+
+- `uv run ruff check src/codemesh/execution/codex_adapter.py tests/execution/test_codex_adapter.py` 通过
+- `uv run mypy src/codemesh/execution/codex_adapter.py` 通过
+- `PYTHONPATH=src uv run pytest -q tests/execution/test_codex_adapter.py` 通过（`6 passed`）
+
+### 阶段性判断
+
+- CodeMesh 现在已经具备“真实 codex 调用 + 人工 Gate 审批 + 产物落盘”的最小端到端测试路径。
+- 下一步重点是把该路径在更复杂目标工程下继续做稳（更强的测试执行策略与诊断提示），而不是再扩新概念层。
+
 ## 本轮推进：adapter attempts / timeout 机器语义补硬（2026-03-29）
 
 ### 本轮完成内容

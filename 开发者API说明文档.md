@@ -3,6 +3,7 @@
 当前定位是 `Phase 2 主干已成立，当前处于收口阶段`。当前已经暴露稳定的最小 HTTP API，覆盖 mission 创建、Gate 审批、统一 Gate 审批包、工件查询、governance 读写，以及 `snapshot / timeline / SSE` 回放闭环，并补齐了 operations observability 读面。
 
 现在再把 CodeMesh 写成“Phase 1 完成，Phase 2 入口”已经不对。当前收口重点不是继续扩路由数量，而是把现有公共面背后的持久化、审批包、实时事件、workspace 恢复，以及 operations diagnosis / traces 语义继续做实。执行顺序见根 `TODO.md`。
+如果你要直接验证“真实 Codex 调用 + 人工 Gate 审批”，可直接跑 [docs/端到端真实Codex调用测试流程.md](docs/端到端真实Codex调用测试流程.md)。
 
 先明确产品边界：CodeMesh 是一个外置工具，真正被构建或修改的是 `project_root` 指向的目标工程；`state_root` 只负责存 CodeMesh 自己的 mission 状态、workspace、patch 和审计工件。
 
@@ -67,6 +68,7 @@
 - `codemesh mission list --project-root . --json`
 - `codemesh mission doctor [mission_id] --project-root . --json`
 - `codemesh mission show <mission_id> --project-root . --json`
+- `uv run python scripts/e2e_human_loop.py --requirement "..." --project-root /path/to/target --modules app api`
 
 CLI 当前运行时根目录约定：
 
@@ -94,6 +96,7 @@ CLI 当前运行时根目录约定：
 - `mission inspect <mission_id> operation-trace-tree --trace-id <trace_id>`：读取单条 trace 的 span tree；适合从 batch CLI 直接下钻具体链路。
 - `--executor-command`：仅对 `mission auto`、`mission drive`、`mission gate` 生效；传入 shell 风格命令后，Gate A 之后的任务执行改走外部命令执行器。
 - `--executor-protocol raw_request|codemesh_v1`：仅在传入 `--executor-command` 时有意义；`raw_request` 兼容普通命令执行器，`codemesh_v1` 会切到 `CodexCliExecutor`，通过正式 envelope 发送 `request + scope`。
+- `codemesh.execution.codex_adapter`：可直接作为 `--executor-command` 的实现，输入 `codemesh.execution.v1` envelope，内部调用 `codex exec`，输出结构化 `ExecutionReport` envelope；`scripts/e2e_human_loop.py` 默认就使用该适配器。
 - 当启用外部执行器时，mission payload 还会回显 `runtime.executor=external_command` 与 `runtime.executor_protocol`；否则 `executor=stub`、`executor_protocol=null`。
 - `build_runtime(..., repository_check_config=...)`：可把结构化仓库 QA 配置直接注入 workflow / pipeline。命令检查会记录 `command / exit_code / stdout / stderr`，并进入 `repository_qa_report`。
 - `build_runtime(..., operation_exporter=...)`：可把外部 observability exporter 接入组合根；若同时传入 `state_root`，会和默认 JSONL exporter 并行 fan-out 导出。

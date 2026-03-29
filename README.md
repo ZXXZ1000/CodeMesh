@@ -12,6 +12,7 @@
 
 如果你更关心“用户到底怎么用、路径怎么指定、状态/文档/代码分别落哪”，直接看 [运行时目录与CLI体验设计](docs/运行时目录与CLI体验设计.md)。
 如果你更关心“终端界面应该长什么样、状态怎么同步、命令怎么交互”，直接看 [终端TUI交互设计](docs/终端TUI交互设计.md)。
+如果你现在就要“真实调用 Codex + 走完整 human-in-loop”，直接看 [端到端真实Codex调用测试流程](docs/端到端真实Codex调用测试流程.md)。
 如果你更关心“这套系统为什么这样设计、背后的 AI coding 协作哲学是什么”，直接看 [CodeMesh 核心思想与协作方法论](CodeMesh%20核心思想与协作方法论.md)。
 
 ---
@@ -382,6 +383,7 @@ record = runtime.mission_control_service.decide_gate(
 - `codemesh mission intervene <mission_id> <task_id> <manual_fix|retry_with_guidance|skip|abort_branch> --project-root . --json`
 - `codemesh mission list --project-root . --json`
 - `codemesh mission show <mission_id> --project-root . --json`
+- `uv run python scripts/e2e_human_loop.py --requirement "..." --project-root /path/to/target --modules app api`
 
 说明：CLI 现在已经能通过 `--project-root` 绑定目标工程目录，并通过 `--state-root` 读写持久化 mission 状态；当 `--state-root` 未显式传入时，默认使用 `<project_root>/.codemesh`。它已经支持跨进程 `create → gate → proposal → gate-package → patch → show` 的最小续跑，也已经提供两条交互路径：`start / resume` 对应保守 shell，`tui start / tui resume` 对应正式 Textual 工作台最小版。
 说明：当 `state_root` 存在时，runtime 还会派生 `workspace_root=<state_root>/workspaces` 和 `patch_root=<state_root>/patches`。foundation workflow 现在会按 `TaskContract.merge_policy.requires_isolated_workspace` 决定是否真的物化 task workspace；进入隔离工作区的任务才会生成 patch，并把工作区相对于 `project_root` 的 diff 回填到 `ExecutionReport.patch_*` 字段。copy workspace 会按 `owned_paths` 受控回写；git worktree 会尝试把 task branch merge 回 `target_branch`。workflow 当前采用“准备串行、同批 worker 可并发、提交串行”的策略：只有启用了隔离 workspace 且 `owned_paths` 不重叠的同批任务，才允许并发跑 executor；`merge / cleanup / task QA / artifact attach / branch acceptance / repository QA` 会统一回到主线程串行收口。若 workspace 创建后 `project_root` 在同一 `owned_paths` 上发生漂移，`project_root` 当前不在 `target_branch` 上，或者 git merge 失败，merge 都会被拒绝；默认 `conflict_policy=escalate` 时，任务会产出 `blocked + escalate` 的 `execution_report`、对应 `qa_report` 也会 blocked，mission 保持在 `executing`，不会进入 Gate B。若合同显式要求 `abort`，则会降成 `failed + abort`。
