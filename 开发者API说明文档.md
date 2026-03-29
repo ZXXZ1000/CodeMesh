@@ -64,6 +64,7 @@
 - `codemesh mission workspace-recover <mission_id> <task_id> <retry|cleanup> --project-root . --json`
 - `codemesh mission patch <mission_id> <task_id> --project-root . --json`
 - `codemesh mission list --project-root . --json`
+- `codemesh mission doctor [mission_id] --project-root . --json`
 - `codemesh mission show <mission_id> --project-root . --json`
 
 CLI 当前运行时根目录约定：
@@ -87,6 +88,7 @@ CLI 当前运行时根目录约定：
 - `mission patch`：读取指定 task 的 patch 工件；非 `--json` 模式直接输出 unified diff 原文，`--json` 模式输出结构化 patch payload。
 - `mission workspace`：读取指定 task 的 workspace 读面；当前至少返回 `task_id / workspace_path`，如果工作区内存在 metadata 或 tombstone，还会附带 `metadata`，供调用方读取 workspace 模式与生命周期信息。
 - `mission inspect <mission_id> workspaces`：读取 mission 级 workspace 生命周期列表；返回活跃目录和已 cleanup tombstone 的统一视图，调用方不需要自己遍历 `state_root/workspaces`。
+- `mission doctor [mission_id]`：读取一条或多条 `runtime-health` 诊断；`--fail-on-critical` 会在任一 mission 报告 `critical` 时返回非零退出码，适合脚本守门。
 - `mission inspect <mission_id> operation-trace-tree --trace-id <trace_id>`：读取单条 trace 的 span tree；适合从 batch CLI 直接下钻具体链路。
 - `--executor-command`：仅对 `mission auto`、`mission drive`、`mission gate` 生效；传入 shell 风格命令后，Gate A 之后的任务执行改走外部命令执行器。
 - `--executor-protocol raw_request|codemesh_v1`：仅在传入 `--executor-command` 时有意义；`raw_request` 兼容普通命令执行器，`codemesh_v1` 会切到 `CodexCliExecutor`，通过正式 envelope 发送 `request + scope`。

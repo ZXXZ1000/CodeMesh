@@ -275,6 +275,20 @@ def build_parser() -> argparse.ArgumentParser:
     _add_runtime_root_arguments(list_parser)
     list_parser.add_argument("--json", action="store_true", dest="json_output")
 
+    doctor_parser = mission_subparsers.add_parser(
+        "doctor",
+        help="Run runtime health diagnostics for one mission or all persisted missions.",
+    )
+    doctor_parser.add_argument("mission_id", nargs="?", default=None)
+    doctor_parser.add_argument(
+        "--fail-on-critical",
+        action="store_true",
+        dest="fail_on_critical",
+        help="Return non-zero when any runtime health report is critical.",
+    )
+    _add_runtime_root_arguments(doctor_parser)
+    doctor_parser.add_argument("--json", action="store_true", dest="json_output")
+
     show_parser = mission_subparsers.add_parser(
         "show",
         help="Show a persisted mission and its artifacts.",
@@ -500,6 +514,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.mission_command == "list":
         return _run_list(
+            project_root=args.project_root,
+            state_root=args.state_root,
+            json_output=args.json_output,
+        )
+    if args.mission_command == "doctor":
+        return _run_doctor(
+            mission_id=args.mission_id,
+            fail_on_critical=args.fail_on_critical,
             project_root=args.project_root,
             state_root=args.state_root,
             json_output=args.json_output,
@@ -885,6 +907,50 @@ def _run_show(
     record = runtime.mission_control_service.get_mission(mission_id)
     payload = _build_mission_payload(runtime, record)
     _write_payload(payload, json_output=json_output, out=active_out)
+    return 0
+
+
+def _run_doctor(
+    *,
+    mission_id: str | None,
+    fail_on_critical: bool,
+    project_root: str,
+    state_root: str | None,
+    json_output: bool,
+    out: TextIO | None = None,
+) -> int:
+    active_out = out or sys.stdout
+    runtime = _build_runtime(project_root=project_root, state_root=state_root)
+    service = runtime.mission_control_service
+    mission_ids: tuple[str, ...]
+    if mission_id is not None:
+        mission_ids = (mission_id,)
+    else:
+        mission_ids = tuple(
+            record.mission_snapshot.mission_id
+            for record in service.list_missions()
+        )
+    reports = tuple(
+        _to_payload(service.get_runtime_health(current_mission_id))
+        for current_mission_id in mission_ids
+    )
+    if json_output:
+        if mission_id is not None:
+            payload: Any = reports[0] if reports else {}
+        else:
+            payload = list(reports)
+        active_out.write(json.dumps(payload, ensure_ascii=False, indent=2))
+        active_out.write("\n")
+    else:
+        if not reports:
+            active_out.write("no missions found\n")
+        for report in reports:
+            active_out.write(
+                f"{report['mission_id']} severity={report['severity']} "
+                f"summary={report['summary']}\n"
+            )
+    if fail_on_critical and any(report.get("severity") == "critical" for report in reports):
+        return 1
     return 0
 
 

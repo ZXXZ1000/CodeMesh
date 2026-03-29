@@ -58,6 +58,7 @@ uv tool install -e .
 - `codemesh mission intervene <mission_id> <task_id> <manual_fix|retry_with_guidance|skip|abort_branch> --project-root . --json`
 - `codemesh mission patch <mission_id> <task_id> --project-root . --json`
 - `codemesh mission list --project-root . --json`
+- `codemesh mission doctor [mission_id] --project-root . --json`
 - `codemesh mission show <mission_id> --project-root . --json`
 
 说明：
@@ -82,6 +83,7 @@ uv tool install -e .
 - `codemesh mission workspace-recover <mission_id> <task_id> <retry|cleanup> --json` 会触发统一 workspace 恢复动作；返回会直接包含 `lifecycle_status / recommended_action / recovery_hint`，适合 CLI、shell 和 TUI 直接据此决定下一步。
 - `codemesh mission intervene <mission_id> <task_id> <action> --json` 会触发统一任务干预语义：`retry_with_guidance -> retry`、`manual_fix -> git apply`、`skip/abort_branch -> cleanup`。`skip/abort_branch` 现在会额外返回 `intervention` 结构化载荷；`abort_branch` 会给出 `branch_task_id / waived_task_ids / blocked_task_ids`，并触发 Gate B 就绪重评估（满足条件时自动进入 `gate_b_pending`）。
 - `codemesh mission inspect <mission_id> task-interventions --json` 可直接读取 mission 级干预历史；HTTP 任务聚合读面 `GET /api/v1/missions/{mission_id}/tasks/{task_id}` 也会内嵌该任务相关的 `task_interventions`。
+- `codemesh mission doctor` 会读取 mission 级 `runtime-health` 诊断；传入 `--fail-on-critical` 时，若任一报告是 `critical` 会返回非零退出码，便于 CI/脚本做守门。
 - 典型恢复流程：
   - `retry`：`codemesh mission workspace-recover mission-001 T-3 retry --comments "retry after scope fix" --json`
   - `cleanup`：`codemesh mission workspace-recover mission-001 T-4 cleanup --json`

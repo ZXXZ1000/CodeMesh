@@ -114,6 +114,18 @@ class _RecoveryService:
         del mission_id
         return []
 
+    def get_runtime_health(self, mission_id: str) -> dict[str, object]:
+        del mission_id
+        return {
+            "mission_id": "mission-001",
+            "severity": "warning",
+            "summary": "runtime health=warning; pass=3, warn=1, fail=0",
+            "checks": [],
+            "primary_inspect_selector": "runtime-health",
+            "suggested_inspect_selectors": ["runtime-health", "workspaces"],
+            "suggested_queries": ["inspect runtime-health", "inspect workspaces"],
+        }
+
     def record_task_intervention(
         self,
         mission_id: str,
@@ -387,6 +399,67 @@ def test_cli_workspace_recover_command_rejects_invalid_action() -> None:
                 "--json",
             ]
         )
+
+
+def test_cli_doctor_command_reads_runtime_health_json(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    runtime = _RecoveryRuntime()
+    monkeypatch.setattr(
+        "codemesh.api.cli._build_runtime",
+        lambda **_kwargs: runtime,
+    )
+
+    exit_code = main(
+        [
+            "mission",
+            "doctor",
+            "mission-001",
+            "--json",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["mission_id"] == "mission-001"
+    assert payload["severity"] == "warning"
+    assert payload["primary_inspect_selector"] == "runtime-health"
+
+
+def test_cli_doctor_command_can_fail_on_critical(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _CriticalService:
+        def get_runtime_health(self, mission_id: str) -> dict[str, object]:
+            return {
+                "mission_id": mission_id,
+                "severity": "critical",
+                "summary": "runtime health=critical; pass=0, warn=0, fail=1",
+                "checks": [],
+            }
+
+    class _CriticalRuntime:
+        mission_control_service = _CriticalService()
+        project_root = Path("/tmp/project")
+        state_root = Path("/tmp/project/.codemesh")
+
+    monkeypatch.setattr(
+        "codemesh.api.cli._build_runtime",
+        lambda **_kwargs: _CriticalRuntime(),
+    )
+
+    exit_code = main(
+        [
+            "mission",
+            "doctor",
+            "mission-critical",
+            "--fail-on-critical",
+            "--json",
+        ]
+    )
+
+    assert exit_code == 1
 
 
 def test_cli_intervene_skip_command_returns_structured_payload(

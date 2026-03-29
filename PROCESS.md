@@ -12,6 +12,7 @@
 - 对外协议已打通：
   - HTTP：`GET /api/v1/missions/{mission_id}/runtime-health`
   - batch CLI：`codemesh mission inspect <mission_id> runtime-health --json`
+  - batch CLI：`codemesh mission doctor [mission_id] [--fail-on-critical]`
   - 交互 shell / Textual TUI：`inspect runtime-health`
 - `MissionStateRepository` 增补 mission 目录路径 helpers（`mission_state_path / mission_operations_path / mission_patch_dir`），避免上层继续拼字符串路径。
 - 根文档与 SDK/API 文档已补齐 `runtime-health` 能力口径；TODO 基线同步到最新全测结果。
@@ -25,7 +26,7 @@
 - `PYTHONPATH=src uv run pytest -q tests/api/test_cli.py tests/api/test_shell.py tests/tui/test_presenter.py tests/api/test_app.py`
 - 结果：`121 passed`
 - `PYTHONPATH=src uv run pytest -q`
-- 结果：`345 passed in 31.13s`
+- 结果：`347 passed in 44.59s`
 
 ### 阶段性判断
 

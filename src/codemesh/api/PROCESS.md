@@ -6,6 +6,9 @@
 
 - API 新增路由：`GET /api/v1/missions/{mission_id}/runtime-health`，统一返回 mission 级运行时一致性诊断。
 - batch CLI `mission inspect` 新增 target：`runtime-health`。
+- batch CLI 新增 `mission doctor [mission_id] [--fail-on-critical]`：
+  - 可一次读取一条或全部 mission 的 runtime health；
+  - `--fail-on-critical` 支持脚本化守门。
 - 交互 shell 新增 selector：`inspect runtime-health`（兼容 `runtime_health`）。
 - Textual presenter 新增 selector：`inspect runtime-health`，并可作为主面板稳定焦点。
 - `MissionApiService` 协议新增 `get_runtime_health(mission_id)`，保证适配层接口契约完整。
