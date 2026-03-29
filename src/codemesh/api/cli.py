@@ -935,6 +935,10 @@ def _run_doctor(
         _to_payload(service.get_runtime_health(current_mission_id))
         for current_mission_id in mission_ids
     )
+    runtime_layouts = {
+        current_mission_id: _to_payload(service.get_runtime_layout(current_mission_id))
+        for current_mission_id in mission_ids
+    }
     if json_output:
         if mission_id is not None:
             payload: Any = reports[0] if reports else {}
@@ -946,9 +950,15 @@ def _run_doctor(
         if not reports:
             active_out.write("no missions found\n")
         for report in reports:
+            mission_layout = runtime_layouts.get(str(report["mission_id"]), {})
+            source_of_truth = mission_layout.get("source_of_truth_keys")
+            if isinstance(source_of_truth, list) and source_of_truth:
+                truth_summary = ",".join(str(item) for item in source_of_truth)
+            else:
+                truth_summary = "unknown"
             active_out.write(
                 f"{report['mission_id']} severity={report['severity']} "
-                f"summary={report['summary']}\n"
+                f"summary={report['summary']} truth={truth_summary}\n"
             )
     if fail_on_critical and any(report.get("severity") == "critical" for report in reports):
         return 1

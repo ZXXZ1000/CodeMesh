@@ -1,5 +1,23 @@
 # PROCESS
 
+## 本轮推进：doctor 文本输出补齐真相源提示（2026-03-29）
+
+### 本轮完成内容
+
+- `mission doctor` 在非 JSON 模式下新增 `truth=<source_of_truth_keys>` 输出。
+- 诊断命令现在同时回答两件事：
+  - 运行时健康度（`severity/summary`）
+  - 恢复真相源（例如 `truth=state_json`）
+
+### 测试结果
+
+- `PYTHONPATH=src uv run pytest -q tests/api/test_cli.py`
+- 结果：通过
+
+### 阶段性判断
+
+- CLI 排障从“只知道坏没坏”升级到“知道坏没坏 + 知道该信哪份状态”。
+
 ## 本轮推进：shell `watch failures` 过滤模式（2026-03-29）
 
 ### 本轮完成内容

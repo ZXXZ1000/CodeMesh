@@ -2,6 +2,24 @@
 
 > 当前口径以顶部最新记录为准。下文出现的 `Phase 1 完成，Phase 2 入口` 等表述，都是对应日期下的历史快照，不代表今天的阶段判断。
 
+## 本轮推进：doctor 文本输出补齐真相源提示（2026-03-29）
+
+### 完成项
+
+- `codemesh mission doctor` 非 JSON 输出新增 `truth=<source_of_truth_keys>`。
+- 结合 `runtime-layout`，现在命令行可直接确认恢复真相源，无需再手工二次 inspect。
+
+### 测试结果
+
+- `uv run ruff check src tests`
+- `uv run mypy src`
+- `PYTHONPATH=src uv run pytest -q`
+- 结果：`357 passed`
+
+### 阶段性判断
+
+- `P3-2` 的“真相源可见性”进一步提升：健康诊断命令本身已能暴露恢复依据。
+
 ## 本轮推进：`watch failures` 长任务可读性收口（2026-03-29）
 
 ### 完成项

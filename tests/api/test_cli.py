@@ -460,6 +460,12 @@ def test_cli_doctor_command_can_fail_on_critical(
                 "checks": [],
             }
 
+        def get_runtime_layout(self, mission_id: str) -> dict[str, object]:
+            return {
+                "mission_id": mission_id,
+                "source_of_truth_keys": ["state_json"],
+            }
+
     class _CriticalRuntime:
         mission_control_service = _CriticalService()
         project_root = Path("/tmp/project")
@@ -481,6 +487,30 @@ def test_cli_doctor_command_can_fail_on_critical(
     )
 
     assert exit_code == 1
+
+
+def test_cli_doctor_text_output_includes_truth_source(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    runtime = _RecoveryRuntime()
+    monkeypatch.setattr(
+        "codemesh.api.cli._build_runtime",
+        lambda **_kwargs: runtime,
+    )
+
+    exit_code = main(
+        [
+            "mission",
+            "doctor",
+            "mission-001",
+        ]
+    )
+
+    assert exit_code == 0
+    output = capsys.readouterr().out
+    assert "severity=warning" in output
+    assert "truth=state_json" in output
 
 
 def test_cli_intervene_skip_command_returns_structured_payload(
