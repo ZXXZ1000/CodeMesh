@@ -123,6 +123,8 @@ class CodeMeshTuiPresenter:
             return "session closed", True
         if verb in {"help", "?"}:
             return self._build_help_text(), False
+        if verb == "next":
+            return self._build_next_text(), False
         if verb == "missions":
             self.watch_mode = False
             self.focused_inspect_args = None
@@ -185,6 +187,7 @@ class CodeMeshTuiPresenter:
         next_actions = self._next_actions()
         commands = [
             "status",
+            "next",
             "inspect <artifact>",
             "inspect targets",
             "missions",
@@ -209,6 +212,18 @@ class CodeMeshTuiPresenter:
         if next_actions:
             lines.append("next_actions: " + ", ".join(next_actions))
         lines.append("commands: " + ", ".join(commands))
+        return "\n".join(lines)
+
+    def _build_next_text(self) -> str:
+        record = self._service.get_mission(self.mission_id)
+        mission = record.mission_snapshot
+        current_gate = mission.current_gate.value if mission.current_gate is not None else "none"
+        lines = [
+            f"next_phase: {mission.phase.value}",
+            f"next_gate: {current_gate}",
+        ]
+        for index, (command, reason) in enumerate(self._next_action_items(), start=1):
+            lines.append(f"{index}. {command} - {reason}")
         return "\n".join(lines)
 
     def _build_status_text(self) -> str:
@@ -310,6 +325,7 @@ class CodeMeshTuiPresenter:
         record = self._service.get_mission(self.mission_id)
         actions = [
             "status",
+            "next",
             "inspect brief",
             self._main_panel_command(),
             self._proposal_inspect_command(),
@@ -337,9 +353,15 @@ class CodeMeshTuiPresenter:
         return "\n".join(dict.fromkeys(actions))
 
     def _next_actions(self) -> tuple[str, ...]:
+        return tuple(
+            command
+            for command, _reason in self._next_action_items()
+        )
+
+    def _next_action_items(self) -> tuple[tuple[str, str], ...]:
         record = self._service.get_mission(self.mission_id)
         mission = record.mission_snapshot
-        actions: list[str] = []
+        actions: list[tuple[str, str]] = []
         if mission.current_gate is not None:
             if mission.current_gate == GateName.GATE_C:
                 pending = [
@@ -348,27 +370,68 @@ class CodeMeshTuiPresenter:
                     if isinstance(proposal, dict) and proposal.get("status") == "pending"
                 ]
                 if len(pending) <= 1:
-                    actions.extend(["approve", "reject"])
+                    actions.extend(
+                        [
+                            ("approve", "批准当前提案并继续治理流程"),
+                            ("reject", "拒绝当前提案并保留治理阶段"),
+                        ]
+                    )
                 else:
                     actions.extend(
                         [
-                            "approve <proposal_id>",
-                            "reject <proposal_id>",
-                            "approve-all",
-                            "reject-all",
+                            ("approve <proposal_id>", "按提案逐条批准，保留选择性"),
+                            ("reject <proposal_id>", "按提案逐条拒绝，保留其他提案"),
+                            ("approve-all", "一次批准全部 pending 提案"),
+                            ("reject-all", "一次拒绝全部 pending 提案"),
                         ]
                     )
-                actions.append("inspect proposals")
+                actions.append(("inspect proposals", "先查看提案差异，再做 Gate C 决策"))
             else:
                 packet = self._service.get_gate_packet(self.mission_id, mission.current_gate)
-                actions.extend(action.value for action in packet.allowed_actions)
-                actions.append("inspect gate_packet")
+                for action in packet.allowed_actions:
+                    if action.value == "approve":
+                        reason = "当前 gate 信息已充分，进入下一阶段"
+                    elif action.value == "revise":
+                        reason = "补充意见并触发增量重跑，不覆盖旧历史"
+                    elif action.value == "reject":
+                        reason = "当前方向不可接受，结束该路径"
+                    else:
+                        reason = "执行当前 gate 的允许动作"
+                    actions.append((action.value, reason))
+                actions.append(("inspect gate_packet", "先看审批包证据，再做 Gate 决策"))
         else:
-            actions.append(f"inspect {' '.join(self._default_inspect_args())}")
+            if mission.phase.value in {"executing", "gate_b_pending"}:
+                actions.extend(
+                    [
+                        ("inspect task_tree", "查看任务树进度、依赖和分支状态"),
+                        ("inspect operations-diagnosis", "先定位最新失败面，再下钻 trace 或 QA"),
+                    ]
+                )
+            elif mission.phase.value in {"governing", "completed"}:
+                actions.append(("inspect proposals", "复核治理提案与最终治理结论"))
+            else:
+                actions.append(("inspect brief", "确认目标、边界和验收标准"))
         if self._workspace_recovery_command_visible():
-            actions.append("recover-workspace <task_id> <retry|cleanup>")
-        actions.extend(["watch", "help"])
-        return tuple(dict.fromkeys(actions))
+            actions.append(
+                (
+                    "recover-workspace <task_id> <retry|cleanup>",
+                    "对 merge_blocked/retained 现场执行可恢复动作",
+                )
+            )
+        actions.extend(
+            [
+                ("watch [limit]", "持续观察最近 timeline 事件"),
+                ("help", "查看当前可用命令与参数格式"),
+            ]
+        )
+        deduplicated: list[tuple[str, str]] = []
+        seen_commands: set[str] = set()
+        for command, reason in actions:
+            if command in seen_commands:
+                continue
+            deduplicated.append((command, reason))
+            seen_commands.add(command)
+        return tuple(deduplicated)
 
     def _inspect(self, args: list[str]) -> str:
         if not args:
@@ -750,6 +813,7 @@ class CodeMeshTuiPresenter:
             return None
         mapping = {
             "action-status": "status",
+            "action-next": "next",
             "action-inspect-brief": "inspect brief",
             "action-inspect-gate": self._main_panel_command()
             if self._service.get_mission(self.mission_id).mission_snapshot.current_gate is not None
@@ -776,6 +840,7 @@ class CodeMeshTuiPresenter:
     def _available_commands(self) -> tuple[str, ...]:
         commands = [
             "status",
+            "next",
             "inspect",
             "missions",
             "switch",

@@ -1,5 +1,24 @@
 # PROCESS
 
+## 本轮推进：shell `next` 导航命令（2026-03-29）
+
+### 本轮完成内容
+
+- `InteractiveMissionShell` 新增 `next` 命令：
+  - 输出 `next_phase / next_gate`；
+  - 输出带理由的动作序列，而不是只给命令名。
+- `help` 与可用命令集合同步纳入 `next`，并保持 `status` 的 `next_actions` 与 `next` 命令一致。
+- 动作推导在 gate/执行/治理三个状态下都给出可解释导航，包含 workspace 恢复动作提示。
+
+### 测试结果
+
+- `PYTHONPATH=src uv run pytest -q tests/api/test_shell.py`
+- 结果：通过
+
+### 阶段性判断
+
+- shell 入口从“有命令提示”提升到“可解释导航”，更接近单用户产品的日常使用体验。
+
 ## 本轮推进：runtime-health API/CLI/shell/TUI 入口对齐（2026-03-29）
 
 ### 本轮完成内容

@@ -2,6 +2,35 @@
 
 > 当前口径以顶部最新记录为准。下文出现的 `Phase 1 完成，Phase 2 入口` 等表述，都是对应日期下的历史快照，不代表今天的阶段判断。
 
+## 本轮推进：CLI/TUI `next` 导航命令收口（2026-03-29）
+
+### 完成项
+
+- 交互 shell 新增 `next` 命令：
+  - 输出当前 `phase/gate`；
+  - 给出带理由的下一步动作列表（例如 `inspect task_tree`、`inspect operations-diagnosis`、`recover-workspace ...`）。
+- Textual TUI 新增 `next` 命令与 `Next` 按钮：
+  - 命令栏和按钮语义一致；
+  - 与 `help`/`status` 一致复用同一套下一步推导逻辑。
+- shell 与 TUI 的 `help`、动作面板、命令发现口径同步更新，减少“知道能做什么，但不知道先做什么”的摩擦。
+- 对外文档同步：
+  - `README.md`
+  - `SDK使用说明.md`
+  - `开发者API说明文档.md`
+
+### 测试结果
+
+- `uv run ruff check src/codemesh/api/shell.py src/codemesh/tui/presenter.py src/codemesh/tui/app.py tests/api/test_shell.py tests/tui/test_presenter.py tests/tui/test_textual_app.py`
+- 结果：`All checks passed!`
+- `uv run mypy src/codemesh/api/shell.py src/codemesh/tui/presenter.py src/codemesh/tui/app.py`
+- 结果：`Success: no issues found in 3 source files`
+- `PYTHONPATH=src uv run pytest -q tests/api/test_shell.py tests/tui/test_presenter.py tests/tui/test_textual_app.py`
+- 结果：`47 passed`
+
+### 阶段性判断
+
+- `P3-1` 的“命令发现性”从静态提示推进到了动态导航：用户不只看到命令列表，还能看到“现在为什么先做这一步”。
+
 ## 本轮推进：runtime-health 运行时一致性读面（2026-03-29）
 
 ### 完成项

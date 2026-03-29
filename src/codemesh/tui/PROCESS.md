@@ -1,5 +1,17 @@
 # PROCESS
 
+## 2026-03-29（`next` 命令与 `Next` 按钮导航）
+
+- Presenter 新增 `next` 命令，输出 `next_phase / next_gate` 与带理由的下一步动作列表。
+- `_next_actions` 从“字符串列表”升级为“动作+原因”推导，再统一降维给 `help/status`，避免多套提示逻辑漂移。
+- `actions` 面板新增 `next`，Textual App 新增 `Next` 按钮并映射到同一命令语义。
+- 补齐回归：验证 `next` 输出结构、动作面板暴露、按钮映射。
+
+## Verification
+
+- `PYTHONPATH=src uv run pytest -q tests/tui/test_presenter.py tests/tui/test_textual_app.py`
+- 结果：通过
+
 ## 2026-03-29（TUI 干预语义与 selector 对齐）
 
 - Presenter 命令分发新增 `intervene <task_id> <manual_fix|retry_with_guidance|skip|abort_branch> [payload...]`，并复用 `invoke_task_intervention(...)`，和 shell/CLI 共用同一语义。

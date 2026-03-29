@@ -69,6 +69,7 @@ class CodeMeshTextualApp(App[None]):
             yield Static(id="output-pane")
             with Horizontal(id="action-buttons"):
                 yield Button("Status", id="action-status")
+                yield Button("Next", id="action-next")
                 yield Button("Inspect Brief", id="action-inspect-brief")
                 yield Button("Main Focus", id="action-inspect-gate")
                 yield Button("Proposal", id="action-inspect-proposals")

@@ -296,7 +296,18 @@ def test_interactive_shell_status_and_help_surface_workspace_recovery_actions() 
     assert "workspace_recovery: T-3[retry],T-4[cleanup]" in output
     assert "recover-workspace <task_id> <retry|cleanup> [comments...]" in output
     assert "next_actions:" in output
+    assert "next" in output
     assert "watch [limit]" in output
+
+
+def test_interactive_shell_next_surfaces_ranked_actions_with_reason() -> None:
+    output = _run_recovery_shell("next", "quit")
+
+    assert "next_phase: executing" in output
+    assert "next_gate: none" in output
+    assert "1. inspect task_tree -" in output
+    assert "inspect operations-diagnosis" in output
+    assert "recover-workspace <task_id> <retry|cleanup>" in output
 
 
 def test_interactive_shell_watch_accepts_custom_limit() -> None:

@@ -573,6 +573,19 @@ def test_tui_presenter_inspect_targets_lists_supported_selectors() -> None:
     assert '"operation-trace <trace_id>"' in result.output
 
 
+def test_tui_presenter_next_surfaces_ranked_actions_with_reason() -> None:
+    presenter = _build_workspace_presenter()
+
+    result = presenter.run_command("next")
+
+    assert "next_phase: executing" in result.output
+    assert "next_gate: none" in result.output
+    assert "1. inspect task_tree -" in result.output
+    assert "inspect operations-diagnosis" in result.output
+    assert "recover-workspace <task_id> <retry|cleanup>" in result.output
+    assert "next" in result.view.actions_text
+
+
 def test_tui_presenter_can_focus_runtime_health() -> None:
     presenter = _build_workspace_presenter()
 
