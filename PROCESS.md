@@ -2,6 +2,26 @@
 
 > 当前口径以顶部最新记录为准。下文出现的 `Phase 1 完成，Phase 2 入口` 等表述，都是对应日期下的历史快照，不代表今天的阶段判断。
 
+## 本轮推进：错误反馈统一引导（2026-03-29）
+
+### 完成项
+
+- shell 与 TUI 的错误输出现在统一附带：
+  - `hint: run 'next' for guided actions or 'help' for full commands`
+- 这条规则与 `next` 导航联动，形成“报错 -> 给出下一步”最小闭环，减少用户卡住后的空白时间。
+- 对外文档（README/SDK/API）同步更新了错误引导语义。
+
+### 测试结果
+
+- `uv run ruff check src tests`
+- `uv run mypy src`
+- `PYTHONPATH=src uv run pytest -q`
+- 结果：`354 passed`
+
+### 阶段性判断
+
+- `P3-1` 的“错误提示统一”进一步收口：错误信息从“只描述失败”变成“描述失败 + 提供下一步动作”。
+
 ## 本轮推进：runtime-layout 真相源读面（2026-03-29）
 
 ### 完成项

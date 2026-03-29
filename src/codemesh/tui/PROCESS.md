@@ -1,5 +1,18 @@
 # PROCESS
 
+## 2026-03-29（TUI 错误反馈统一 next/help 引导）
+
+- Presenter 在命令失败时，现在统一返回两行输出：
+  - `error: ...`
+  - `hint: run 'next' for guided actions or 'help' for full commands`
+- 错误后不再把用户留在“只有异常文本”的状态，直接提示下一步恢复路径。
+- 补齐回归：`watch` 参数错误、workspace 恢复失败都已验证 hint 行存在。
+
+## Verification
+
+- `PYTHONPATH=src uv run pytest -q tests/tui/test_presenter.py`
+- 结果：通过
+
 ## 2026-03-29（runtime-layout inspect 读面）
 
 - Presenter inspect selector 新增 `runtime-layout`（兼容 `runtime_layout`），主面板可直接展示运行时目录职责图。

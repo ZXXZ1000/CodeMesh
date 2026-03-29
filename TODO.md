@@ -82,6 +82,7 @@
 - [ ] 把 [产品文档.md](docs/产品文档.md) 里已经定义、但当前还没完全落地的 CLI/TUI 产品面补齐。
 - 当前差距：HTTP 已有 mission、gate、proposal、task-tree、task 聚合读面、acceptance、decision-log、failure-registry、repository QA、operations、workspaces、patches、events、codebase、diff、task intervene、mission delete 等主轴；`tasks/{task_id}/intervene` 的 `skip/abort_branch` 已补齐 mission 级 `intervention` 记录、分支终止传播和 Gate B 重评估。剩余差距集中在交互一致性（命令发现性、默认聚焦策略、错误提示统一、长任务输出可读性）与文档口径完全同步。
 - 已收口：shell/TUI 已新增 `next` 导航命令（TUI 同步 `Next` 按钮），现在会基于 `phase/gate` 输出带理由的下一步动作，不再只靠用户自己推断。
+- 已收口：shell/TUI 错误反馈已统一附带 `hint: run 'next' ...`，用户在失败态可以直接回到引导路径。
 - 为什么它不阻塞当前主线：当前本地可用链路已经能靠 CLI / shell / TUI + 现有 HTTP 跑通；这些缺口主要影响“好用程度”，不阻塞“可用闭环”。
 - 验收标准：产品文档里承诺的 CLI/TUI 高价值能力要么落地，要么明确降级/延后；不允许继续处于“看起来有设计、实际上没有实现”的状态。
 

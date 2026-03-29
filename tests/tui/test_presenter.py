@@ -432,7 +432,8 @@ def test_tui_presenter_watch_rejects_invalid_limit() -> None:
 
     result = presenter.run_command("watch nope")
 
-    assert result.output == "error: watch limit must be a positive integer"
+    assert "error: watch limit must be a positive integer" in result.output
+    assert "hint: run 'next' for guided actions or 'help' for full commands" in result.output
 
 
 def test_tui_presenter_back_restores_default_main_panel_after_watch(tmp_path) -> None:
@@ -553,7 +554,8 @@ def test_tui_presenter_recover_workspace_failure_path() -> None:
 
     result = presenter.run_command("recover-workspace T-2 retry")
 
-    assert result.output == "error: workspace 'T-2' is not recoverable via retry"
+    assert "error: workspace 'T-2' is not recoverable via retry" in result.output
+    assert "hint: run 'next' for guided actions or 'help' for full commands" in result.output
     assert result.view.main_title == "Trace Tree trace-1"
 
 

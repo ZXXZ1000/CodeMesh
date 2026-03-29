@@ -342,6 +342,7 @@ def test_interactive_shell_watch_rejects_invalid_limit() -> None:
     output = _run_recovery_shell("watch nope", "quit")
 
     assert "error: watch limit must be a positive integer" in output
+    assert "hint: run 'next' for guided actions or 'help' for full commands" in output
 
 
 def test_interactive_shell_inspect_operations_diagnosis_uses_direct_surface() -> None:

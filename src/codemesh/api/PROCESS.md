@@ -1,5 +1,22 @@
 # PROCESS
 
+## 本轮推进：shell 报错统一附带 next/help 引导（2026-03-29）
+
+### 本轮完成内容
+
+- `InteractiveMissionShell.run()` 的异常输出统一增加引导行：
+  - `hint: run 'next' for guided actions or 'help' for full commands`
+- 与 `next` 命令形成闭环：用户在错误态下可直接回到系统给出的下一步动作路径。
+
+### 测试结果
+
+- `PYTHONPATH=src uv run pytest -q tests/api/test_shell.py`
+- 结果：通过
+
+### 阶段性判断
+
+- shell 的错误反馈从“只告知失败”升级为“告知失败 + 给出下一步”。
+
 ## 本轮推进：runtime-layout 目录职责读面（2026-03-29）
 
 ### 本轮完成内容

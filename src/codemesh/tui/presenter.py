@@ -112,7 +112,10 @@ class CodeMeshTuiPresenter:
         ) as exc:
             return TuiCommandResult(
                 command=normalized,
-                output=f"error: {exc}",
+                output=(
+                    f"error: {exc}\n"
+                    "hint: run 'next' for guided actions or 'help' for full commands"
+                ),
                 view=self.build_view(),
             )
 

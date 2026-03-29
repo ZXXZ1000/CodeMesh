@@ -80,6 +80,9 @@ class InteractiveMissionShell:
                 MissionServiceUnavailableError,
             ) as exc:
                 self.out.write(f"error: {exc}\n")
+                self.out.write(
+                    "hint: run 'next' for guided actions or 'help' for full commands\n"
+                )
 
     def _build_prompt(self) -> str:
         return f"codemesh:{self.mission_id}> "
