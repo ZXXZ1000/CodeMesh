@@ -44,6 +44,9 @@ INSPECT_SELECTORS = (
     "operation-trace <trace_id>",
     "patch <task_id>",
 )
+TIMELINE_DEFAULT_LIMIT = 40
+TIMELINE_MAX_LIMIT = 500
+TIMELINE_PAYLOAD_PREVIEW_CHARS = 240
 
 
 @dataclass(slots=True)
@@ -92,7 +95,7 @@ class InteractiveMissionShell:
             self._write_status()
             return False
         if verb == "watch":
-            self._write_timeline()
+            self._write_timeline(args)
             return False
         if verb == "open-workspace":
             self._write_workspace(args)
@@ -145,7 +148,7 @@ class InteractiveMissionShell:
             "reject <comments>",
             "approve-all",
             "reject-all",
-            "watch",
+            "watch [limit]",
         ]
         if self._workspace_command_visible():
             commands.append("open-workspace <task_id>")
@@ -214,10 +217,19 @@ class InteractiveMissionShell:
         if next_actions:
             self.out.write("next_actions: " + ",".join(next_actions) + "\n")
 
-    def _write_timeline(self) -> None:
-        for event in self._service.get_timeline(self.mission_id):
+    def _write_timeline(self, args: list[str]) -> None:
+        limit = self._parse_watch_limit(args)
+        events = self._service.get_timeline(self.mission_id)
+        if limit > 0:
+            events = events[-limit:]
+        self.out.write(f"timeline(last={len(events)})\n")
+        for event in events:
             payload = self._to_payload(event.payload)
             serialized_payload = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+            serialized_payload = self._truncate_text(
+                serialized_payload,
+                limit=TIMELINE_PAYLOAD_PREVIEW_CHARS,
+            )
             self.out.write(f"{event.event_id:04d} {event.event_type} {serialized_payload}\n")
 
     def _write_workspace(self, args: list[str]) -> None:
@@ -639,6 +651,25 @@ class InteractiveMissionShell:
         if len(args) <= index:
             raise MissionControlError(message)
         return args[index]
+
+    @staticmethod
+    def _truncate_text(value: str, *, limit: int) -> str:
+        if len(value) <= limit:
+            return value
+        return value[: limit - 3] + "..."
+
+    def _parse_watch_limit(self, args: list[str]) -> int:
+        if not args:
+            return TIMELINE_DEFAULT_LIMIT
+        if len(args) > 1:
+            raise MissionControlError("watch accepts at most one optional [limit] argument")
+        raw_limit = args[0].strip()
+        if not raw_limit.isdigit():
+            raise MissionControlError("watch limit must be a positive integer")
+        limit = int(raw_limit)
+        if limit <= 0:
+            raise MissionControlError("watch limit must be a positive integer")
+        return min(limit, TIMELINE_MAX_LIMIT)
 
     @staticmethod
     def _entry_metadata(entry: dict[str, object]) -> dict[str, object]:

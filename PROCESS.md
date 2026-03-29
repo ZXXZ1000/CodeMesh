@@ -1214,3 +1214,23 @@
 ### 阶段性判断
 
 - 产品叙事、交互设计和待办路线已与“单用户 CLI/TUI 工具”目标一致，不再混入网页/多用户导向的执行噪音。
+
+## 本轮推进：watch 可读性与终端交互稳态收口（2026-03-29）
+
+### 完成项
+
+- shell 与 TUI 都支持 `watch [limit]`，可限制回放最近事件数。
+- timeline 输出增加 `timeline(last=N)` 头部，并对 payload 做长度截断，降低长任务时的阅读噪音。
+- TUI `watch` 进入时会回显实际窗口大小（`timeline watch mode enabled (last=N)`），便于确认当前观察范围。
+- 继续补强命令发现：`help`/状态读面保持 `next_actions`，并与 `inspect targets` 形成闭环。
+
+### 测试结果
+
+- `uv run ruff check src tests` 通过
+- `uv run mypy src` 通过
+- `PYTHONPATH=src uv run pytest -q tests/api/test_shell.py tests/tui/test_presenter.py tests/tui/test_textual_app.py` 通过（`41 passed`）
+- `PYTHONPATH=src uv run pytest -q` 通过（`342 passed`）
+
+### 阶段性判断
+
+- P3-1 从“命令可用”继续推进到了“长任务可读 + 观测可控”的交互稳态阶段，终端产品面的日常可用性进一步提升。

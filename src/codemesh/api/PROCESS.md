@@ -8,6 +8,7 @@
   - 新增 `inspect targets`，可直接列出支持的 inspect selector。
   - `help` 增加 `next_actions` 提示，状态页也输出 `next_actions`，减少“下一步做什么”的认知成本。
   - 支持 `?` 作为 `help` 别名。
+  - `watch [limit]` 支持可选最近事件条数，时间线输出增加 `timeline(last=N)` 头部并做 payload 截断，长任务回放可读性更稳。
 - 错误可恢复性增强：
   - 未知命令增加“did you mean ...”最近匹配提示，并统一提示 `type 'help' for commands`。
   - 未知 inspect selector 增加最近匹配提示，并统一引导 `inspect targets`。
@@ -20,7 +21,7 @@
 - `uv run mypy src`
 - 结果：`Success: no issues found in 59 source files`
 - `PYTHONPATH=src uv run pytest -q tests/api/test_shell.py`
-- 结果：通过（新增回归覆盖 `inspect targets`、命令建议、selector 建议）
+- 结果：通过（新增回归覆盖 `inspect targets`、命令建议、selector 建议、`watch [limit]`）
 
 ### 阶段性判断
 

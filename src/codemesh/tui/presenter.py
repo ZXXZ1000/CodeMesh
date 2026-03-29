@@ -36,6 +36,9 @@ INSPECT_SELECTORS = (
     "operation-trace <trace_id>",
     "patch <task_id>",
 )
+TIMELINE_DEFAULT_LIMIT = 40
+TIMELINE_MAX_LIMIT = 500
+TIMELINE_PAYLOAD_PREVIEW_CHARS = 240
 
 
 @dataclass(slots=True, frozen=True)
@@ -65,6 +68,7 @@ class CodeMeshTuiPresenter:
     focused_inspect_args: tuple[str, ...] | None = None
     watch_mode: bool = False
     watch_resume_inspect_args: tuple[str, ...] | None = None
+    watch_limit: int = TIMELINE_DEFAULT_LIMIT
 
     @property
     def _service(self) -> MissionControlService:
@@ -148,9 +152,10 @@ class CodeMeshTuiPresenter:
         if verb == "watch":
             if not self.watch_mode:
                 self.watch_resume_inspect_args = self.focused_inspect_args or ()
+            self.watch_limit = self._parse_watch_limit(args)
             self.watch_mode = True
             self.focused_inspect_args = None
-            return "timeline watch mode enabled", False
+            return f"timeline watch mode enabled (last={self.watch_limit})", False
         if verb == "open-workspace":
             task_id = self._required_arg(args, 0, "open-workspace requires <task_id>")
             payload = self._service.get_task_workspace(self.mission_id, task_id)
@@ -184,7 +189,7 @@ class CodeMeshTuiPresenter:
             "reject <comments>",
             "approve-all",
             "reject-all",
-            "watch",
+            "watch [limit]",
             "back",
         ]
         if self._workspace_command_visible():
@@ -253,6 +258,7 @@ class CodeMeshTuiPresenter:
                 ensure_ascii=False,
                 sort_keys=True,
             )
+            payload = self._truncate_text(payload, limit=TIMELINE_PAYLOAD_PREVIEW_CHARS)
             lines.append(f"{event.event_id:04d} {event.event_type} {payload}")
         return "\n".join(lines)
 
@@ -269,7 +275,7 @@ class CodeMeshTuiPresenter:
 
     def _build_main_panel(self) -> tuple[str, str]:
         if self.watch_mode:
-            return "Timeline Watch", self._build_timeline_text(limit=40)
+            return "Timeline Watch", self._build_timeline_text(limit=self.watch_limit)
         inspect_args = self.focused_inspect_args or self._default_inspect_args()
         title, payload = self._resolve_inspect_payload(list(inspect_args))
         return title, self._serialize(payload)
@@ -786,6 +792,25 @@ class CodeMeshTuiPresenter:
         if len(args) <= index:
             raise MissionControlError(message)
         return args[index]
+
+    @staticmethod
+    def _truncate_text(value: str, *, limit: int) -> str:
+        if len(value) <= limit:
+            return value
+        return value[: limit - 3] + "..."
+
+    def _parse_watch_limit(self, args: list[str]) -> int:
+        if not args:
+            return TIMELINE_DEFAULT_LIMIT
+        if len(args) > 1:
+            raise MissionControlError("watch accepts at most one optional [limit] argument")
+        raw_limit = args[0].strip()
+        if not raw_limit.isdigit():
+            raise MissionControlError("watch limit must be a positive integer")
+        limit = int(raw_limit)
+        if limit <= 0:
+            raise MissionControlError("watch limit must be a positive integer")
+        return min(limit, TIMELINE_MAX_LIMIT)
 
     @staticmethod
     def _entry_metadata(entry: dict[str, object]) -> dict[str, object]:

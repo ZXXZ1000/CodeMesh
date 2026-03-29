@@ -182,8 +182,8 @@ flowchart LR
   - 显示 mission 当前 phase/gate/总体进度
 - `inspect targets`
   - 列出所有支持的 inspect selector，作为命令发现入口
-- `watch`
-  - 进入全屏 timeline 跟随模式
+- `watch [limit]`
+  - 进入全屏 timeline 跟随模式，可选限制最近事件条数
 - `inspect brief|memo|cards|task_tree|contract <task_id>|report <task_id>|qa <task_id>|proposal <id>`
   - 打开对应工件
 - `approve`
@@ -215,7 +215,7 @@ flowchart LR
 
 1. `approve / revise / reject` 只对“当前等待的 gate”生效。
 2. Gate C 的决策对象是 proposal，不是抽象 gate；因此多 proposal 场景必须显式指定 `<proposal_id>` 或使用 `approve-all / reject-all`。
-3. `watch` 进入全屏 timeline 模式，`Esc` 或 `:back` 返回三栏工作台。
+3. `watch [limit]` 进入全屏 timeline 模式，`Esc` 或 `:back` 返回三栏工作台。
 4. `open-workspace` 只有在 workspace 协议真的启用时才出现，不能给用户一个注定报错的假动作。
 5. `inspect` 是只读命令，不改变状态。
 6. 任何写操作执行前，右栏应明确显示目标 gate、目标 proposal（若有）与影响范围。

@@ -64,6 +64,16 @@ class _ShellRecoveryService:
             blocked_count=1,
         )
 
+    def get_timeline(self, mission_id: str) -> list[SimpleNamespace]:
+        del mission_id
+        return [
+            SimpleNamespace(
+                event_id=1,
+                event_type="mission:created",
+                payload={"mission_id": "mission-001"},
+            )
+        ]
+
     def get_operations_diagnosis(self, mission_id: str) -> dict[str, object]:
         del mission_id
         return {
@@ -260,6 +270,20 @@ def test_interactive_shell_status_and_help_surface_workspace_recovery_actions() 
     assert "workspace_recovery: T-3[retry],T-4[cleanup]" in output
     assert "recover-workspace <task_id> <retry|cleanup> [comments...]" in output
     assert "next_actions:" in output
+    assert "watch [limit]" in output
+
+
+def test_interactive_shell_watch_accepts_custom_limit() -> None:
+    output = _run_recovery_shell("watch 1", "quit")
+
+    assert "timeline(last=1)" in output
+    assert "mission:created" in output
+
+
+def test_interactive_shell_watch_rejects_invalid_limit() -> None:
+    output = _run_recovery_shell("watch nope", "quit")
+
+    assert "error: watch limit must be a positive integer" in output
 
 
 def test_interactive_shell_inspect_operations_diagnosis_uses_direct_surface() -> None:

@@ -326,9 +326,35 @@ def test_tui_presenter_watch_switches_main_panel_to_timeline_mode(tmp_path) -> N
 
     result = presenter.run_command("watch")
 
-    assert result.output == "timeline watch mode enabled"
+    assert result.output == "timeline watch mode enabled (last=40)"
     assert result.view.main_title == "Timeline Watch"
     assert "mission:created" in result.view.main_text
+
+
+def test_tui_presenter_watch_accepts_custom_limit(tmp_path) -> None:
+    project_root = tmp_path / "project"
+    state_root = tmp_path / "state"
+    project_root.mkdir()
+    runtime = build_runtime(project_root=str(project_root), state_root=str(state_root))
+    record = runtime.mission_control_service.create_and_run("Build a user service")
+    presenter = CodeMeshTuiPresenter(
+        runtime=runtime,
+        mission_id=record.mission_snapshot.mission_id,
+    )
+
+    result = presenter.run_command("watch 1")
+
+    assert result.output == "timeline watch mode enabled (last=1)"
+    assert result.view.main_title == "Timeline Watch"
+    assert len(result.view.main_text.splitlines()) == 1
+
+
+def test_tui_presenter_watch_rejects_invalid_limit() -> None:
+    presenter = _build_workspace_presenter()
+
+    result = presenter.run_command("watch nope")
+
+    assert result.output == "error: watch limit must be a positive integer"
 
 
 def test_tui_presenter_back_restores_default_main_panel_after_watch(tmp_path) -> None:

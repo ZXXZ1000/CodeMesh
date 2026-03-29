@@ -239,8 +239,8 @@ Actions
   - 对当前 Gate C 的指定 proposal 提交决策
 - `approve-all / reject-all`
   - 对当前 Gate C 的全部 pending proposals 提交批量决策
-- `watch`
-  - 切到全屏 timeline 跟随模式
+- `watch [limit]`
+  - 切到全屏 timeline 跟随模式，可选限制最近事件条数
 - `open-workspace <task_id>`
   - 打开某个 task 的工作区路径（仅 workspace 协议启用时显示）
 

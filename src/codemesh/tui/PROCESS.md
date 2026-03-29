@@ -6,6 +6,7 @@
   - `inspect targets` 可列出可用 selector。
   - `help` / `?` 输出包含 `next_actions` 的引导信息。
   - sidebar `Status` 读面新增 `next_actions`，让用户始终看到下一步动作建议。
+  - `watch [limit]` 支持可选事件条数，Timeline Watch 仅展示最近 N 条并对 payload 做截断，长任务观测更稳定。
 - Presenter 新增错误恢复能力：
   - 未知命令和未知 inspect selector 都会给出最近匹配建议（did you mean）。
   - 未知 selector 统一引导 `inspect targets`，减少试错成本。
