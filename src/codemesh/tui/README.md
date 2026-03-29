@@ -31,4 +31,5 @@
 - Sidebar：展示 mission 读面摘要与最近 timeline
 - Main Panel：默认聚焦当前最该看的 gate/proposal/workspace/repository qa/trace tree，可被 `inspect` 覆盖
 - Action：展示可直接触发的命令，包括 proposal/repository qa/workspace/trace tree 的直达 inspect 路径
+- Inspect：当前支持 `runtime-health` 与 `runtime-layout` 两条运行时排障面（前者看健康，后者看目录职责边界）
 - Command：允许输入 `status / next / inspect / recover-workspace / approve / revise / reject / watch / back / quit`

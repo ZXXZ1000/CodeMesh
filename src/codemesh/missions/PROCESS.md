@@ -1,5 +1,28 @@
 # PROCESS
 
+## 本轮推进：runtime-layout 真相源/派生源目录图（2026-03-29）
+
+### 本轮完成内容
+
+- 新增 `runtime_layout.py` 模型层：
+  - `RuntimeLayoutReport` / `RuntimeLayoutEntry` / `RuntimeLayoutCategory`
+  - 分类覆盖 `source_of_truth / evidence_log / derived_artifact / working_set / placeholder`
+- `MissionControlService` 新增 `get_runtime_layout(mission_id)`：
+  - 明确输出 `state.json` 是恢复真相源；
+  - 明确 `operations.jsonl` 仅是观测证据日志；
+  - 明确 `patch/workspace` 是执行现场和派生产物，不参与恢复真相判定。
+- `missions.__init__` 已导出 runtime layout 公共模型，供 API/CLI/TUI 统一消费。
+
+### 测试结果
+
+- `uv run mypy src`
+- `PYTHONPATH=src uv run pytest -q tests/api/test_app.py tests/api/test_cli.py tests/api/test_shell.py tests/tui/test_presenter.py`
+- 结果：通过
+
+### 阶段性判断
+
+- missions 控制面现在不仅能判断“健康不健康”，还能解释“哪个目录决定恢复、哪个目录只是证据”，目录协议语义更硬。
+
 ## 本轮推进：runtime-health 读面与目录一致性检查（2026-03-29）
 
 ### 本轮完成内容

@@ -89,6 +89,7 @@
 
 - [ ] 决定是否把 [运行时目录与CLI体验设计.md](docs/运行时目录与CLI体验设计.md) 中更细的目录协议彻底物化。
 - 当前差距：实际已经稳定落地的是 `state_root/missions/<mission_id>/state.json`、`workspaces/`、`patches/`，并新增了 `runtime-health` 读面用于一致性诊断；但设计稿中的 `timeline.jsonl`、`gate_a_packet.json`、`decision/`、`planning/`、`execution/`、`governance/`、`notes/mission_summary.md`、`memory/` 等目录/文件并没有完全物化成独立文件层。
+- 已收口：新增 `runtime-layout` 读面（HTTP/CLI/shell/TUI 同步），可以机械区分 `state.json` 真相源、`operations.jsonl` 证据日志、`patch/workspace` 派生现场与 `memory` 占位目录。
 - 为什么它不阻塞当前主线：当前恢复真相源已经足够，过早把所有工件都拆成磁盘文件，容易引入第二套一致性问题。
 - 当前边界：`memory/` 继续视为 `v3+` 占位，不在当前收口阶段扩成跨 mission 长期记忆系统。
 - 验收标准：如果继续推进，就要明确哪些目录是“真相源”，哪些只是派生缓存；不允许出现多份几乎相同但不知谁为准的持久化副本。

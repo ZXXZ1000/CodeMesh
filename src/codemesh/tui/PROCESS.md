@@ -1,5 +1,16 @@
 # PROCESS
 
+## 2026-03-29（runtime-layout inspect 读面）
+
+- Presenter inspect selector 新增 `runtime-layout`（兼容 `runtime_layout`），主面板可直接展示运行时目录职责图。
+- `Inspect Targets` 与动作面板同步纳入 `runtime-layout`，排障时可在 `runtime-health` 和 `runtime-layout` 之间快速切换：前者看健康，后者看真相源/派生源边界。
+- 补齐回归：验证 selector 暴露与 `Runtime Layout` 主面板渲染。
+
+## Verification
+
+- `PYTHONPATH=src uv run pytest -q tests/tui/test_presenter.py`
+- 结果：通过
+
 ## 2026-03-29（`next` 命令与 `Next` 按钮导航）
 
 - Presenter 新增 `next` 命令，输出 `next_phase / next_gate` 与带理由的下一步动作列表。

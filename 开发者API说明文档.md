@@ -54,6 +54,7 @@
 - `codemesh mission gate-package <mission_id> gate_a --project-root . --json`
 - `codemesh mission inspect <mission_id> operations --project-root . --json`
 - `codemesh mission inspect <mission_id> runtime-health --project-root . --json`
+- `codemesh mission inspect <mission_id> runtime-layout --project-root . --json`
 - `codemesh mission inspect <mission_id> operations-summary --project-root . --json`
 - `codemesh mission inspect <mission_id> operations-diagnosis --project-root . --json`
 - `codemesh mission inspect <mission_id> operations-traces --project-root . --json`
@@ -78,9 +79,9 @@ CLI 当前运行时根目录约定：
 - copy workspace 当前会按 `owned_paths` 做目录级回写；git worktree 当前会先把任务改动提交到 task branch，再尝试 merge 回 `target_branch`。为了避免适配层偷偷切换目标工程分支，只有当 `project_root` 当前检出的分支就是 `target_branch` 时，才允许自动 git merge。
 - 对启用了 `task_branch` 隔离且最终成功合并的任务，workflow 会在安全条件成立时自动 cleanup workspace；失败、blocked、冲突任务会保留现场供人工介入。
 - `mission auto/create/drive/show` 的 JSON payload 当前会额外回显 `runtime.project_root / runtime.state_root / runtime.workspace_root / runtime.patch_root`，方便 TUI 和人工核对当前会话绑定的是哪套工程与状态目录。
-- `start / resume`：进入最小长期交互壳；会话内支持 `status / next / inspect <artifact> / inspect targets / approve / revise <comments> / reject <comments> / approve-all / reject-all / watch [limit] / open-workspace <task_id> / recover-workspace <task_id> <retry|cleanup> [comments...] / intervene <task_id> <manual_fix|retry_with_guidance|skip|abort_branch> [payload...] / help(?) / quit`。`next` 会输出带理由的下一步动作列表。shell inspect 同时接受连字符和下划线形式，已支持 `runtime-health`、`operations-summary`、`operations-diagnosis`、`operations-traces`、`operations_trace <trace_id>`。
+- `start / resume`：进入最小长期交互壳；会话内支持 `status / next / inspect <artifact> / inspect targets / approve / revise <comments> / reject <comments> / approve-all / reject-all / watch [limit] / open-workspace <task_id> / recover-workspace <task_id> <retry|cleanup> [comments...] / intervene <task_id> <manual_fix|retry_with_guidance|skip|abort_branch> [payload...] / help(?) / quit`。`next` 会输出带理由的下一步动作列表。shell inspect 同时接受连字符和下划线形式，已支持 `runtime-health`、`runtime-layout`、`operations-summary`、`operations-diagnosis`、`operations-traces`、`operations_trace <trace_id>`。
 - `tui start / tui resume`：进入正式 Textual TUI；它复用同一套 mission 读写协议，但现在已经是 `sidebar + main panel + actions + command output` 的 mission desk，并支持 `missions / switch <mission_id> / back`。其中 `main panel` 会默认聚焦当前 gate/task/proposal，`next` 命令（与 `Next` 按钮）会输出带理由的下一步动作，`watch [limit]` 会切到 timeline watch mode。
-- TUI 当前 inspect 已支持 `task-interventions`、`runtime-health`、`operations`、`operations-summary`、`operations-diagnosis`、`operations-traces`、`operations_trace <trace_id>`；并且同样接受连字符与下划线 selector。
+- TUI 当前 inspect 已支持 `task-interventions`、`runtime-health`、`runtime-layout`、`operations`、`operations-summary`、`operations-diagnosis`、`operations-traces`、`operations_trace <trace_id>`；并且同样接受连字符与下划线 selector。
 - TUI 命令分发当前也支持 `intervene <task_id> <manual_fix|retry_with_guidance|skip|abort_branch> [payload...]`，与 shell/batch CLI 共用同一任务干预语义。
 - 不显式传模块偏好时，Gate A 通过后会按 `option_memo.modules` 生成多模块 foundation plan；显式传 `--module` 会收窄为单模块，显式传 `--modules` 会固定模块顺序。
 - `--module` 与 `--modules` / `module` 与 `modules` 互斥；调用端应该在入口层就拒绝这类冲突输入，而不是把歧义留到 planner。
@@ -273,7 +274,7 @@ CLI 当前运行时根目录约定：
 - HTTP 直接读面：`/runtime-health`
 - batch CLI inspect target：`operations`、`operations-summary`、`operations-diagnosis`、`operations-traces`、`operation-trace-tree --trace-id <trace_id>`
 - batch CLI inspect target：`runtime-health`
-- 交互 shell inspect selector：同时接受连字符与下划线，如 `runtime-health|runtime_health`、`operations-summary|operations_summary`、`operations-diagnosis|operations_diagnosis`
+- 交互 shell inspect selector：同时接受连字符与下划线，如 `runtime-health|runtime_health`、`runtime-layout|runtime_layout`、`operations-summary|operations_summary`、`operations-diagnosis|operations_diagnosis`
 - Textual TUI：当前支持 `operations`、`operations-summary`、`operations-diagnosis`、`operations-traces`、`operations_trace <trace_id>`；同样支持连字符与下划线 selector
 
 `MissionResponse` 当前包含：

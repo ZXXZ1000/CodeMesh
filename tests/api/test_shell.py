@@ -172,6 +172,27 @@ class _ShellRecoveryService:
             "suggested_queries": ["inspect runtime-health", "inspect workspaces"],
         }
 
+    def get_runtime_layout(self, mission_id: str) -> dict[str, object]:
+        del mission_id
+        return {
+            "mission_id": "mission-001",
+            "project_root": "/tmp/project",
+            "state_root": "/tmp/project/.codemesh",
+            "source_of_truth_keys": ["state_json"],
+            "resume_read_order": ["state_json"],
+            "primary_inspect_selector": "runtime-layout",
+            "suggested_inspect_selectors": ["runtime-layout", "runtime-health"],
+            "suggested_queries": ["inspect runtime-layout", "inspect runtime-health"],
+            "entries": [
+                {
+                    "key": "state_json",
+                    "path": "/tmp/project/.codemesh/missions/mission-001/state.json",
+                    "category": "source_of_truth",
+                    "required_for_resume": True,
+                }
+            ],
+        }
+
     def record_task_intervention(
         self,
         mission_id: str,
@@ -344,12 +365,20 @@ def test_interactive_shell_inspect_runtime_health_is_supported() -> None:
     assert '"primary_inspect_selector": "runtime-health"' in output
 
 
+def test_interactive_shell_inspect_runtime_layout_is_supported() -> None:
+    output = _run_recovery_shell("inspect runtime-layout", "quit")
+
+    assert '"source_of_truth_keys"' in output
+    assert '"primary_inspect_selector": "runtime-layout"' in output
+
+
 def test_interactive_shell_inspect_targets_lists_supported_selectors() -> None:
     output = _run_recovery_shell("inspect targets", "quit")
 
     assert '"selectors"' in output
     assert '"operations-diagnosis"' in output
     assert '"runtime-health"' in output
+    assert '"runtime-layout"' in output
     assert '"operation-trace <trace_id>"' in output
 
 

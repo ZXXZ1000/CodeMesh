@@ -6,7 +6,7 @@
 
 > **阶段定位**：`Phase 2 主干已成立，当前处于收口阶段`
 > 
-> 现在再把 CodeMesh 写成“Phase 1 完成，Phase 2 入口”已经不对了。当前真实实现已经把持久化 mission、Gate A/B/C、增量 `REVISE`、隔离 workspace / task branch merge、真实 `branch_acceptance`、长期 shell、正式 Textual TUI 最小工作台，以及 `runtime-health / operations / operations-summary / operations-diagnosis / operations-traces / operation-trace-tree` 这套 observability 读面接成了稳定主干。
+> 现在再把 CodeMesh 写成“Phase 1 完成，Phase 2 入口”已经不对了。当前真实实现已经把持久化 mission、Gate A/B/C、增量 `REVISE`、隔离 workspace / task branch merge、真实 `branch_acceptance`、长期 shell、正式 Textual TUI 最小工作台，以及 `runtime-health / runtime-layout / operations / operations-summary / operations-diagnosis / operations-traces / operation-trace-tree` 这套 observability 读面接成了稳定主干。
 > 
 > 当前的收口重点不是再发明新阶段，而是把已经成立的主干继续做实：统一 Gate 审批包、state-root 持久化、最小恢复式 CLI、Textual TUI 工作台、`/events` 的进程内实时分发、依赖批次调度、workspace 恢复动作、以及 observability 的 diagnosis / traces / trace tree 读面都已经落地。剩下的工作主要是 adapter 级错误语义深化、exporter 外送能力补齐和交互面进一步打磨。执行顺序见 [TODO.md](TODO.md)。
 
@@ -148,6 +148,7 @@ CodeMesh 当前已经有一套最小但可用的 mission 读模型恢复链路�
 - `GET /api/v1/missions/{mission_id}/repository-qa-report` 直接返回当前 mission 的仓库级 QA 工件；交互 shell 的 `inspect repository_qa` / `repository-qa` / `repository_qa_report` 读取的是同一份工件。
 - `GET /api/v1/missions/{mission_id}/operations` 直接返回结构化运行记录；它和 timeline 并行存在，面向排障和审计，而不是阶段流展示。现在还支持 `task_id / status_filter / module / trace_id / span_id / parent_span_id` 过滤。
 - `GET /api/v1/missions/{mission_id}/runtime-health` 返回 mission 级运行时目录一致性诊断，覆盖 `state.json / operations.jsonl / artifacts / patch / workspace` 读面自检，并给出 `primary_inspect_selector` 与 `suggested_queries`。
+- `GET /api/v1/missions/{mission_id}/runtime-layout` 返回运行时目录职责图（真相源/证据日志/派生工件/工作现场），明确哪些路径会影响恢复，哪些只是辅助诊断或执行现场。
 - `GET /api/v1/missions/{mission_id}/operations/summary` 返回 mission 级轻量 observability 汇总，至少包含 `total/succeeded/failed/blocked`、`trace_count`、`distinct_task_count`、`module_summaries` 与 `diagnosis`；交互 shell、TUI 与 batch inspect 读取的是同一份摘要。
 - `GET /api/v1/missions/{mission_id}/operations/diagnosis` 返回诊断视图（`severity / recommended_surface / reason / latest_failure_* / primary_inspect_selector / suggested_inspect_selectors`）；它当前是从 `operations-summary.payload.diagnosis` 提取出来的稳定只读面，不是另一套独立存储。
 - `GET /api/v1/missions/{mission_id}/operations/traces` / `.../operations/traces/{trace_id}` 现在会返回 trace 级摘要和 span tree，可直接回答“哪条链路卡住了、根 span 是谁、子步骤有哪些”。
@@ -372,6 +373,7 @@ record = runtime.mission_control_service.decide_gate(
 - `codemesh mission inspect <mission_id> operations-traces --project-root . --json`
 - `codemesh mission inspect <mission_id> operation-trace-tree --project-root . --trace-id <trace_id> --json`
 - `codemesh mission inspect <mission_id> repository-qa-report --project-root . --json`
+- `codemesh mission inspect <mission_id> runtime-layout --project-root . --json`
 - `codemesh mission inspect <mission_id> task-interventions --project-root . --json`
 - `codemesh mission inspect <mission_id> workspaces --project-root . --json`
 - `codemesh mission patch <mission_id> <task_id> --project-root . --json`

@@ -266,6 +266,27 @@ class _TuiWorkspaceService:
             "suggested_queries": ["inspect runtime-health", "inspect workspaces"],
         }
 
+    def get_runtime_layout(self, mission_id: str) -> dict[str, object]:
+        del mission_id
+        return {
+            "mission_id": "mission-001",
+            "project_root": "/tmp/project",
+            "state_root": "/tmp/project/.codemesh",
+            "source_of_truth_keys": ["state_json"],
+            "resume_read_order": ["state_json"],
+            "primary_inspect_selector": "runtime-layout",
+            "suggested_inspect_selectors": ["runtime-layout", "runtime-health"],
+            "suggested_queries": ["inspect runtime-layout", "inspect runtime-health"],
+            "entries": [
+                {
+                    "key": "state_json",
+                    "path": "/tmp/project/.codemesh/missions/mission-001/state.json",
+                    "category": "source_of_truth",
+                    "required_for_resume": True,
+                }
+            ],
+        }
+
     def get_operation_traces(self, mission_id: str) -> list[dict[str, object]]:
         del mission_id
         return deepcopy(self._operation_traces)
@@ -570,6 +591,7 @@ def test_tui_presenter_inspect_targets_lists_supported_selectors() -> None:
     assert '"operations-diagnosis"' in result.output
     assert '"task-interventions"' in result.output
     assert '"runtime-health"' in result.output
+    assert '"runtime-layout"' in result.output
     assert '"operation-trace <trace_id>"' in result.output
 
 
@@ -593,6 +615,15 @@ def test_tui_presenter_can_focus_runtime_health() -> None:
 
     assert result.view.main_title == "Runtime Health"
     assert '"severity": "warning"' in result.view.main_text
+
+
+def test_tui_presenter_can_focus_runtime_layout() -> None:
+    presenter = _build_workspace_presenter()
+
+    result = presenter.run_command("inspect runtime-layout")
+
+    assert result.view.main_title == "Runtime Layout"
+    assert '"source_of_truth_keys"' in result.view.main_text
 
 
 def test_tui_presenter_intervene_skip_outputs_structured_payload() -> None:

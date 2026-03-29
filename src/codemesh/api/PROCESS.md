@@ -1,5 +1,23 @@
 # PROCESS
 
+## 本轮推进：runtime-layout 目录职责读面（2026-03-29）
+
+### 本轮完成内容
+
+- API 新增路由：`GET /api/v1/missions/{mission_id}/runtime-layout`，直接返回运行时目录职责图。
+- batch CLI `mission inspect` 新增 target：`runtime-layout`。
+- shell/TUI inspect selector 新增：`runtime-layout`（兼容 `runtime_layout`）。
+- `MissionApiService` 协议新增 `get_runtime_layout(mission_id)`，确保适配层契约完整。
+
+### 测试结果
+
+- `PYTHONPATH=src uv run pytest -q tests/api/test_app.py tests/api/test_cli.py tests/api/test_shell.py tests/tui/test_presenter.py`
+- 结果：通过
+
+### 阶段性判断
+
+- API 侧不再只告诉用户“有问题”，还告诉用户“哪些路径是恢复真相源，哪些只是辅助证据或执行现场”。
+
 ## 本轮推进：shell `next` 导航命令（2026-03-29）
 
 ### 本轮完成内容

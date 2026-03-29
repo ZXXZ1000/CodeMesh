@@ -35,6 +35,11 @@ from codemesh.missions.runtime_health import (
     RuntimeHealthReport,
     RuntimeHealthSeverity,
 )
+from codemesh.missions.runtime_layout import (
+    RuntimeLayoutCategory,
+    RuntimeLayoutEntry,
+    RuntimeLayoutReport,
+)
 from codemesh.missions.scheduler import (
     CircularTaskDependencyError,
     DuplicateTaskContractError,
@@ -79,6 +84,9 @@ __all__ = [
     "RuntimeHealthCheckStatus",
     "RuntimeHealthReport",
     "RuntimeHealthSeverity",
+    "RuntimeLayoutCategory",
+    "RuntimeLayoutEntry",
+    "RuntimeLayoutReport",
     "TaskInterventionRecord",
     "MissingTaskDependencyError",
     "PersistedMissionState",

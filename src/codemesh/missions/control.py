@@ -60,6 +60,11 @@ from codemesh.missions.runtime_health import (
     aggregate_runtime_health_severity,
     build_runtime_health_guidance,
 )
+from codemesh.missions.runtime_layout import (
+    RuntimeLayoutCategory,
+    RuntimeLayoutEntry,
+    RuntimeLayoutReport,
+)
 from codemesh.missions.service import MissionService
 from codemesh.missions.workflow import MissionWorkflowService
 from codemesh.observability import (
@@ -465,6 +470,102 @@ class MissionControlService:
             primary_inspect_selector=primary_selector,
             suggested_inspect_selectors=suggested_selectors,
             suggested_queries=suggested_queries,
+        )
+
+    def get_runtime_layout(self, mission_id: str) -> RuntimeLayoutReport:
+        self.get_mission(mission_id)
+        state_repository = self._state_repository
+        state_root = state_repository.root_dir if state_repository is not None else None
+        mission_dir = (
+            state_repository.mission_dir(mission_id)
+            if state_repository is not None
+            else None
+        )
+        state_json_path = (
+            state_repository.mission_state_path(mission_id)
+            if state_repository is not None
+            else None
+        )
+        operations_jsonl_path = (
+            state_repository.mission_operations_path(mission_id)
+            if state_repository is not None
+            else None
+        )
+        patch_root = (
+            state_repository.mission_patch_dir(mission_id)
+            if state_repository is not None
+            else None
+        )
+        workspace_root = (
+            self._workspace_root / mission_id
+            if self._workspace_root is not None
+            else None
+        )
+        memory_root = state_root / "memory" if state_root is not None else None
+
+        entries = (
+            self._build_runtime_layout_entry(
+                key="project_root",
+                path=self._project_root,
+                category=RuntimeLayoutCategory.WORKING_SET,
+                role="目标工程目录；CodeMesh 在此目录执行任务写入。",
+                required_for_resume=False,
+            ),
+            self._build_runtime_layout_entry(
+                key="state_root",
+                path=state_root,
+                category=RuntimeLayoutCategory.WORKING_SET,
+                role="CodeMesh 运行时状态根目录。",
+                required_for_resume=False,
+            ),
+            self._build_runtime_layout_entry(
+                key="mission_dir",
+                path=mission_dir,
+                category=RuntimeLayoutCategory.WORKING_SET,
+                role="单 mission 的运行时目录容器。",
+                required_for_resume=False,
+            ),
+            self._build_runtime_layout_entry(
+                key="state_json",
+                path=state_json_path,
+                category=RuntimeLayoutCategory.SOURCE_OF_TRUTH,
+                role="mission 恢复真相源（snapshot + artifacts + events + operations）。",
+                required_for_resume=True,
+            ),
+            self._build_runtime_layout_entry(
+                key="operations_jsonl",
+                path=operations_jsonl_path,
+                category=RuntimeLayoutCategory.EVIDENCE_LOG,
+                role="观测导出日志；用于诊断与审计，不是恢复真相源。",
+                required_for_resume=False,
+            ),
+            self._build_runtime_layout_entry(
+                key="patch_root",
+                path=patch_root,
+                category=RuntimeLayoutCategory.DERIVED_ARTIFACT,
+                role="任务 patch 派生产物目录。",
+                required_for_resume=False,
+            ),
+            self._build_runtime_layout_entry(
+                key="workspace_root",
+                path=workspace_root,
+                category=RuntimeLayoutCategory.WORKING_SET,
+                role="任务隔离执行现场目录。",
+                required_for_resume=False,
+            ),
+            self._build_runtime_layout_entry(
+                key="memory_root",
+                path=memory_root,
+                category=RuntimeLayoutCategory.PLACEHOLDER,
+                role="v3+ 预留跨 mission 记忆目录（当前不启用）。",
+                required_for_resume=False,
+            ),
+        )
+        return RuntimeLayoutReport(
+            mission_id=mission_id,
+            project_root=str(self._project_root) if self._project_root is not None else None,
+            state_root=str(state_root) if state_root is not None else None,
+            entries=entries,
         )
 
     def get_operation_traces(
@@ -2641,6 +2742,24 @@ class MissionControlService:
         return (
             f"runtime health={severity.value}; "
             f"pass={passed}, warn={warned}, fail={failed}"
+        )
+
+    @staticmethod
+    def _build_runtime_layout_entry(
+        *,
+        key: str,
+        path: Path | None,
+        category: RuntimeLayoutCategory,
+        role: str,
+        required_for_resume: bool,
+    ) -> RuntimeLayoutEntry:
+        return RuntimeLayoutEntry(
+            key=key,
+            path=str(path) if path is not None else None,
+            category=category,
+            role=role,
+            required_for_resume=required_for_resume,
+            exists=path.exists() if path is not None else None,
         )
 
     def _restore_persisted_state(self) -> None:

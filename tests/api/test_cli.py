@@ -126,6 +126,27 @@ class _RecoveryService:
             "suggested_queries": ["inspect runtime-health", "inspect workspaces"],
         }
 
+    def get_runtime_layout(self, mission_id: str) -> dict[str, object]:
+        del mission_id
+        return {
+            "mission_id": "mission-001",
+            "project_root": "/tmp/project",
+            "state_root": "/tmp/project/.codemesh",
+            "source_of_truth_keys": ["state_json"],
+            "resume_read_order": ["state_json"],
+            "primary_inspect_selector": "runtime-layout",
+            "suggested_inspect_selectors": ["runtime-layout", "runtime-health"],
+            "suggested_queries": ["inspect runtime-layout", "inspect runtime-health"],
+            "entries": [
+                {
+                    "key": "state_json",
+                    "path": "/tmp/project/.codemesh/missions/mission-001/state.json",
+                    "category": "source_of_truth",
+                    "required_for_resume": True,
+                }
+            ],
+        }
+
     def record_task_intervention(
         self,
         mission_id: str,
@@ -1213,6 +1234,49 @@ def test_cli_inspect_command_reads_runtime_health_payloads(tmp_path, capsys) -> 
     assert inspect_payload["primary_inspect_selector"] == "runtime-health"
     assert "checks" in inspect_payload
     assert inspect_payload["severity"] in {"healthy", "warning", "critical"}
+
+
+def test_cli_inspect_command_reads_runtime_layout_payloads(tmp_path, capsys) -> None:
+    state_root = tmp_path / "codemesh-state"
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+
+    create_exit_code = main(
+        [
+            "mission",
+            "auto",
+            "Build a user service",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            str(state_root),
+        ]
+    )
+    created_payload = json.loads(capsys.readouterr().out)
+    mission_id = created_payload["mission"]["mission_snapshot"]["mission_id"]
+
+    inspect_exit_code = main(
+        [
+            "mission",
+            "inspect",
+            mission_id,
+            "runtime-layout",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            str(state_root),
+        ]
+    )
+    inspect_payload = json.loads(capsys.readouterr().out)
+
+    assert create_exit_code == 0
+    assert inspect_exit_code == 0
+    assert inspect_payload["mission_id"] == mission_id
+    assert inspect_payload["primary_inspect_selector"] == "runtime-layout"
+    assert "entries" in inspect_payload
+    assert "source_of_truth_keys" in inspect_payload
 
 
 def test_cli_inspect_command_reads_operation_traces_payloads(tmp_path, capsys) -> None:

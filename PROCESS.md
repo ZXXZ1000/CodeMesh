@@ -2,6 +2,34 @@
 
 > 当前口径以顶部最新记录为准。下文出现的 `Phase 1 完成，Phase 2 入口` 等表述，都是对应日期下的历史快照，不代表今天的阶段判断。
 
+## 本轮推进：runtime-layout 真相源读面（2026-03-29）
+
+### 完成项
+
+- 新增 `runtime-layout` 读面，明确区分：
+  - `source_of_truth`（`state.json`）
+  - `evidence_log`（`operations.jsonl`）
+  - `derived_artifact`（`patches`）
+  - `working_set`（`project_root/state_root/mission_dir/workspaces`）
+  - `placeholder`（`memory`，v3+）
+- 控制面新增 `MissionControlService.get_runtime_layout(mission_id)`，返回结构化 `RuntimeLayoutReport`。
+- 对外入口打通：
+  - HTTP：`GET /api/v1/missions/{mission_id}/runtime-layout`
+  - batch CLI：`codemesh mission inspect <mission_id> runtime-layout --json`
+  - shell/TUI：`inspect runtime-layout`
+- 对外文档同步了 inspect 目标与 selector，避免“知道有 runtime-health，但不知道哪份文件才是恢复真相源”的歧义。
+
+### 测试结果
+
+- `uv run ruff check src tests`
+- `uv run mypy src`
+- `PYTHONPATH=src uv run pytest -q`
+- 结果：`354 passed`
+
+### 阶段性判断
+
+- `P3-2` 从“口头强调 state.json 是真相源”推进到“系统可直接给出目录职责图”，恢复与排障边界更清晰。
+
 ## 本轮推进：CLI/TUI `next` 导航命令收口（2026-03-29）
 
 ### 完成项

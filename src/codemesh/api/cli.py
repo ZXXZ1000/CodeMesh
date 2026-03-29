@@ -48,6 +48,7 @@ INSPECT_TARGETS = (
     "repository-qa-report",
     "task-interventions",
     "runtime-health",
+    "runtime-layout",
     "workspaces",
     "timeline",
     "operations",
@@ -1161,6 +1162,8 @@ def _resolve_inspect_payload(
         return service.get_task_interventions(mission_id)
     if target == "runtime-health":
         return service.get_runtime_health(mission_id)
+    if target == "runtime-layout":
+        return service.get_runtime_layout(mission_id)
     if target == "workspaces":
         return service.list_task_workspaces(mission_id)
     if target == "timeline":
