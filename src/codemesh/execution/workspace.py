@@ -30,6 +30,10 @@ class WorkspaceMergeConflictError(RuntimeError):
     pass
 
 
+class WorkspaceRecoveryError(RuntimeError):
+    pass
+
+
 class WorkspaceMode(StrEnum):
     COPY = "copy"
     GIT_WORKTREE = "git_worktree"
@@ -51,6 +55,11 @@ class WorkspaceRecoveryAction(StrEnum):
     NONE = "none"
 
 
+class WorkspaceRecoveryCommand(StrEnum):
+    RETRY = "retry"
+    CLEANUP = "cleanup"
+
+
 class WorkspaceRecoveryState(StrEnum):
     LIVE = "live"
     RETRYABLE = "retryable"
@@ -65,6 +74,14 @@ class WorkspaceMergeBlockReason(StrEnum):
     PROJECT_ROOT_DRIFTED = "project_root_drifted"
     TARGET_BRANCH_MISMATCH = "target_branch_mismatch"
     GIT_MERGE_FAILED = "git_merge_failed"
+
+
+RETRYABLE_MERGE_BLOCK_REASONS = frozenset(
+    {
+        WorkspaceMergeBlockReason.PROJECT_ROOT_DRIFTED,
+        WorkspaceMergeBlockReason.TARGET_BRANCH_MISMATCH,
+    }
+)
 
 
 def prepare_task_workspace(
@@ -264,6 +281,33 @@ def read_task_workspace_record(workspace_root: str | Path) -> dict[str, object]:
     return {}
 
 
+def execute_workspace_recovery_action(
+    *,
+    project_root: str | Path,
+    workspace_root: str | Path,
+    owned_paths: tuple[str, ...],
+    action: WorkspaceRecoveryCommand | str,
+) -> dict[str, object]:
+    resolved_project_root = Path(project_root).expanduser().resolve()
+    resolved_workspace_root = Path(workspace_root).expanduser().resolve()
+    metadata = read_task_workspace_record(resolved_workspace_root)
+    if not metadata:
+        raise WorkspaceRecoveryError("workspace metadata is not available for recovery")
+    resolved_action = _resolve_workspace_recovery_command(action)
+    if resolved_action == WorkspaceRecoveryCommand.RETRY:
+        return _retry_workspace_merge(
+            project_root=resolved_project_root,
+            workspace_root=resolved_workspace_root,
+            owned_paths=owned_paths,
+            metadata=metadata,
+        )
+    return _cleanup_workspace_recovery(
+        project_root=resolved_project_root,
+        workspace_root=resolved_workspace_root,
+        metadata=metadata,
+    )
+
+
 def _merge_copy_workspace(
     *,
     project_root: Path,
@@ -295,6 +339,66 @@ def _merge_copy_workspace(
         merged_paths.append(normalized_path)
 
     return tuple(merged_paths)
+
+
+def _retry_workspace_merge(
+    *,
+    project_root: Path,
+    workspace_root: Path,
+    owned_paths: tuple[str, ...],
+    metadata: dict[str, object],
+) -> dict[str, object]:
+    lifecycle_status = metadata.get("lifecycle_status")
+    if lifecycle_status != WorkspaceLifecycleStatus.MERGE_BLOCKED.value:
+        raise WorkspaceRecoveryError(
+            "workspace retry only supports merge_blocked workspaces"
+        )
+    merge_block_reason = _parse_workspace_merge_block_reason(metadata)
+    if merge_block_reason not in RETRYABLE_MERGE_BLOCK_REASONS:
+        reason = metadata.get("merge_block_reason")
+        raise WorkspaceRecoveryError(
+            "workspace retry is only allowed for retryable merge_blocked "
+            f"reasons; current={reason!r}"
+        )
+    if not workspace_root.exists():
+        raise WorkspaceRecoveryError(
+            "workspace directory is not available for retry"
+        )
+    _prepare_workspace_for_retry(
+        project_root=project_root,
+        workspace_root=workspace_root,
+        owned_paths=owned_paths,
+        merge_block_reason=merge_block_reason,
+    )
+    try:
+        merge_task_workspace(
+            project_root=project_root,
+            workspace_root=workspace_root,
+            owned_paths=owned_paths,
+        )
+    except WorkspaceMergeConflictError as exc:
+        raise WorkspaceRecoveryError(f"workspace retry failed: {exc}") from exc
+    return read_task_workspace_record(workspace_root)
+
+
+def _cleanup_workspace_recovery(
+    *,
+    project_root: Path,
+    workspace_root: Path,
+    metadata: dict[str, object],
+) -> dict[str, object]:
+    cleanup_safe = metadata.get("cleanup_safe") is True
+    terminal = metadata.get("terminal") is True
+    if not cleanup_safe and not terminal:
+        raise WorkspaceRecoveryError(
+            "workspace cleanup is only allowed for cleanup_ready or terminal workspaces"
+        )
+    cleanup_task_workspace(
+        project_root=project_root,
+        workspace_root=workspace_root,
+        drop_branch=cleanup_safe,
+    )
+    return read_task_workspace_record(workspace_root)
 
 
 def _merge_git_worktree_workspace(
@@ -442,6 +546,45 @@ def _write_workspace_metadata(
     )
 
 
+def _write_workspace_metadata_record(
+    workspace_root: Path,
+    metadata: dict[str, object],
+) -> None:
+    metadata_path = workspace_root / WORKSPACE_METADATA_FILENAME
+    metadata_path.parent.mkdir(parents=True, exist_ok=True)
+    metadata_path.write_text(
+        json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _prepare_workspace_for_retry(
+    *,
+    project_root: Path,
+    workspace_root: Path,
+    owned_paths: tuple[str, ...],
+    merge_block_reason: WorkspaceMergeBlockReason,
+) -> None:
+    metadata = _load_workspace_metadata(workspace_root)
+    if not metadata:
+        raise WorkspaceRecoveryError("workspace metadata is not available for retry")
+    if merge_block_reason == WorkspaceMergeBlockReason.PROJECT_ROOT_DRIFTED:
+        metadata["base_snapshot"] = _snapshot_owned_paths(project_root, owned_paths)
+    metadata.update(
+        {
+            "lifecycle_status": WorkspaceLifecycleStatus.ACTIVE.value,
+            "workspace_exists": True,
+            "mergeable": True,
+            "finalized_reason": None,
+            "merge_block_reason": None,
+            "merge_block_detail": None,
+            "last_transition_at": utc_now().isoformat(),
+        }
+    )
+    metadata.update(_derive_workspace_recovery_fields(metadata))
+    _write_workspace_metadata_record(workspace_root, metadata)
+
+
 def _assert_workspace_is_mergeable(
     *,
     project_root: Path,
@@ -514,6 +657,31 @@ def _load_json_dict(path: Path) -> dict[str, object]:
     return raw_metadata
 
 
+def _resolve_workspace_recovery_command(
+    action: WorkspaceRecoveryCommand | str,
+) -> WorkspaceRecoveryCommand:
+    if isinstance(action, WorkspaceRecoveryCommand):
+        return action
+    try:
+        return WorkspaceRecoveryCommand(action)
+    except ValueError as exc:
+        raise WorkspaceRecoveryError(
+            f"unsupported workspace recovery action {action!r}"
+        ) from exc
+
+
+def _parse_workspace_merge_block_reason(
+    metadata: dict[str, object],
+) -> WorkspaceMergeBlockReason | None:
+    reason = metadata.get("merge_block_reason")
+    if not isinstance(reason, str):
+        return None
+    try:
+        return WorkspaceMergeBlockReason(reason)
+    except ValueError:
+        return None
+
+
 def _enrich_workspace_metadata(metadata: dict[str, object]) -> dict[str, object]:
     if not metadata:
         return {}
@@ -527,6 +695,7 @@ def _enrich_workspace_metadata(metadata: dict[str, object]) -> dict[str, object]
 def _derive_workspace_recovery_fields(metadata: dict[str, object]) -> dict[str, object]:
     lifecycle_raw = metadata.get("lifecycle_status")
     workspace_exists = metadata.get("workspace_exists") is not False
+    merge_block_reason = _coerce_merge_block_reason(metadata.get("merge_block_reason"))
     lifecycle_status = (
         WorkspaceLifecycleStatus(lifecycle_raw)
         if isinstance(lifecycle_raw, str)
@@ -548,9 +717,14 @@ def _derive_workspace_recovery_fields(metadata: dict[str, object]) -> dict[str, 
         recovery_state = WorkspaceRecoveryState.RETRYABLE
         retry_safe = True
     elif lifecycle_status == WorkspaceLifecycleStatus.MERGE_BLOCKED:
-        recovery_action = WorkspaceRecoveryAction.MANUAL_RESOLUTION
-        recovery_state = WorkspaceRecoveryState.MANUAL_INTERVENTION
-        manual_resolution_required = True
+        if merge_block_reason in RETRYABLE_MERGE_BLOCK_REASONS:
+            recovery_action = WorkspaceRecoveryAction.RETRY
+            recovery_state = WorkspaceRecoveryState.RETRYABLE
+            retry_safe = True
+        else:
+            recovery_action = WorkspaceRecoveryAction.MANUAL_RESOLUTION
+            recovery_state = WorkspaceRecoveryState.MANUAL_INTERVENTION
+            manual_resolution_required = True
     elif lifecycle_status == WorkspaceLifecycleStatus.MERGED:
         recovery_action = WorkspaceRecoveryAction.CLEANUP
         recovery_state = WorkspaceRecoveryState.CLEANUP_READY
@@ -573,6 +747,14 @@ def _derive_workspace_recovery_fields(metadata: dict[str, object]) -> dict[str, 
 
 def _workspace_tombstone_path(workspace_root: Path) -> Path:
     return workspace_root.parent / f"{workspace_root.name}{WORKSPACE_TOMBSTONE_SUFFIX}"
+
+
+def _coerce_merge_block_reason(value: object) -> WorkspaceMergeBlockReason | None:
+    if not isinstance(value, str):
+        return None
+    if value not in {reason.value for reason in WorkspaceMergeBlockReason}:
+        return None
+    return WorkspaceMergeBlockReason(value)
 
 
 def _remove_workspace_tombstone(workspace_root: Path) -> None:
@@ -694,7 +876,10 @@ __all__ = [
     "WORKSPACE_METADATA_FILENAME",
     "WORKSPACE_TOMBSTONE_SUFFIX",
     "cleanup_task_workspace",
+    "execute_workspace_recovery_action",
     "merge_task_workspace",
     "prepare_task_workspace",
+    "WorkspaceRecoveryCommand",
+    "WorkspaceRecoveryError",
     "WorkspaceMergeConflictError",
 ]

@@ -2,8 +2,12 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+from codemesh.observability.exporters import OperationRecordExporter
 from codemesh.observability.models import (
     ModuleMetricsSummary,
+    OperationDiagnosis,
+    OperationDiagnosisSeverity,
+    OperationDiagnosisSurface,
     OperationMetricsSummary,
     OperationRecord,
     OperationStatus,
@@ -14,7 +18,8 @@ from codemesh.observability.models import (
 
 
 class ObservabilityStore:
-    def __init__(self) -> None:
+    def __init__(self, exporter: OperationRecordExporter | None = None) -> None:
+        self._exporter = exporter
         self._records: dict[str, list[OperationRecord]] = {}
 
     def append(
@@ -55,6 +60,7 @@ class ObservabilityStore:
             details=dict(details or {}),
         )
         mission_records.append(record)
+        self._export(record)
         return record.model_copy(deep=True)
 
     def list_records(
@@ -130,6 +136,7 @@ class ObservabilityStore:
             trace_count=len(trace_ids),
             distinct_task_count=len(task_ids),
             module_summaries=module_summaries,
+            diagnosis=self._build_diagnosis(records),
         )
 
     def trace_summaries(
@@ -202,6 +209,20 @@ class ObservabilityStore:
     ) -> None:
         ordered = sorted(records, key=lambda record: record.operation_id)
         self._records[mission_id] = [record.model_copy(deep=True) for record in ordered]
+
+    def clear_mission(self, mission_id: str) -> None:
+        self._records.pop(mission_id, None)
+
+    def _export(self, record: OperationRecord) -> None:
+        if self._exporter is None:
+            return
+        try:
+            # The store keeps the outer best-effort contract even when exporters
+            # fan out to additional sinks or callback adapters.
+            self._exporter.export(record.model_copy(deep=True))
+        except Exception:
+            # Export is best-effort and must never break append callers.
+            return
 
     def _matches(
         self,
@@ -345,6 +366,126 @@ class ObservabilityStore:
             return min(roots, key=lambda record: record.operation_id)
         return min(records, key=lambda record: record.operation_id)
 
+    def _build_diagnosis(
+        self,
+        records: tuple[OperationRecord, ...],
+    ) -> OperationDiagnosis:
+        severity = (
+            OperationDiagnosisSeverity.CRITICAL
+            if any(record.status == OperationStatus.FAILED for record in records)
+            else (
+                OperationDiagnosisSeverity.WARNING
+                if any(record.status == OperationStatus.BLOCKED for record in records)
+                else OperationDiagnosisSeverity.HEALTHY
+            )
+        )
+        if severity == OperationDiagnosisSeverity.HEALTHY:
+            primary_selector, suggested_selectors = self._selectors_for_surface(
+                OperationDiagnosisSurface.TIMELINE
+            )
+            return OperationDiagnosis(
+                severity=severity,
+                primary_inspect_selector=primary_selector,
+                suggested_inspect_selectors=suggested_selectors,
+            )
+        rules = (
+            (
+                "qa",
+                "repository",
+                "evaluate",
+                None,
+                OperationDiagnosisSurface.REPOSITORY_QA_REPORT,
+                "Repository QA reported a blocking verdict.",
+            ),
+            (
+                "execution",
+                None,
+                None,
+                {"workspace", "task"},
+                OperationDiagnosisSurface.OPERATION_TRACE_TREE,
+                "Execution task/workspace is the active blocker.",
+            ),
+            (
+                "governance",
+                None,
+                None,
+                None,
+                OperationDiagnosisSurface.GOVERNANCE,
+                "Governance review failed or blocked progress.",
+            ),
+            (
+                "qa",
+                None,
+                None,
+                None,
+                OperationDiagnosisSurface.EXECUTION_REPORTS,
+                "Task or branch QA reported a non-passing verdict.",
+            ),
+            (None, None, None, None, OperationDiagnosisSurface.TIMELINE, None),
+        )
+        for module, entity, verb, entities, surface, prefix in rules:
+            for record in reversed(records):
+                if record.status not in {OperationStatus.FAILED, OperationStatus.BLOCKED}:
+                    continue
+                if module is not None and record.module != module:
+                    continue
+                if entity is not None and record.entity != entity:
+                    continue
+                if verb is not None and record.verb != verb:
+                    continue
+                if entities is not None and record.entity not in entities:
+                    continue
+                reason = self._diagnosis_reason(record, prefix=prefix)
+                primary_selector, suggested_selectors = self._selectors_for_surface(surface)
+                return OperationDiagnosis(
+                    severity=severity,
+                    recommended_surface=surface,
+                    reason=reason,
+                    latest_failure_event=record.event,
+                    latest_trace_id=record.trace_id,
+                    latest_task_id=record.task_id,
+                    primary_inspect_selector=primary_selector,
+                    suggested_inspect_selectors=suggested_selectors,
+                )
+        primary_selector, suggested_selectors = self._selectors_for_surface(
+            OperationDiagnosisSurface.TIMELINE
+        )
+        return OperationDiagnosis(
+            severity=severity,
+            primary_inspect_selector=primary_selector,
+            suggested_inspect_selectors=suggested_selectors,
+        )
+
+    def _selectors_for_surface(
+        self,
+        surface: OperationDiagnosisSurface,
+    ) -> tuple[str, tuple[str, ...]]:
+        mapping: dict[OperationDiagnosisSurface, tuple[str, ...]] = {
+            OperationDiagnosisSurface.TIMELINE: ("timeline", "operations-summary"),
+            OperationDiagnosisSurface.REPOSITORY_QA_REPORT: (
+                "repository-qa-report",
+                "operations-diagnosis",
+                "operations-summary",
+            ),
+            OperationDiagnosisSurface.EXECUTION_REPORTS: (
+                "execution-reports",
+                "qa-reports",
+                "operations-summary",
+            ),
+            OperationDiagnosisSurface.OPERATION_TRACE_TREE: (
+                "operations-traces",
+                "operation-trace-tree",
+                "operations-summary",
+            ),
+            OperationDiagnosisSurface.GOVERNANCE: (
+                "governance",
+                "proposals",
+                "operations-summary",
+            ),
+        }
+        selectors = mapping.get(surface, ("timeline",))
+        return selectors[0], selectors
+
     def _empty_counts(self) -> dict[OperationStatus, int]:
         return {status: 0 for status in OperationStatus}
 
@@ -357,3 +498,120 @@ class ObservabilityStore:
 
     def _generate_id(self) -> str:
         return uuid4().hex
+
+    def _diagnosis_reason(
+        self,
+        record: OperationRecord,
+        *,
+        prefix: str | None,
+    ) -> str:
+        if record.module == "execution" and record.entity in {"task", "workspace"}:
+            reason = self._execution_diagnosis_reason(record)
+            if reason is not None:
+                return reason
+        detail = self._diagnosis_detail(record)
+        reason = prefix or f"Latest unhealthy operation is {record.event}."
+        if detail is not None:
+            reason = f"{reason} {detail}"
+        return reason
+
+    def _diagnosis_detail(self, record: OperationRecord) -> str | None:
+        for key in ("reason", "blocked_reason", "summary"):
+            value = record.details.get(key)
+            if isinstance(value, str) and value:
+                return value
+        failed_checks = record.details.get("failed_checks")
+        if isinstance(failed_checks, list | tuple) and failed_checks:
+            checks = ", ".join(str(item) for item in failed_checks)
+            return f"failed_checks={checks}"
+        return None
+
+    def _execution_diagnosis_reason(self, record: OperationRecord) -> str | None:
+        details = record.details
+        failure_category = self._detail_text(details.get("adapter_failure_category"))
+        failure_kind = self._detail_text(details.get("executor_failure_kind"))
+        retry_directive = self._detail_text(details.get("retry_directive"))
+        retry_count = self._detail_int(details.get("adapter_retry_count"))
+        attempt_count = self._detail_int(details.get("adapter_attempt_count"))
+        timeout_seconds = self._detail_float(details.get("adapter_timeout_seconds"))
+
+        if (
+            failure_category is None
+            and failure_kind is None
+            and retry_directive is None
+            and retry_count is None
+            and attempt_count is None
+            and timeout_seconds is None
+        ):
+            return None
+
+        resolved_attempts = attempt_count
+        if resolved_attempts is None and retry_count is not None:
+            resolved_attempts = retry_count + 1
+
+        if failure_category == "timeout" or failure_kind == "command_timeout":
+            prefix = "Execution adapter timed out before producing a report."
+            if timeout_seconds is not None:
+                prefix = f"Execution adapter timed out after {timeout_seconds:g} seconds."
+            if retry_count is not None and retry_count > 0 and resolved_attempts is not None:
+                prefix = (
+                    "Execution adapter exhausted local retries after "
+                    f"{resolved_attempts} attempts and timed out after {timeout_seconds:g} seconds."
+                    if timeout_seconds is not None
+                    else "Execution adapter exhausted local retries after "
+                    f"{resolved_attempts} attempts due to timeout."
+                )
+            return self._append_execution_detail(prefix, record)
+
+        if retry_directive == "retry" and retry_count is not None and retry_count > 0:
+            if resolved_attempts is not None:
+                prefix = (
+                    f"Execution adapter exhausted local retries after {resolved_attempts} attempts."
+                )
+            else:
+                prefix = "Execution adapter exhausted local retries."
+            if failure_category is not None:
+                prefix = f"{prefix} Final adapter failure category={failure_category}."
+            return self._append_execution_detail(prefix, record)
+
+        if failure_category == "start_failed" or failure_kind == "command_start_failed":
+            return self._append_execution_detail("Execution adapter failed to start.", record)
+
+        if failure_category == "protocol":
+            return self._append_execution_detail(
+                "Execution adapter returned a protocol-invalid response.",
+                record,
+            )
+
+        if failure_category == "exit_nonzero" or failure_kind == "command_exit_nonzero":
+            return self._append_execution_detail(
+                "Execution adapter exited with a non-zero status.",
+                record,
+            )
+
+        return self._append_execution_detail("Execution adapter failed.", record)
+
+    def _append_execution_detail(self, prefix: str, record: OperationRecord) -> str:
+        detail = self._diagnosis_detail(record)
+        if detail is None:
+            return prefix
+        return f"{prefix} {detail}"
+
+    def _detail_text(self, value: object) -> str | None:
+        if isinstance(value, str) and value:
+            return value
+        return None
+
+    def _detail_int(self, value: object) -> int | None:
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value
+        return None
+
+    def _detail_float(self, value: object) -> float | None:
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int | float):
+            return float(value)
+        return None

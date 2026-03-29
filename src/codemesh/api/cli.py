@@ -6,13 +6,27 @@ import shlex
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, TextIO, cast
 
+from codemesh.api.schemas import WORKSPACE_RECOVERY_ACTIONS
+from codemesh.api.services import (
+    MissionApiService,
+    MissionServiceUnavailableError,
+    invoke_task_intervention,
+    invoke_workspace_recovery,
+)
 from codemesh.api.shell import InteractiveMissionShell
 from codemesh.app import CodeMeshRuntime, ExecutorProtocol, build_runtime
 from codemesh.execution import CodexCliExecutor, CommandCodexExecutor
 from codemesh.gates import GateAction, GateDecision, GateName
-from codemesh.missions import MissionArtifactError, MissionControlService, MissionRecord
+from codemesh.missions import (
+    MissionArtifactError,
+    MissionControlError,
+    MissionControlService,
+    MissionNotFoundError,
+    MissionRecord,
+)
+from codemesh.planning import PlanTemplate
 
 DEFAULT_STATE_DIRNAME = ".codemesh"
 PromptInput = Callable[[str], str]
@@ -32,14 +46,17 @@ INSPECT_TARGETS = (
     "qa-reports",
     "branch-acceptance-reports",
     "repository-qa-report",
+    "task-interventions",
     "workspaces",
     "timeline",
     "operations",
     "operations-summary",
+    "operations-diagnosis",
     "operations-traces",
     "operation-trace-tree",
     "patch",
 )
+PLAN_TEMPLATE_CHOICES = tuple(template.value for template in PlanTemplate)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -55,6 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     start_parser.add_argument("requirement", help="Natural language mission requirement")
     _add_module_arguments(start_parser)
+    _add_plan_template_argument(start_parser)
     _add_runtime_root_arguments(start_parser)
     _add_executor_argument(start_parser)
 
@@ -78,6 +96,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     tui_start_parser.add_argument("requirement", help="Natural language mission requirement")
     _add_module_arguments(tui_start_parser)
+    _add_plan_template_argument(tui_start_parser)
     _add_runtime_root_arguments(tui_start_parser)
     _add_executor_argument(tui_start_parser)
 
@@ -98,6 +117,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     auto_parser.add_argument("requirement", help="Natural language mission requirement")
     _add_module_arguments(auto_parser)
+    _add_plan_template_argument(auto_parser)
     _add_runtime_root_arguments(auto_parser)
     _add_executor_argument(auto_parser)
     auto_parser.add_argument("--json", action="store_true", dest="json_output")
@@ -108,6 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     drive_parser.add_argument("requirement", help="Natural language mission requirement")
     _add_module_arguments(drive_parser)
+    _add_plan_template_argument(drive_parser)
     drive_parser.add_argument(
         "--gate-a",
         choices=[action.value for action in GateAction],
@@ -139,6 +160,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     create_parser.add_argument("requirement", help="Natural language mission requirement")
     _add_module_arguments(create_parser)
+    _add_plan_template_argument(create_parser)
     _add_runtime_root_arguments(create_parser)
     create_parser.add_argument("--json", action="store_true", dest="json_output")
 
@@ -217,6 +239,34 @@ def build_parser() -> argparse.ArgumentParser:
     _add_runtime_root_arguments(workspace_parser)
     workspace_parser.add_argument("--json", action="store_true", dest="json_output")
 
+    workspace_recover_parser = mission_subparsers.add_parser(
+        "workspace-recover",
+        help="Apply a workspace recovery action for a task execution artifact.",
+    )
+    workspace_recover_parser.add_argument("mission_id")
+    workspace_recover_parser.add_argument("task_id")
+    workspace_recover_parser.add_argument("action", choices=WORKSPACE_RECOVERY_ACTIONS)
+    workspace_recover_parser.add_argument("--comments", default=None)
+    workspace_recover_parser.add_argument("--decided-by", default="human_founder")
+    _add_runtime_root_arguments(workspace_recover_parser)
+    workspace_recover_parser.add_argument("--json", action="store_true", dest="json_output")
+
+    intervene_parser = mission_subparsers.add_parser(
+        "intervene",
+        help="Apply a task intervention action for a mission task.",
+    )
+    intervene_parser.add_argument("mission_id")
+    intervene_parser.add_argument("task_id")
+    intervene_parser.add_argument(
+        "action",
+        choices=("manual_fix", "retry_with_guidance", "skip", "abort_branch"),
+    )
+    intervene_parser.add_argument("--guidance", default=None)
+    intervene_parser.add_argument("--patch-content", default=None)
+    intervene_parser.add_argument("--decided-by", default="human_founder")
+    _add_runtime_root_arguments(intervene_parser)
+    intervene_parser.add_argument("--json", action="store_true", dest="json_output")
+
     list_parser = mission_subparsers.add_parser(
         "list",
         help="List missions from the persisted state root.",
@@ -257,6 +307,15 @@ def _add_module_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_plan_template_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--plan-template",
+        choices=PLAN_TEMPLATE_CHOICES,
+        default=None,
+        help="Preferred deterministic planning template override.",
+    )
+
+
 def _add_executor_argument(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--executor-command",
@@ -283,6 +342,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.requirement,
             module=args.module,
             modules=_normalize_modules_argument(args.modules),
+            plan_template=args.plan_template,
             project_root=args.project_root,
             state_root=args.state_root,
             executor_command=args.executor_command,
@@ -302,6 +362,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.requirement,
                 module=args.module,
                 modules=_normalize_modules_argument(args.modules),
+                plan_template=args.plan_template,
                 project_root=args.project_root,
                 state_root=args.state_root,
                 executor_command=args.executor_command,
@@ -325,6 +386,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.requirement,
             module=args.module,
             modules=_normalize_modules_argument(args.modules),
+            plan_template=args.plan_template,
             project_root=args.project_root,
             state_root=args.state_root,
             executor_command=args.executor_command,
@@ -336,6 +398,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.requirement,
             module=args.module,
             modules=_normalize_modules_argument(args.modules),
+            plan_template=args.plan_template,
             gate_a_action=args.gate_a_action,
             gate_b_action=args.gate_b_action,
             gate_c_action=args.gate_c_action,
@@ -350,6 +413,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.requirement,
             module=args.module,
             modules=_normalize_modules_argument(args.modules),
+            plan_template=args.plan_template,
             project_root=args.project_root,
             state_root=args.state_root,
             json_output=args.json_output,
@@ -410,6 +474,29 @@ def main(argv: Sequence[str] | None = None) -> int:
             state_root=args.state_root,
             json_output=args.json_output,
         )
+    if args.mission_command == "workspace-recover":
+        return _run_workspace_recover(
+            args.mission_id,
+            args.task_id,
+            action=args.action,
+            comments=args.comments,
+            decided_by=args.decided_by,
+            project_root=args.project_root,
+            state_root=args.state_root,
+            json_output=args.json_output,
+        )
+    if args.mission_command == "intervene":
+        return _run_intervene(
+            args.mission_id,
+            args.task_id,
+            action=args.action,
+            guidance=args.guidance,
+            patch_content=args.patch_content,
+            decided_by=args.decided_by,
+            project_root=args.project_root,
+            state_root=args.state_root,
+            json_output=args.json_output,
+        )
     if args.mission_command == "list":
         return _run_list(
             project_root=args.project_root,
@@ -433,6 +520,7 @@ def _run_auto(
     *,
     module: str | None,
     modules: tuple[str, ...] | None = None,
+    plan_template: str | None = None,
     project_root: str,
     state_root: str | None,
     executor_command: str | None,
@@ -449,7 +537,12 @@ def _run_auto(
         executor_protocol=executor_protocol,
     )
     service = runtime.mission_control_service
-    record = service.create_and_run(requirement, module=module, modules=modules)
+    record = service.create_and_run(
+        requirement,
+        module=module,
+        modules=modules,
+        plan_template=plan_template,
+    )
     payload = _build_mission_payload(runtime, record)
     _write_payload(payload, json_output=json_output, out=active_out)
     return 0
@@ -460,6 +553,7 @@ def _run_start(
     *,
     module: str | None,
     modules: tuple[str, ...] | None = None,
+    plan_template: str | None = None,
     project_root: str,
     state_root: str | None,
     executor_command: str | None,
@@ -479,6 +573,7 @@ def _run_start(
         requirement,
         module=module,
         modules=modules,
+        plan_template=plan_template,
     )
     shell = InteractiveMissionShell(
         runtime=runtime,
@@ -521,6 +616,7 @@ def _run_tui_start(
     *,
     module: str | None,
     modules: tuple[str, ...] | None = None,
+    plan_template: str | None = None,
     project_root: str,
     state_root: str | None,
     executor_command: str | None,
@@ -537,6 +633,7 @@ def _run_tui_start(
         requirement,
         module=module,
         modules=modules,
+        plan_template=plan_template,
     )
     return _launch_textual_ui(
         runtime=runtime,
@@ -567,6 +664,7 @@ def _run_create(
     *,
     module: str | None,
     modules: tuple[str, ...] | None = None,
+    plan_template: str | None = None,
     project_root: str,
     state_root: str | None,
     json_output: bool,
@@ -576,7 +674,12 @@ def _run_create(
     _validate_module_selection(module=module, modules=modules)
     runtime = _build_runtime(project_root=project_root, state_root=state_root)
     service = runtime.mission_control_service
-    record = service.create_mission(requirement, module=module, modules=modules)
+    record = service.create_mission(
+        requirement,
+        module=module,
+        modules=modules,
+        plan_template=plan_template,
+    )
     payload = _build_mission_payload(runtime, record)
     _write_payload(payload, json_output=json_output, out=active_out)
     return 0
@@ -587,6 +690,7 @@ def _run_drive(
     *,
     module: str | None,
     modules: tuple[str, ...] | None = None,
+    plan_template: str | None = None,
     gate_a_action: str | None,
     gate_b_action: str | None,
     gate_c_action: str | None,
@@ -607,7 +711,12 @@ def _run_drive(
         executor_protocol=executor_protocol,
     )
     service = runtime.mission_control_service
-    record = service.create_mission(requirement, module=module, modules=modules)
+    record = service.create_mission(
+        requirement,
+        module=module,
+        modules=modules,
+        plan_template=plan_template,
+    )
     mission_id = record.mission_snapshot.mission_id
 
     gate_a_choice = gate_a_action or _prompt_for_gate("Gate A", prompt_input)
@@ -858,6 +967,91 @@ def _run_workspace(
     return 0
 
 
+def _run_workspace_recover(
+    mission_id: str,
+    task_id: str,
+    *,
+    action: str,
+    comments: str | None,
+    decided_by: str,
+    project_root: str,
+    state_root: str | None,
+    json_output: bool,
+    out: TextIO | None = None,
+) -> int:
+    active_out = out or sys.stdout
+    runtime = _build_runtime(project_root=project_root, state_root=state_root)
+    try:
+        recovery_payload = _to_payload(
+            invoke_workspace_recovery(
+                cast(MissionApiService, runtime.mission_control_service),
+                mission_id,
+                task_id,
+                action=action,
+                comments=comments,
+                decided_by=decided_by,
+            )
+        )
+    except (
+        MissionArtifactError,
+        MissionControlError,
+        MissionNotFoundError,
+        MissionServiceUnavailableError,
+    ) as exc:
+        raise SystemExit(str(exc)) from exc
+    if json_output:
+        active_out.write(json.dumps(recovery_payload, ensure_ascii=False, indent=2))
+        active_out.write("\n")
+        return 0
+    active_out.write(json.dumps(recovery_payload, ensure_ascii=False, indent=2))
+    active_out.write("\n")
+    return 0
+
+
+def _run_intervene(
+    mission_id: str,
+    task_id: str,
+    *,
+    action: str,
+    guidance: str | None,
+    patch_content: str | None,
+    decided_by: str,
+    project_root: str,
+    state_root: str | None,
+    json_output: bool,
+    out: TextIO | None = None,
+) -> int:
+    active_out = out or sys.stdout
+    runtime = _build_runtime(project_root=project_root, state_root=state_root)
+    try:
+        intervention_payload = _to_payload(
+            invoke_task_intervention(
+                cast(MissionApiService, runtime.mission_control_service),
+                mission_id,
+                task_id,
+                action=action,
+                guidance=guidance,
+                patch_content=patch_content,
+                decided_by=decided_by,
+                project_root=runtime.project_root,
+            )
+        )
+    except (
+        MissionArtifactError,
+        MissionControlError,
+        MissionNotFoundError,
+        MissionServiceUnavailableError,
+    ) as exc:
+        raise SystemExit(str(exc)) from exc
+    if json_output:
+        active_out.write(json.dumps(intervention_payload, ensure_ascii=False, indent=2))
+        active_out.write("\n")
+        return 0
+    active_out.write(json.dumps(intervention_payload, ensure_ascii=False, indent=2))
+    active_out.write("\n")
+    return 0
+
+
 def _resolve_inspect_payload(
     *,
     service: MissionControlService,
@@ -896,6 +1090,8 @@ def _resolve_inspect_payload(
         return service.get_branch_acceptance_reports(mission_id)
     if target == "repository-qa-report":
         return service.get_repository_qa_report(mission_id)
+    if target == "task-interventions":
+        return service.get_task_interventions(mission_id)
     if target == "workspaces":
         return service.list_task_workspaces(mission_id)
     if target == "timeline":
@@ -904,6 +1100,8 @@ def _resolve_inspect_payload(
         return service.get_operations(mission_id)
     if target == "operations-summary":
         return service.get_operations_summary(mission_id)
+    if target == "operations-diagnosis":
+        return _read_operations_diagnosis(service, mission_id)
     if target == "operations-traces":
         return service.get_operation_traces(mission_id)
     if target == "operation-trace-tree":
@@ -1065,6 +1263,67 @@ def _to_payload(value: Any) -> Any:
     if isinstance(value, dict):
         return {key: _to_payload(item) for key, item in value.items()}
     return value
+
+
+def _extract_operations_diagnosis(summary_payload: Any) -> dict[str, Any]:
+    if isinstance(summary_payload, dict):
+        diagnosis = summary_payload.get("diagnosis")
+        if isinstance(diagnosis, dict):
+            return diagnosis
+        mission_id = summary_payload.get("mission_id")
+        mission_value = mission_id if isinstance(mission_id, str) else "unknown"
+        return {
+            "mission_id": mission_value,
+            "severity": "info",
+            "recommended_surface": "timeline",
+            "reason": "operations summary does not expose diagnosis metadata",
+            "latest_failure_event": None,
+            "latest_trace_id": None,
+            "latest_task_id": None,
+            "primary_inspect_selector": "operations-summary",
+            "suggested_inspect_selectors": (
+                "operations-summary",
+                "operations-traces",
+                "timeline",
+            ),
+            "suggested_queries": (
+                "inspect operations-summary",
+                "inspect operations-traces",
+                "inspect timeline",
+            ),
+        }
+    return {
+        "mission_id": "unknown",
+        "severity": "info",
+        "recommended_surface": "timeline",
+        "reason": "operations summary payload is not a structured object",
+        "latest_failure_event": None,
+        "latest_trace_id": None,
+        "latest_task_id": None,
+        "primary_inspect_selector": "operations-summary",
+        "suggested_inspect_selectors": (
+            "operations-summary",
+            "operations-traces",
+            "timeline",
+        ),
+        "suggested_queries": (
+            "inspect operations-summary",
+            "inspect operations-traces",
+            "inspect timeline",
+        ),
+    }
+
+
+def _read_operations_diagnosis(
+    service: MissionControlService,
+    mission_id: str,
+) -> dict[str, Any]:
+    diagnosis_reader = getattr(service, "get_operations_diagnosis", None)
+    if callable(diagnosis_reader):
+        diagnosis = _to_payload(diagnosis_reader(mission_id))
+        if isinstance(diagnosis, dict):
+            return diagnosis
+    return _extract_operations_diagnosis(_to_payload(service.get_operations_summary(mission_id)))
 
 
 def _write_payload(payload: dict[str, Any], *, json_output: bool, out: TextIO) -> None:

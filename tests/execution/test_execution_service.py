@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from codemesh.execution import (
+    AdapterFailureCategory,
     CodexCliExecutor,
     CommandCodexExecutor,
     ExecutionRequest,
@@ -53,6 +54,12 @@ def build_contract(task_id: str = "T-1") -> TaskContract:
         ),
         execution_protocol=ExecutionProtocol(process_doc_path="src/codemesh/app/PROCESS.md"),
     )
+
+
+def write_counter_script(tmp_path, name: str, source: str):
+    script_path = tmp_path / name
+    script_path.write_text(source)
+    return script_path
 
 
 def test_stub_executor_returns_success_report() -> None:
@@ -145,7 +152,8 @@ def test_command_executor_reads_report_from_stdout(tmp_path) -> None:
                     "'unresolved_risks': []"
                     "}, sys.stdout)"
                 ),
-            )
+            ),
+            timeout_seconds=1.5,
         ),
         request,
     )
@@ -153,6 +161,9 @@ def test_command_executor_reads_report_from_stdout(tmp_path) -> None:
     assert report.status == ExecutionStatus.SUCCEEDED
     assert report.task_id == "T-1"
     assert report.docs_updated == ("src/codemesh/app/PROCESS.md",)
+    assert report.adapter_retry_count == 0
+    assert report.adapter_attempt_count == 1
+    assert report.adapter_timeout_seconds == 1.5
 
 
 def test_command_executor_returns_blocked_report_on_nonzero_exit(tmp_path) -> None:
@@ -177,6 +188,10 @@ def test_command_executor_returns_blocked_report_on_nonzero_exit(tmp_path) -> No
     assert report.status == ExecutionStatus.BLOCKED
     assert report.retry_directive == RetryDirective.ESCALATE
     assert report.blocked_reason == "executor boom"
+    assert report.adapter_retry_count == 0
+    assert report.adapter_attempt_count == 1
+    assert report.adapter_timeout_seconds is None
+    assert report.adapter_failure_category == AdapterFailureCategory.EXIT_NONZERO
     assert report.executor_failure_kind == ExecutorFailureKind.COMMAND_EXIT_NONZERO
 
 
@@ -194,7 +209,36 @@ def test_command_executor_returns_blocked_report_on_start_failure(tmp_path) -> N
     )
 
     assert report.status == ExecutionStatus.BLOCKED
+    assert report.adapter_attempt_count == 1
+    assert report.adapter_timeout_seconds is None
+    assert report.adapter_failure_category == AdapterFailureCategory.START_FAILED
     assert report.executor_failure_kind == ExecutorFailureKind.COMMAND_START_FAILED
+
+
+def test_command_executor_returns_retryable_blocked_report_on_timeout(tmp_path) -> None:
+    request = ExecutionRequest(
+        task_id="T-1",
+        contract=build_contract(),
+        mode=ExecutorMode.BUILD,
+        codebase_root=str(tmp_path),
+    )
+
+    report = ExecutionService().run(
+        CommandCodexExecutor(
+            (sys.executable, "-c", "import time; time.sleep(1)"),
+            timeout_seconds=0.05,
+        ),
+        request,
+    )
+
+    assert report.status == ExecutionStatus.BLOCKED
+    assert report.retry_directive == RetryDirective.RETRY
+    assert report.adapter_retry_count == 0
+    assert report.adapter_attempt_count == 1
+    assert report.adapter_timeout_seconds == 0.05
+    assert report.adapter_failure_category == AdapterFailureCategory.TIMEOUT
+    assert report.blocked_reason == "command executor timed out after 0.05 seconds"
+    assert report.executor_failure_kind == ExecutorFailureKind.COMMAND_TIMEOUT
 
 
 def test_command_executor_returns_blocked_report_on_empty_stdout(tmp_path) -> None:
@@ -212,6 +256,9 @@ def test_command_executor_returns_blocked_report_on_empty_stdout(tmp_path) -> No
 
     assert report.status == ExecutionStatus.BLOCKED
     assert report.blocked_reason == "command executor returned empty stdout"
+    assert report.adapter_attempt_count == 1
+    assert report.adapter_timeout_seconds is None
+    assert report.adapter_failure_category == AdapterFailureCategory.PROTOCOL
     assert report.executor_failure_kind == ExecutorFailureKind.EMPTY_STDOUT
 
 
@@ -229,6 +276,9 @@ def test_command_executor_returns_blocked_report_on_invalid_json(tmp_path) -> No
     )
 
     assert report.status == ExecutionStatus.BLOCKED
+    assert report.adapter_attempt_count == 1
+    assert report.adapter_timeout_seconds is None
+    assert report.adapter_failure_category == AdapterFailureCategory.PROTOCOL
     assert report.executor_failure_kind == ExecutorFailureKind.INVALID_JSON
 
 
@@ -258,7 +308,235 @@ def test_command_executor_returns_blocked_report_on_invalid_envelope(tmp_path) -
     )
 
     assert report.status == ExecutionStatus.BLOCKED
+    assert report.adapter_attempt_count == 1
+    assert report.adapter_timeout_seconds is None
+    assert report.adapter_failure_category == AdapterFailureCategory.PROTOCOL
     assert report.executor_failure_kind == ExecutorFailureKind.INVALID_RESPONSE_ENVELOPE
+
+
+def test_command_executor_retries_timeout_before_blocking(tmp_path) -> None:
+    attempts_path = tmp_path / "timeout_attempts.txt"
+    script_path = write_counter_script(
+        tmp_path,
+        "timeout_executor.py",
+        (
+            "from pathlib import Path\n"
+            "import sys\n"
+            "import time\n"
+            "\n"
+            "attempts_path = Path(sys.argv[1])\n"
+            "attempts = int(attempts_path.read_text()) if attempts_path.exists() else 0\n"
+            "attempts_path.write_text(str(attempts + 1))\n"
+            "time.sleep(0.2)\n"
+        ),
+    )
+    request = ExecutionRequest(
+        task_id="T-1",
+        contract=build_contract(),
+        mode=ExecutorMode.BUILD,
+        codebase_root=str(tmp_path),
+    )
+
+    report = ExecutionService().run(
+        CommandCodexExecutor(
+            (sys.executable, str(script_path), str(attempts_path)),
+            timeout_seconds=0.05,
+            max_retries=2,
+            retry_on_timeout=True,
+        ),
+        request,
+    )
+
+    assert report.status == ExecutionStatus.BLOCKED
+    assert report.retry_directive == RetryDirective.RETRY
+    assert report.adapter_retry_count == 2
+    assert report.adapter_attempt_count == 3
+    assert report.adapter_timeout_seconds == 0.05
+    assert report.adapter_failure_category == AdapterFailureCategory.TIMEOUT
+    assert report.executor_failure_kind == ExecutorFailureKind.COMMAND_TIMEOUT
+    assert report.blocked_reason == "command executor timed out after 0.05 seconds"
+    assert attempts_path.read_text() == "3"
+
+
+def test_command_executor_retries_retryable_nonzero_exit_codes(tmp_path) -> None:
+    attempts_path = tmp_path / "retryable_exit_attempts.txt"
+    script_path = write_counter_script(
+        tmp_path,
+        "retryable_exit_executor.py",
+        (
+            "from pathlib import Path\n"
+            "import sys\n"
+            "\n"
+            "attempts_path = Path(sys.argv[1])\n"
+            "attempts = int(attempts_path.read_text()) if attempts_path.exists() else 0\n"
+            "attempts_path.write_text(str(attempts + 1))\n"
+            "sys.stderr.write('retryable exit')\n"
+            "raise SystemExit(7)\n"
+        ),
+    )
+    request = ExecutionRequest(
+        task_id="T-1",
+        contract=build_contract(),
+        mode=ExecutorMode.BUILD,
+        codebase_root=str(tmp_path),
+    )
+
+    report = ExecutionService().run(
+        CommandCodexExecutor(
+            (sys.executable, str(script_path), str(attempts_path)),
+            max_retries=2,
+            retryable_exit_codes=(7,),
+        ),
+        request,
+    )
+
+    assert report.status == ExecutionStatus.BLOCKED
+    assert report.retry_directive == RetryDirective.RETRY
+    assert report.adapter_retry_count == 2
+    assert report.adapter_attempt_count == 3
+    assert report.adapter_timeout_seconds is None
+    assert report.adapter_failure_category == AdapterFailureCategory.EXIT_NONZERO
+    assert report.executor_failure_kind == ExecutorFailureKind.COMMAND_EXIT_NONZERO
+    assert report.blocked_reason == "retryable exit"
+    assert attempts_path.read_text() == "3"
+
+
+def test_command_executor_skips_retry_for_non_retryable_exit_code(tmp_path) -> None:
+    attempts_path = tmp_path / "non_retryable_exit_attempts.txt"
+    script_path = write_counter_script(
+        tmp_path,
+        "non_retryable_exit_executor.py",
+        (
+            "from pathlib import Path\n"
+            "import sys\n"
+            "\n"
+            "attempts_path = Path(sys.argv[1])\n"
+            "attempts = int(attempts_path.read_text()) if attempts_path.exists() else 0\n"
+            "attempts_path.write_text(str(attempts + 1))\n"
+            "sys.stderr.write('fatal exit')\n"
+            "raise SystemExit(9)\n"
+        ),
+    )
+    request = ExecutionRequest(
+        task_id="T-1",
+        contract=build_contract(),
+        mode=ExecutorMode.BUILD,
+        codebase_root=str(tmp_path),
+    )
+
+    report = ExecutionService().run(
+        CommandCodexExecutor(
+            (sys.executable, str(script_path), str(attempts_path)),
+            max_retries=2,
+            retryable_exit_codes=(7,),
+        ),
+        request,
+    )
+
+    assert report.status == ExecutionStatus.BLOCKED
+    assert report.retry_directive == RetryDirective.ESCALATE
+    assert report.adapter_retry_count == 0
+    assert report.adapter_attempt_count == 1
+    assert report.adapter_timeout_seconds is None
+    assert report.adapter_failure_category == AdapterFailureCategory.EXIT_NONZERO
+    assert report.executor_failure_kind == ExecutorFailureKind.COMMAND_EXIT_NONZERO
+    assert report.blocked_reason == "fatal exit"
+    assert attempts_path.read_text() == "1"
+
+
+def test_command_executor_default_retry_policy_preserves_legacy_behavior(tmp_path) -> None:
+    attempts_path = tmp_path / "legacy_timeout_attempts.txt"
+    script_path = write_counter_script(
+        tmp_path,
+        "legacy_timeout_executor.py",
+        (
+            "from pathlib import Path\n"
+            "import sys\n"
+            "import time\n"
+            "\n"
+            "attempts_path = Path(sys.argv[1])\n"
+            "attempts = int(attempts_path.read_text()) if attempts_path.exists() else 0\n"
+            "attempts_path.write_text(str(attempts + 1))\n"
+            "time.sleep(0.2)\n"
+        ),
+    )
+    request = ExecutionRequest(
+        task_id="T-1",
+        contract=build_contract(),
+        mode=ExecutorMode.BUILD,
+        codebase_root=str(tmp_path),
+    )
+
+    report = ExecutionService().run(
+        CommandCodexExecutor(
+            (sys.executable, str(script_path), str(attempts_path)),
+            timeout_seconds=0.05,
+        ),
+        request,
+    )
+
+    assert report.status == ExecutionStatus.BLOCKED
+    assert report.retry_directive == RetryDirective.RETRY
+    assert report.adapter_retry_count == 0
+    assert report.adapter_attempt_count == 1
+    assert report.adapter_timeout_seconds == 0.05
+    assert report.adapter_failure_category == AdapterFailureCategory.TIMEOUT
+    assert report.executor_failure_kind == ExecutorFailureKind.COMMAND_TIMEOUT
+    assert attempts_path.read_text() == "1"
+
+
+def test_command_executor_reports_attempts_on_success_after_retry(tmp_path) -> None:
+    attempts_path = tmp_path / "successful_retry_attempts.txt"
+    script_path = write_counter_script(
+        tmp_path,
+        "successful_retry_executor.py",
+        (
+            "from pathlib import Path\n"
+            "import json\n"
+            "import sys\n"
+            "\n"
+            "payload = json.load(sys.stdin)\n"
+            "attempts_path = Path(sys.argv[1])\n"
+            "attempts = int(attempts_path.read_text()) if attempts_path.exists() else 0\n"
+            "attempts_path.write_text(str(attempts + 1))\n"
+            "if attempts < 2:\n"
+            "    sys.stderr.write('retry me')\n"
+            "    raise SystemExit(7)\n"
+            "json.dump({\n"
+            "    'task_id': payload['task_id'],\n"
+            "    'mode': payload['mode'],\n"
+            "    'status': 'succeeded',\n"
+            "    'summary': 'eventually succeeded',\n"
+            "    'changed_files': ['src/codemesh/app/__init__.py'],\n"
+            "    'tests_run': payload['contract']['tests'],\n"
+            "    'decisions': ['adapter retry succeeded'],\n"
+            "    'docs_updated': [],\n"
+            "    'unresolved_risks': []\n"
+            "}, sys.stdout)\n"
+        ),
+    )
+    request = ExecutionRequest(
+        task_id="T-1",
+        contract=build_contract(),
+        mode=ExecutorMode.BUILD,
+        codebase_root=str(tmp_path),
+    )
+
+    report = ExecutionService().run(
+        CommandCodexExecutor(
+            (sys.executable, str(script_path), str(attempts_path)),
+            max_retries=2,
+            retryable_exit_codes=(7,),
+        ),
+        request,
+    )
+
+    assert report.status == ExecutionStatus.SUCCEEDED
+    assert report.summary == "eventually succeeded"
+    assert report.adapter_retry_count == 2
+    assert report.adapter_attempt_count == 3
+    assert report.adapter_timeout_seconds is None
+    assert attempts_path.read_text() == "3"
 
 
 def test_command_executor_uses_request_codebase_root_as_cwd(tmp_path) -> None:

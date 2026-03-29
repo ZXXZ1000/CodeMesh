@@ -3,20 +3,25 @@ from __future__ import annotations
 from collections import deque
 
 from codemesh.planning.models import (
-    BranchAcceptance,
-    ExecutionProtocol,
-    FilesystemScope,
-    ImportPolicy,
     PlanningError,
+    PlanTemplate,
+    PlanTemplateSelection,
+    PlanTemplateSelector,
     TaskContract,
     TaskNode,
-    TaskNodeType,
     TaskTree,
-    Traceability,
 )
+from codemesh.planning.selectors import DeterministicPlanTemplateSelector
+from codemesh.planning.templates import build_module_plan
 
 
 class PlanningService:
+    def __init__(
+        self,
+        template_selector: PlanTemplateSelector | None = None,
+    ) -> None:
+        self._template_selector = template_selector or DeterministicPlanTemplateSelector()
+
     def build_task_tree(self, nodes: list[TaskNode]) -> TaskTree:
         if not nodes:
             raise PlanningError("task tree cannot be empty")
@@ -53,6 +58,26 @@ class PlanningService:
             raise PlanningError("task tree contains a dependency cycle")
         return tuple(ordered)
 
+    def select_template(
+        self,
+        *,
+        goal: str,
+        modules: tuple[str, ...],
+        acceptance_criteria: tuple[str, ...],
+        plan_template: PlanTemplate | str | None = None,
+    ) -> PlanTemplateSelection:
+        if plan_template is not None:
+            resolved = self._resolve_plan_template(plan_template)
+            return PlanTemplateSelection(
+                plan_template=resolved,
+                template_reason=f"template explicitly requested via plan_template={resolved.value}",
+            )
+        return self._template_selector.select(
+            goal=goal,
+            modules=modules,
+            acceptance_criteria=acceptance_criteria,
+        )
+
     def build_foundation_plan(
         self,
         *,
@@ -61,111 +86,31 @@ class PlanningService:
         modules: tuple[str, ...] | None = None,
         goal: str,
         acceptance_criteria: tuple[str, ...],
+        plan_template: PlanTemplate | str | None = None,
     ) -> tuple[TaskTree, tuple[TaskContract, ...]]:
         planned_modules = self._resolve_modules(module=module, modules=modules)
+        selection = self.select_template(
+            goal=goal,
+            modules=planned_modules,
+            acceptance_criteria=acceptance_criteria,
+            plan_template=plan_template,
+        )
         nodes: list[TaskNode] = []
         contracts: list[TaskContract] = []
         task_sequence = 1
 
         for branch_sequence, module_name in enumerate(planned_modules, start=1):
-            bootstrap_task_id = f"{mission_id}-T{task_sequence}"
-            task_sequence += 1
-            verify_task_id = f"{mission_id}-T{task_sequence}"
-            task_sequence += 1
-            branch_id = f"{mission_id}-B{branch_sequence}"
-            process_doc_path = f"src/codemesh/{module_name}/PROCESS.md"
-            readme_path = f"src/codemesh/{module_name}/README.md"
-            source_path = f"src/codemesh/{module_name}/"
-            tests_path = f"tests/{module_name}/"
-
-            nodes.extend(
-                (
-                    TaskNode(
-                        task_id=bootstrap_task_id,
-                        name=f"bootstrap {module_name} module",
-                        node_type=TaskNodeType.LEAF,
-                    ),
-                    TaskNode(
-                        task_id=verify_task_id,
-                        name=f"verify {module_name} module contract",
-                        node_type=TaskNodeType.LEAF,
-                        depends_on=(bootstrap_task_id,),
-                    ),
-                    TaskNode(
-                        task_id=branch_id,
-                        name=f"{module_name} foundation branch",
-                        node_type=TaskNodeType.BRANCH,
-                        children=(bootstrap_task_id, verify_task_id),
-                        branch_acceptance=BranchAcceptance(
-                            scope=(source_path, tests_path),
-                            acceptance_checks=(
-                                self._branch_smoke_command(module_name),
-                            ),
-                        ),
-                    ),
-                )
+            module_nodes, module_contracts, task_sequence = build_module_plan(
+                mission_id=mission_id,
+                module_name=module_name,
+                goal=goal,
+                acceptance_criteria=acceptance_criteria,
+                selection=selection,
+                branch_sequence=branch_sequence,
+                task_sequence=task_sequence,
             )
-            contracts.extend(
-                (
-                    TaskContract(
-                        task_id=bootstrap_task_id,
-                        title=f"bootstrap {module_name} module skeleton",
-                        goal=f"bootstrap {module_name} module for mission {mission_id}",
-                        module=module_name,
-                        scope_description=(
-                            f"Create the first implementation slice for module {module_name} "
-                            "without modifying unrelated modules."
-                        ),
-                        outputs=(source_path,),
-                        tests=(tests_path,),
-                        docs=(process_doc_path, readme_path),
-                        acceptance=acceptance_criteria,
-                        filesystem_scope=FilesystemScope(
-                            owned_paths=(source_path,),
-                            readable_paths=("src/codemesh/shared/",),
-                        ),
-                        import_policy=ImportPolicy(),
-                        traceability=Traceability(
-                            option_memo_ref=f"{mission_id}:option_memo",
-                            architecture_module=module_name,
-                            acceptance_criteria_refs=acceptance_criteria,
-                            decision_rationale=goal,
-                        ),
-                        execution_protocol=ExecutionProtocol(process_doc_path=process_doc_path),
-                    ),
-                    TaskContract(
-                        task_id=verify_task_id,
-                        title=f"verify {module_name} module boundary",
-                        goal=(
-                            f"verify {module_name} module boundaries "
-                            f"and tests for mission {mission_id}"
-                        ),
-                        module=module_name,
-                        scope_description=(
-                            f"Run verification-oriented work for module {module_name}, "
-                            "limited to tests and documentation updates."
-                        ),
-                        depends_on=(bootstrap_task_id,),
-                        inputs=(bootstrap_task_id,),
-                        outputs=(tests_path,),
-                        tests=(tests_path,),
-                        docs=(process_doc_path, readme_path),
-                        acceptance=acceptance_criteria,
-                        filesystem_scope=FilesystemScope(
-                            owned_paths=(tests_path,),
-                            readable_paths=(source_path, "src/codemesh/shared/"),
-                        ),
-                        import_policy=ImportPolicy(),
-                        traceability=Traceability(
-                            option_memo_ref=f"{mission_id}:option_memo",
-                            architecture_module=module_name,
-                            acceptance_criteria_refs=acceptance_criteria,
-                            decision_rationale=f"verify bootstrap result for {module_name}",
-                        ),
-                        execution_protocol=ExecutionProtocol(process_doc_path=process_doc_path),
-                    ),
-                )
-            )
+            nodes.extend(module_nodes)
+            contracts.extend(module_contracts)
 
         tree = self.build_task_tree(nodes)
         return tree, tuple(contracts)
@@ -195,11 +140,20 @@ class PlanningService:
             raise PlanningError("modules must contain at least one non-empty module name")
         return normalized_modules
 
-    def _branch_smoke_command(self, module_name: str) -> str:
-        return (
-            "PYTHONPATH=src python3 -c "
-            f"\"import importlib; importlib.import_module('codemesh.{module_name}')\""
-        )
+    def _resolve_plan_template(
+        self,
+        plan_template: PlanTemplate | str,
+    ) -> PlanTemplate:
+        if isinstance(plan_template, PlanTemplate):
+            return plan_template
+        normalized = plan_template.strip().lower()
+        try:
+            return PlanTemplate(normalized)
+        except ValueError as exc:
+            supported = ", ".join(template.value for template in PlanTemplate)
+            raise PlanningError(
+                f"unsupported plan_template {plan_template!r}; expected one of: {supported}"
+            ) from exc
 
     def _build_node_map(self, nodes: list[TaskNode]) -> dict[str, TaskNode]:
         node_map: dict[str, TaskNode] = {}

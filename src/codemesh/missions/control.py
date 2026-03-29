@@ -14,41 +14,68 @@ from codemesh.execution import (
     WORKSPACE_TOMBSTONE_SUFFIX,
     CodexExecutor,
     ExecutionReport,
+    ExecutionStatus,
     StubExecutor,
     WorkspaceLifecycleStatus,
+    WorkspaceMergeBlockReason,
+    WorkspaceRecoveryAction,
+    WorkspaceRecoveryCommand,
+    WorkspaceRecoveryError,
+    execute_workspace_recovery_action,
     read_task_workspace_record,
 )
 from codemesh.gates import (
+    CoverageStatus,
+    DocumentationChecklistItem,
+    DocumentationStatus,
     GateAction,
     GateAReviewPackage,
+    GateBChecklist,
     GateBReviewPackage,
     GateCReviewPackage,
     GateDecision,
     GateName,
     GatePacket,
     GateService,
+    RequirementCoverageItem,
+    RiskAssessmentItem,
+    RiskSeverity,
 )
 from codemesh.governance import GovernanceProposal, GovernanceService, GovernanceSummary
 from codemesh.missions.events import MissionEvent, MissionEventStore, MissionEventSubscription
-from codemesh.missions.models import Mission, MissionArtifactRefs, MissionRecord
+from codemesh.missions.models import (
+    Mission,
+    MissionArtifactRefs,
+    MissionRecord,
+    TaskInterventionRecord,
+)
 from codemesh.missions.orchestrator import MissionOrchestrator
 from codemesh.missions.persistence import MissionStateRepository, PersistedMissionState
 from codemesh.missions.service import MissionService
 from codemesh.missions.workflow import MissionWorkflowService
 from codemesh.observability import (
     ObservabilityStore,
+    OperationDiagnosis,
     OperationMetricsSummary,
     OperationRecord,
     OperationStatus,
     TraceMetricsSummary,
     TraceTreeSummary,
 )
-from codemesh.planning import PlanningService, TaskContract, TaskTree
+from codemesh.planning import (
+    PlanningService,
+    PlanTemplate,
+    TaskContract,
+    TaskNode,
+    TaskNodeType,
+    TaskTree,
+)
 from codemesh.qa import QAService
 from codemesh.qa.models import (
     AcceptanceSummary,
     BranchAcceptanceReport,
     QAReport,
+    QAStatus,
     RepositoryQAReport,
 )
 from codemesh.shared import StrictModel
@@ -119,9 +146,15 @@ class MissionControlService:
         *,
         module: str | None = None,
         modules: tuple[str, ...] | None = None,
+        plan_template: PlanTemplate | str | None = None,
         executor: CodexExecutor | None = None,
     ) -> MissionRecord:
-        record = self.create_mission(raw_request, module=module, modules=modules)
+        record = self.create_mission(
+            raw_request,
+            module=module,
+            modules=modules,
+            plan_template=plan_template,
+        )
         mission_id = record.mission_snapshot.mission_id
         record = self.decide_gate(
             mission_id,
@@ -152,6 +185,7 @@ class MissionControlService:
         requirement: str,
         module: str | None = None,
         modules: tuple[str, ...] | None = None,
+        plan_template: PlanTemplate | str | None = None,
     ) -> MissionRecord:
         normalized_request = requirement.strip()
         if not normalized_request:
@@ -161,6 +195,7 @@ class MissionControlService:
         mission = self._mission_service.start_deciding(mission)
         bundle = self._decision_service.build_bundle(normalized_request)
         requested_modules = self._resolve_requested_modules(module=module, modules=modules)
+        requested_template = self._resolve_requested_plan_template(plan_template)
         mission = self._store_artifact(
             mission,
             "mission_brief",
@@ -180,6 +215,7 @@ class MissionControlService:
             mission_snapshot=self._mission_service.snapshot(mission),
             raw_request=normalized_request,
             planning_modules=requested_modules,
+            planning_template=requested_template,
             acceptance_summary=AcceptanceSummary(
                 accepted=False,
                 notes=("awaiting Gate A approval",),
@@ -200,6 +236,9 @@ class MissionControlService:
                 "requirement": normalized_request,
                 "module": module,
                 "modules": requested_modules,
+                "plan_template": (
+                    requested_template.value if requested_template is not None else None
+                ),
             },
         )
         self._record_phase_changed(mission)
@@ -312,6 +351,22 @@ class MissionControlService:
             trace_id=trace_id,
         )
 
+    def get_operations_diagnosis(
+        self,
+        mission_id: str,
+        *,
+        task_id: str | None = None,
+        module: str | None = None,
+        trace_id: str | None = None,
+    ) -> OperationDiagnosis:
+        summary = self.get_operations_summary(
+            mission_id,
+            task_id=task_id,
+            module=module,
+            trace_id=trace_id,
+        )
+        return summary.diagnosis.model_copy(deep=True)
+
     def get_operation_traces(
         self,
         mission_id: str,
@@ -374,6 +429,16 @@ class MissionControlService:
             ),
         )
         return tuple(record.model_copy(deep=True) for record in ordered)
+
+    def delete_mission(self, mission_id: str) -> dict[str, object]:
+        self.get_mission(mission_id)
+        self._missions.pop(mission_id, None)
+        self._records.pop(mission_id, None)
+        self._event_store.clear_mission(mission_id)
+        self._observability_store.clear_mission(mission_id)
+        if self._state_repository is not None:
+            self._state_repository.delete(mission_id)
+        return {"mission_id": mission_id, "deleted": True}
 
     def get_mission(self, mission_id: str) -> MissionRecord:
         record = self._records.get(mission_id)
@@ -464,6 +529,13 @@ class MissionControlService:
         content = self._get_artifact_content(artifact_id)
         return RepositoryQAReport.model_validate(content)
 
+    def get_task_interventions(self, mission_id: str) -> tuple[TaskInterventionRecord, ...]:
+        record = self.get_mission(mission_id)
+        return tuple(
+            intervention.model_copy(deep=True)
+            for intervention in record.task_interventions
+        )
+
     def get_patch(self, mission_id: str, task_id: str) -> dict[str, object]:
         for report in self.get_execution_reports(mission_id):
             if report.task_id != task_id:
@@ -511,7 +583,13 @@ class MissionControlService:
             )
         return tuple(workspace_entries[task_id] for task_id in sorted(workspace_entries))
 
-    def get_task_workspace(self, mission_id: str, task_id: str) -> dict[str, object]:
+    def get_task_workspace(
+        self,
+        mission_id: str,
+        task_id: str,
+        *,
+        include_finalized: bool = False,
+    ) -> dict[str, object]:
         self.get_mission(mission_id)
         if self._workspace_root is None:
             raise MissionArtifactError("workspace protocol is not enabled for this runtime")
@@ -519,6 +597,8 @@ class MissionControlService:
         if not workspace_path.exists() or not workspace_path.is_dir():
             metadata = read_task_workspace_record(workspace_path)
             if metadata and metadata.get("workspace_exists") is False:
+                if include_finalized:
+                    return self._build_workspace_payload(workspace_path)
                 reason = metadata.get("finalized_reason")
                 detail = f"; finalized_reason={reason}" if reason else ""
                 raise MissionArtifactError(
@@ -529,6 +609,432 @@ class MissionControlService:
                 f"workspace for task {task_id!r} in mission {mission_id!r} is not available"
             )
         return self._build_workspace_payload(workspace_path)
+
+    def recover_task_workspace(
+        self,
+        mission_id: str,
+        task_id: str,
+        *,
+        action: WorkspaceRecoveryCommand | str,
+    ) -> dict[str, object]:
+        self.get_mission(mission_id)
+        if self._workspace_root is None:
+            raise MissionArtifactError("workspace protocol is not enabled for this runtime")
+        workspace_path = (self._workspace_root / mission_id / task_id).resolve()
+        contract = self._get_task_contract(mission_id, task_id)
+        try:
+            execute_workspace_recovery_action(
+                project_root=self._workflow_service.codebase_root,
+                workspace_root=workspace_path,
+                owned_paths=contract.filesystem_scope.owned_paths,
+                action=action,
+            )
+        except WorkspaceRecoveryError as exc:
+            self._record_workspace_recovery_state_if_available(mission_id, task_id)
+            raise MissionControlError(str(exc)) from exc
+        self._record_workspace_recovery_state_if_available(mission_id, task_id)
+        return self.get_task_workspace(
+            mission_id,
+            task_id,
+            include_finalized=True,
+        )
+
+    def record_task_intervention(
+        self,
+        mission_id: str,
+        task_id: str,
+        *,
+        action: str,
+        guidance: str | None = None,
+        decided_by: str = "human_founder",
+    ) -> dict[str, object]:
+        mission = self._get_mission_state(mission_id)
+        record = self.get_mission(mission_id)
+        task_tree = self.get_task_tree(mission_id)
+        contracts = self.get_task_contracts(mission_id)
+
+        node_map = {node.task_id: node for node in task_tree.nodes}
+        contract_ids = {contract.task_id for contract in contracts}
+        if task_id not in node_map and task_id not in contract_ids:
+            raise MissionControlError(
+                f"task {task_id!r} is not part of mission {mission_id!r}"
+            )
+
+        normalized_action = action.strip().lower()
+        if normalized_action not in {"skip", "abort_branch"}:
+            raise MissionControlError(
+                f"unsupported task intervention action {action!r}; "
+                "expected skip or abort_branch"
+            )
+
+        branch_task_id = self._resolve_intervention_branch_task_id(
+            requested_task_id=task_id,
+            node_map=node_map,
+        )
+        waived_task_ids: tuple[str, ...]
+        blocked_task_ids: tuple[str, ...]
+        if normalized_action == "skip":
+            waived_task_ids = (task_id,)
+            blocked_task_ids = ()
+        else:
+            waived_task_ids = self._collect_intervention_waived_tasks(
+                requested_task_id=task_id,
+                branch_task_id=branch_task_id,
+                node_map=node_map,
+                contract_ids=contract_ids,
+            )
+            blocked_task_ids = self._collect_intervention_blocked_tasks(
+                contracts=contracts,
+                node_map=node_map,
+                waived_task_ids=waived_task_ids,
+                branch_task_id=branch_task_id,
+            )
+
+        intervention = TaskInterventionRecord(
+            action=normalized_action,
+            task_id=task_id,
+            branch_task_id=branch_task_id,
+            waived_task_ids=waived_task_ids,
+            blocked_task_ids=blocked_task_ids,
+            guidance=guidance,
+            decided_by=decided_by,
+        )
+        updated_interventions = (*record.task_interventions, intervention)
+
+        active_mission = mission
+        ready_for_gate_b = self._ready_for_gate_b_with_interventions(
+            mission_id=mission_id,
+            task_tree=task_tree,
+            contracts=contracts,
+            interventions=updated_interventions,
+        )
+        gate_b_opened = False
+        if (
+            ready_for_gate_b
+            and active_mission.phase.value == "executing"
+            and active_mission.current_gate is None
+        ):
+            previous_phase = active_mission.phase.value
+            active_mission = self._mission_service.mark_delivery_ready(active_mission)
+            self._missions[mission_id] = active_mission
+            self._record_phase_changed(active_mission, previous_phase=previous_phase)
+            self._record_event(
+                mission_id,
+                "mission:all_passed",
+                {"ready_for_gate_b": True, "source": "intervention_recompute"},
+            )
+            self._record_event(
+                mission_id,
+                "gate:pending",
+                {"gate_id": GateName.GATE_B.value},
+            )
+            gate_b_opened = True
+        else:
+            self._missions[mission_id] = active_mission
+
+        updated_acceptance = self._update_acceptance_after_intervention(
+            existing=record.acceptance_summary,
+            action=normalized_action,
+            task_id=task_id,
+            branch_task_id=branch_task_id,
+            waived_task_ids=waived_task_ids,
+            blocked_task_ids=blocked_task_ids,
+            ready_for_gate_b=ready_for_gate_b,
+            phase=active_mission.phase.value,
+        )
+        updated_record = record.model_copy(
+            update={
+                "mission_snapshot": self._mission_service.snapshot(active_mission),
+                "acceptance_summary": updated_acceptance,
+                "task_interventions": updated_interventions,
+            }
+        )
+        self._records[mission_id] = updated_record
+
+        self._record_event(
+            mission_id,
+            "task:intervened",
+            {
+                "task_id": task_id,
+                "action": normalized_action,
+                "branch_task_id": branch_task_id,
+                "waived_task_ids": waived_task_ids,
+                "blocked_task_ids": blocked_task_ids,
+                "guidance": guidance,
+                "decided_by": decided_by,
+                "ready_for_gate_b": ready_for_gate_b,
+                "gate_b_opened": gate_b_opened,
+            },
+            phase=active_mission.phase.value,
+            status="applied",
+            task_id=task_id,
+        )
+        if normalized_action == "abort_branch":
+            self._record_event(
+                mission_id,
+                "branch:aborted",
+                {
+                    "requested_task_id": task_id,
+                    "branch_task_id": branch_task_id,
+                    "waived_task_ids": waived_task_ids,
+                    "blocked_task_ids": blocked_task_ids,
+                    "guidance": guidance,
+                    "decided_by": decided_by,
+                },
+                phase=active_mission.phase.value,
+                status="aborted",
+                task_id=branch_task_id or task_id,
+            )
+        self._persist_mission_state(mission_id)
+
+        return {
+            "task_id": task_id,
+            "action": normalized_action,
+            "branch_task_id": branch_task_id,
+            "waived_task_ids": waived_task_ids,
+            "blocked_task_ids": blocked_task_ids,
+            "ready_for_gate_b": ready_for_gate_b,
+            "gate_b_opened": gate_b_opened,
+            "intervention_count": len(updated_interventions),
+            "current_phase": active_mission.phase.value,
+            "current_gate": (
+                active_mission.current_gate.value
+                if active_mission.current_gate is not None
+                else None
+            ),
+        }
+
+    def _resolve_intervention_branch_task_id(
+        self,
+        *,
+        requested_task_id: str,
+        node_map: dict[str, TaskNode],
+    ) -> str | None:
+        requested_node = node_map.get(requested_task_id)
+        if requested_node is not None and requested_node.node_type == TaskNodeType.BRANCH:
+            return requested_task_id
+        parent_map = self._build_task_parent_map(node_map=node_map)
+        current_task_id = requested_task_id
+        while current_task_id in parent_map:
+            parent_task_id = parent_map[current_task_id]
+            parent_node = node_map.get(parent_task_id)
+            if parent_node is not None and parent_node.node_type == TaskNodeType.BRANCH:
+                return parent_task_id
+            current_task_id = parent_task_id
+        return None
+
+    def _build_task_parent_map(
+        self,
+        *,
+        node_map: dict[str, TaskNode],
+    ) -> dict[str, str]:
+        parent_map: dict[str, str] = {}
+        for node in node_map.values():
+            if node.node_type != TaskNodeType.BRANCH:
+                continue
+            for child_task_id in node.children:
+                parent_map.setdefault(child_task_id, node.task_id)
+        return parent_map
+
+    def _collect_intervention_waived_tasks(
+        self,
+        *,
+        requested_task_id: str,
+        branch_task_id: str | None,
+        node_map: dict[str, TaskNode],
+        contract_ids: set[str],
+    ) -> tuple[str, ...]:
+        if branch_task_id is None:
+            return (requested_task_id,)
+        pending = [branch_task_id]
+        leaf_task_ids: list[str] = []
+        while pending:
+            current_task_id = pending.pop()
+            current_node = node_map.get(current_task_id)
+            if current_node is None:
+                continue
+            if current_node.node_type == TaskNodeType.BRANCH:
+                pending.extend(reversed(current_node.children))
+                continue
+            if current_task_id in contract_ids:
+                leaf_task_ids.append(current_task_id)
+        if not leaf_task_ids and requested_task_id in contract_ids:
+            return (requested_task_id,)
+        return tuple(dict.fromkeys(leaf_task_ids))
+
+    def _collect_intervention_blocked_tasks(
+        self,
+        *,
+        contracts: tuple[TaskContract, ...],
+        node_map: dict[str, TaskNode],
+        waived_task_ids: tuple[str, ...],
+        branch_task_id: str | None,
+    ) -> tuple[str, ...]:
+        waived = set(waived_task_ids)
+        blocked: set[str] = set()
+        branch_markers = {branch_task_id} if branch_task_id is not None else set()
+        dependencies = {
+            contract.task_id: self._expand_branch_dependencies_for_intervention(
+                contract.depends_on,
+                node_map=node_map,
+            )
+            for contract in contracts
+        }
+        changed = True
+        while changed:
+            changed = False
+            for contract in contracts:
+                task_id = contract.task_id
+                if task_id in waived or task_id in blocked:
+                    continue
+                normalized_deps = set(dependencies.get(task_id, ()))
+                raw_deps = set(contract.depends_on)
+                if (
+                    normalized_deps & (waived | blocked)
+                    or raw_deps & branch_markers
+                ):
+                    blocked.add(task_id)
+                    changed = True
+        return tuple(sorted(blocked))
+
+    def _expand_branch_dependencies_for_intervention(
+        self,
+        dependency_ids: tuple[str, ...],
+        *,
+        node_map: dict[str, TaskNode],
+    ) -> tuple[str, ...]:
+        expanded: list[str] = []
+        for dependency_id in dependency_ids:
+            dependency_node = node_map.get(dependency_id)
+            if dependency_node is None or dependency_node.node_type != TaskNodeType.BRANCH:
+                expanded.append(dependency_id)
+                continue
+            expanded.extend(
+                self._branch_leaf_task_ids_for_intervention(
+                    dependency_id,
+                    node_map=node_map,
+                )
+            )
+        return tuple(dict.fromkeys(expanded))
+
+    def _branch_leaf_task_ids_for_intervention(
+        self,
+        branch_task_id: str,
+        *,
+        node_map: dict[str, TaskNode],
+    ) -> tuple[str, ...]:
+        node = node_map.get(branch_task_id)
+        if node is None:
+            return ()
+        if node.node_type != TaskNodeType.BRANCH:
+            return (branch_task_id,)
+        leaf_task_ids: list[str] = []
+        for child_task_id in node.children:
+            child_node = node_map.get(child_task_id)
+            if child_node is not None and child_node.node_type == TaskNodeType.BRANCH:
+                leaf_task_ids.extend(
+                    self._branch_leaf_task_ids_for_intervention(
+                        child_task_id,
+                        node_map=node_map,
+                    )
+                )
+                continue
+            leaf_task_ids.append(child_task_id)
+        return tuple(dict.fromkeys(leaf_task_ids))
+
+    def _ready_for_gate_b_with_interventions(
+        self,
+        *,
+        mission_id: str,
+        task_tree: TaskTree,
+        contracts: tuple[TaskContract, ...],
+        interventions: tuple[TaskInterventionRecord, ...],
+    ) -> bool:
+        try:
+            qa_reports = self.get_qa_reports(mission_id)
+            branch_reports = self.get_branch_acceptance_reports(mission_id)
+            repository_report = self.get_repository_qa_report(mission_id)
+        except MissionArtifactError:
+            return False
+
+        if repository_report.status != QAStatus.PASS:
+            return False
+
+        waived_task_ids = {
+            task_id
+            for intervention in interventions
+            for task_id in intervention.waived_task_ids
+        }
+        blocked_task_ids = {
+            task_id
+            for intervention in interventions
+            for task_id in intervention.blocked_task_ids
+        }
+        aborted_branch_ids = {
+            intervention.branch_task_id
+            for intervention in interventions
+            if intervention.action == "abort_branch" and intervention.branch_task_id is not None
+        }
+        qa_by_task_id = {report.task_id: report for report in qa_reports}
+        for contract in contracts:
+            if contract.task_id in waived_task_ids or contract.task_id in blocked_task_ids:
+                continue
+            qa_report = qa_by_task_id.get(contract.task_id)
+            if qa_report is None or qa_report.status != QAStatus.PASS:
+                return False
+
+        branch_by_task_id = {report.branch_task_id: report for report in branch_reports}
+        for node in task_tree.nodes:
+            if node.node_type != TaskNodeType.BRANCH or node.branch_acceptance is None:
+                continue
+            if node.task_id in aborted_branch_ids:
+                continue
+            branch_report = branch_by_task_id.get(node.task_id)
+            if branch_report is None or branch_report.status != QAStatus.PASS:
+                return False
+        return True
+
+    def _update_acceptance_after_intervention(
+        self,
+        *,
+        existing: AcceptanceSummary,
+        action: str,
+        task_id: str,
+        branch_task_id: str | None,
+        waived_task_ids: tuple[str, ...],
+        blocked_task_ids: tuple[str, ...],
+        ready_for_gate_b: bool,
+        phase: str,
+    ) -> AcceptanceSummary:
+        notes = tuple(
+            note
+            for note in existing.notes
+            if not note.startswith("intervention summary:")
+        )
+        summary_parts = [
+            f"action={action}",
+            f"task={task_id}",
+            f"waived={len(waived_task_ids)}",
+            f"blocked={len(blocked_task_ids)}",
+            f"ready_for_gate_b={ready_for_gate_b}",
+        ]
+        if branch_task_id is not None:
+            summary_parts.insert(2, f"branch={branch_task_id}")
+        updated_notes = (
+            *notes,
+            "intervention summary: " + ", ".join(summary_parts),
+        )
+        accepted = existing.accepted
+        if phase == "executing":
+            accepted = ready_for_gate_b
+        elif ready_for_gate_b:
+            accepted = True
+        return existing.model_copy(
+            update={
+                "accepted": accepted,
+                "notes": updated_notes,
+            }
+        )
 
     def decide_proposal(
         self,
@@ -647,6 +1153,7 @@ class MissionControlService:
             modules=planned_modules,
             goal=memo.rationale,
             acceptance_criteria=brief.acceptance_criteria,
+            plan_template=existing_record.planning_template,
         )
         workflow_summary = self._workflow_service.execute_foundation(
             planned.mission,
@@ -950,6 +1457,44 @@ class MissionControlService:
             raise MissionControlError("modules must contain at least one non-empty module name")
         return normalized_modules
 
+    def _resolve_requested_plan_template(
+        self,
+        plan_template: PlanTemplate | str | None,
+    ) -> PlanTemplate | None:
+        if plan_template is None:
+            return None
+        if isinstance(plan_template, PlanTemplate):
+            return plan_template
+        normalized = plan_template.strip().lower()
+        try:
+            return PlanTemplate(normalized)
+        except ValueError as exc:
+            supported = ", ".join(template.value for template in PlanTemplate)
+            raise MissionControlError(
+                f"unsupported plan_template {plan_template!r}; expected one of: {supported}"
+            ) from exc
+
+    def _get_task_contract(self, mission_id: str, task_id: str) -> TaskContract:
+        for contract in self.get_task_contracts(mission_id):
+            if contract.task_id == task_id:
+                return contract
+        raise MissionArtifactError(
+            f"task contract for task {task_id!r} in mission {mission_id!r} is not available"
+        )
+
+    def _record_workspace_recovery_state_if_available(
+        self,
+        mission_id: str,
+        task_id: str,
+    ) -> None:
+        if self._workspace_root is None:
+            return
+        metadata = read_task_workspace_record(self._workspace_root / mission_id / task_id)
+        if not metadata:
+            return
+        self._record_workspace_lifecycle_event(mission_id, task_id)
+        self._persist_mission_state(mission_id)
+
     def _advance_after_gate_b(self, mission: Mission) -> MissionRecord:
         previous_phase = mission.phase.value
         current_record = self.get_mission(mission.mission_id)
@@ -1130,10 +1675,17 @@ class MissionControlService:
         recovery_action = self._coerce_optional_str(raw_metadata.get("recovery_action"))
         if recovery_action is not None:
             payload["recovery_action"] = recovery_action
+        recovery_state = self._coerce_optional_str(raw_metadata.get("recovery_state"))
+        if recovery_state is not None:
+            payload["recovery_state"] = recovery_state
         if isinstance(raw_metadata.get("retry_safe"), bool):
             payload["retry_safe"] = raw_metadata["retry_safe"]
         if isinstance(raw_metadata.get("cleanup_safe"), bool):
             payload["cleanup_safe"] = raw_metadata["cleanup_safe"]
+        if isinstance(raw_metadata.get("manual_resolution_required"), bool):
+            payload["manual_resolution_required"] = raw_metadata["manual_resolution_required"]
+        if isinstance(raw_metadata.get("terminal"), bool):
+            payload["terminal"] = raw_metadata["terminal"]
         last_transition_at = self._coerce_optional_str(raw_metadata.get("last_transition_at"))
         if last_transition_at is not None:
             payload["last_transition_at"] = last_transition_at
@@ -1146,6 +1698,16 @@ class MissionControlService:
         return metadata.get("workspace_exists") is not False
 
     def _workspace_recommended_action(self, metadata: dict[str, object]) -> str:
+        recovery_action = self._coerce_optional_str(metadata.get("recovery_action"))
+        if recovery_action == WorkspaceRecoveryAction.OPEN.value:
+            return "open_workspace"
+        if recovery_action == WorkspaceRecoveryAction.RETRY.value:
+            return "retry_from_workspace"
+        if recovery_action == WorkspaceRecoveryAction.MANUAL_RESOLUTION.value:
+            return "inspect_and_resolve"
+        if recovery_action == WorkspaceRecoveryAction.CLEANUP.value:
+            return "review_merge_result"
+
         lifecycle_status = self._coerce_optional_str(metadata.get("lifecycle_status"))
         if lifecycle_status in {
             WorkspaceLifecycleStatus.ACTIVE.value,
@@ -1163,6 +1725,7 @@ class MissionControlService:
     def _workspace_recovery_hint(self, metadata: dict[str, object]) -> str:
         lifecycle_status = self._coerce_optional_str(metadata.get("lifecycle_status"))
         merge_block_detail = self._coerce_optional_str(metadata.get("merge_block_detail"))
+        merge_block_reason = self._coerce_optional_str(metadata.get("merge_block_reason"))
         finalized_reason = self._coerce_optional_str(metadata.get("finalized_reason"))
         if lifecycle_status == WorkspaceLifecycleStatus.ACTIVE.value:
             return "workspace is active and can be opened directly"
@@ -1172,6 +1735,16 @@ class MissionControlService:
                 "inspect and retry from this preserved context"
             )
         if lifecycle_status == WorkspaceLifecycleStatus.MERGE_BLOCKED.value:
+            if merge_block_reason == WorkspaceMergeBlockReason.TARGET_BRANCH_MISMATCH.value:
+                return (
+                    "workspace merge is retryable after checking out target_branch "
+                    "at project_root"
+                )
+            if merge_block_reason == WorkspaceMergeBlockReason.PROJECT_ROOT_DRIFTED.value:
+                return (
+                    "workspace merge is retryable after refreshing the workspace "
+                    "against latest project_root owned_paths"
+                )
             return merge_block_detail or (
                 "workspace merge was blocked; inspect conflict details before "
                 "retrying or cleaning up"
@@ -1239,27 +1812,46 @@ class MissionControlService:
                 cards=self.get_cards(mission_id),
             )
         if gate == GateName.GATE_B:
+            brief = self.get_brief(mission_id)
+            option_memo = self.get_option_memo(mission_id)
             try:
                 task_tree = self.get_task_tree(mission_id)
+                task_contracts = self.get_task_contracts(mission_id)
                 execution_reports = self.get_execution_reports(mission_id)
                 qa_reports = self.get_qa_reports(mission_id)
                 branch_reports = self.get_branch_acceptance_reports(mission_id)
                 repository_report = self.get_repository_qa_report(mission_id)
+                task_interventions = self.get_task_interventions(mission_id)
             except MissionArtifactError:
                 task_tree = None
+                task_contracts = ()
                 execution_reports = ()
                 qa_reports = ()
                 branch_reports = ()
                 repository_report = None
+                task_interventions = ()
+            acceptance = self.get_acceptance(mission_id)
             return GateBReviewPackage(
-                brief=self.get_brief(mission_id),
-                option_memo=self.get_option_memo(mission_id),
+                brief=brief,
+                option_memo=option_memo,
                 task_tree=task_tree,
                 execution_reports=execution_reports,
                 qa_reports=qa_reports,
                 branch_acceptance_reports=branch_reports,
                 repository_qa_report=repository_report,
-                acceptance=self.get_acceptance(mission_id),
+                acceptance=acceptance,
+                gate_b_checklist=self._build_gate_b_checklist(
+                    brief=brief,
+                    option_memo=option_memo,
+                    task_tree=task_tree,
+                    task_contracts=task_contracts,
+                    execution_reports=execution_reports,
+                    qa_reports=qa_reports,
+                    branch_reports=branch_reports,
+                    repository_report=repository_report,
+                    task_interventions=task_interventions,
+                    acceptance=acceptance,
+                ),
             )
         governance = self.get_governance(mission_id)
         return GateCReviewPackage(
@@ -1268,6 +1860,271 @@ class MissionControlService:
             failure_registry=governance.failures,
             proposals=governance.proposals,
         )
+
+    def _build_gate_b_checklist(
+        self,
+        *,
+        brief: MissionBrief,
+        option_memo: OptionMemo,
+        task_tree: TaskTree | None,
+        task_contracts: tuple[TaskContract, ...],
+        execution_reports: tuple[ExecutionReport, ...],
+        qa_reports: tuple[QAReport, ...],
+        branch_reports: tuple[BranchAcceptanceReport, ...],
+        repository_report: RepositoryQAReport | None,
+        task_interventions: tuple[TaskInterventionRecord, ...],
+        acceptance: AcceptanceSummary,
+    ) -> GateBChecklist:
+        return GateBChecklist(
+            requirement_coverage=self._build_requirement_coverage_items(
+                brief=brief,
+                option_memo=option_memo,
+                task_tree=task_tree,
+                task_contracts=task_contracts,
+                execution_reports=execution_reports,
+                qa_reports=qa_reports,
+                acceptance=acceptance,
+            ),
+            risk_assessment=self._build_risk_assessment_items(
+                execution_reports=execution_reports,
+                repository_report=repository_report,
+                task_interventions=task_interventions,
+            ),
+            documentation_check=self._build_documentation_check_items(
+                task_contracts=task_contracts,
+                execution_reports=execution_reports,
+                branch_reports=branch_reports,
+            ),
+        )
+
+    def _build_requirement_coverage_items(
+        self,
+        *,
+        brief: MissionBrief,
+        option_memo: OptionMemo,
+        task_tree: TaskTree | None,
+        task_contracts: tuple[TaskContract, ...],
+        execution_reports: tuple[ExecutionReport, ...],
+        qa_reports: tuple[QAReport, ...],
+        acceptance: AcceptanceSummary,
+    ) -> tuple[RequirementCoverageItem, ...]:
+        if not brief.acceptance_criteria:
+            fallback_status = (
+                CoverageStatus.COVERED if acceptance.accepted else CoverageStatus.PARTIAL
+            )
+            return (
+                RequirementCoverageItem(
+                    criterion="mission acceptance summary",
+                    evidence=("acceptance summary generated from workflow artifacts",),
+                    status=fallback_status,
+                ),
+            )
+
+        qa_pass_count = sum(report.status == QAStatus.PASS for report in qa_reports)
+        qa_total = len(qa_reports)
+        execution_succeeded_count = sum(
+            report.status == ExecutionStatus.SUCCEEDED for report in execution_reports
+        )
+
+        items: list[RequirementCoverageItem] = []
+        for criterion in brief.acceptance_criteria:
+            lowered = criterion.lower()
+            evidence: list[str] = []
+            status = CoverageStatus.UNCOVERED
+
+            if "mission brief" in lowered and brief.goal:
+                status = CoverageStatus.COVERED
+                evidence.append("mission brief artifact is present")
+
+            if "viewpoint" in lowered and option_memo.recommended_option:
+                status = CoverageStatus.COVERED
+                evidence.append("option memo was converged from decision viewpoints")
+
+            if "option memo" in lowered and option_memo.modules:
+                status = CoverageStatus.COVERED
+                evidence.append(
+                    f"option memo defines modules: {', '.join(option_memo.modules)}"
+                )
+
+            if "task contract" in lowered and task_contracts:
+                status = CoverageStatus.COVERED
+                evidence.append(f"generated {len(task_contracts)} task contracts")
+
+            if "task tree" in lowered and task_tree is not None:
+                status = CoverageStatus.COVERED
+                evidence.append(f"task tree contains {len(task_tree.nodes)} nodes")
+
+            if "execution report" in lowered or "execution reports" in lowered:
+                if execution_reports and execution_succeeded_count == len(execution_reports):
+                    status = CoverageStatus.COVERED
+                elif execution_reports:
+                    status = CoverageStatus.PARTIAL
+                evidence.append(
+                    "execution reports "
+                    f"{execution_succeeded_count}/{len(execution_reports)} succeeded"
+                )
+
+            if "qa evaluation" in lowered or "qa" in lowered:
+                if qa_total and qa_pass_count == qa_total:
+                    status = CoverageStatus.COVERED
+                elif qa_total:
+                    status = CoverageStatus.PARTIAL
+                evidence.append(f"qa reports {qa_pass_count}/{qa_total} passed")
+
+            if "public-facing service boundar" in lowered:
+                if "api" in option_memo.modules:
+                    status = CoverageStatus.COVERED
+                    evidence.append("api module is present in option memo modules")
+                elif option_memo.modules:
+                    status = CoverageStatus.PARTIAL
+                    evidence.append("modules are present but no explicit api module")
+
+            if status == CoverageStatus.UNCOVERED:
+                if acceptance.accepted:
+                    status = CoverageStatus.COVERED
+                    evidence.append("acceptance summary is approved")
+                elif execution_reports or qa_reports:
+                    status = CoverageStatus.PARTIAL
+                    evidence.append("workflow artifacts exist but acceptance is pending")
+
+            if not evidence:
+                evidence.append("no direct evidence was linked for this criterion yet")
+
+            items.append(
+                RequirementCoverageItem(
+                    criterion=criterion,
+                    evidence=tuple(evidence),
+                    status=status,
+                )
+            )
+        return tuple(items)
+
+    def _build_risk_assessment_items(
+        self,
+        *,
+        execution_reports: tuple[ExecutionReport, ...],
+        repository_report: RepositoryQAReport | None,
+        task_interventions: tuple[TaskInterventionRecord, ...],
+    ) -> tuple[RiskAssessmentItem, ...]:
+        items: list[RiskAssessmentItem] = []
+        seen: set[tuple[str, str]] = set()
+
+        for report in execution_reports:
+            severity = (
+                RiskSeverity.HIGH
+                if report.status != ExecutionStatus.SUCCEEDED
+                else RiskSeverity.LOW
+            )
+            for risk in report.unresolved_risks:
+                key = (risk, report.task_id)
+                if key in seen:
+                    continue
+                seen.add(key)
+                items.append(
+                    RiskAssessmentItem(
+                        risk=risk,
+                        source=f"execution_report:{report.task_id}",
+                        severity=severity,
+                    )
+                )
+
+        if repository_report is not None:
+            for check in repository_report.checks:
+                if check.status.value == "pass":
+                    continue
+                risk_text = f"repository check failed: {check.name}"
+                key = (risk_text, check.name)
+                if key in seen:
+                    continue
+                seen.add(key)
+                severity = (
+                    RiskSeverity.HIGH
+                    if check.status.value == "blocked"
+                    else RiskSeverity.MEDIUM
+                )
+                items.append(
+                    RiskAssessmentItem(
+                        risk=risk_text,
+                        source=f"repository_qa_report:{check.name}",
+                        severity=severity,
+                    )
+                )
+        for intervention in task_interventions:
+            if intervention.action != "abort_branch":
+                continue
+            branch_label = intervention.branch_task_id or intervention.task_id
+            branch_risk = f"branch {branch_label} was aborted by human intervention"
+            key = (branch_risk, branch_label)
+            if key not in seen:
+                seen.add(key)
+                items.append(
+                    RiskAssessmentItem(
+                        risk=branch_risk,
+                        source=f"task_intervention:{intervention.task_id}",
+                        severity=RiskSeverity.MEDIUM,
+                    )
+                )
+            if intervention.blocked_task_ids:
+                blocked_risk = (
+                    "downstream tasks were waived after branch abort: "
+                    + ", ".join(intervention.blocked_task_ids)
+                )
+                blocked_key = (blocked_risk, intervention.task_id)
+                if blocked_key in seen:
+                    continue
+                seen.add(blocked_key)
+                items.append(
+                    RiskAssessmentItem(
+                        risk=blocked_risk,
+                        source=f"task_intervention:{intervention.task_id}",
+                        severity=RiskSeverity.LOW,
+                    )
+                )
+        return tuple(items)
+
+    def _build_documentation_check_items(
+        self,
+        *,
+        task_contracts: tuple[TaskContract, ...],
+        execution_reports: tuple[ExecutionReport, ...],
+        branch_reports: tuple[BranchAcceptanceReport, ...],
+    ) -> tuple[DocumentationChecklistItem, ...]:
+        updated_docs = {
+            doc_path.strip()
+            for report in execution_reports
+            for doc_path in report.docs_updated
+            if doc_path.strip()
+        }
+        required_docs = {
+            doc_path.strip()
+            for contract in task_contracts
+            for doc_path in contract.docs
+            if doc_path.strip()
+        }
+        required_docs.update({"SDK使用说明.md", "开发者API说明文档.md"})
+        if branch_reports:
+            required_docs.add("README.md")
+
+        items: list[DocumentationChecklistItem] = []
+        for doc_path in sorted(required_docs):
+            status = self._documentation_item_status(
+                doc_path=doc_path,
+                updated_docs=updated_docs,
+            )
+            items.append(DocumentationChecklistItem(item=doc_path, status=status))
+        return tuple(items)
+
+    def _documentation_item_status(
+        self,
+        *,
+        doc_path: str,
+        updated_docs: set[str],
+    ) -> DocumentationStatus:
+        if doc_path in updated_docs:
+            return DocumentationStatus.PASS
+        if (self._workflow_service.codebase_root / doc_path).exists():
+            return DocumentationStatus.PASS
+        return DocumentationStatus.FAIL
 
     def _build_gate_summary(
         self,

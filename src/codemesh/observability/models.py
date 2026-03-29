@@ -46,6 +46,31 @@ class ModuleMetricsSummary(StrictModel):
     task_count: int = 0
 
 
+class OperationDiagnosisSeverity(StrEnum):
+    HEALTHY = "healthy"
+    WARNING = "warning"
+    CRITICAL = "critical"
+
+
+class OperationDiagnosisSurface(StrEnum):
+    TIMELINE = "timeline"
+    REPOSITORY_QA_REPORT = "repository_qa_report"
+    EXECUTION_REPORTS = "execution_reports"
+    OPERATION_TRACE_TREE = "operation_trace_tree"
+    GOVERNANCE = "governance"
+
+
+class OperationDiagnosis(StrictModel):
+    severity: OperationDiagnosisSeverity = OperationDiagnosisSeverity.HEALTHY
+    recommended_surface: OperationDiagnosisSurface = OperationDiagnosisSurface.TIMELINE
+    reason: str = "No failed or blocked operations detected."
+    latest_failure_event: str | None = None
+    latest_trace_id: str | None = None
+    latest_task_id: str | None = None
+    primary_inspect_selector: str = "timeline"
+    suggested_inspect_selectors: tuple[str, ...] = ("timeline",)
+
+
 class OperationMetricsSummary(StrictModel):
     mission_id: str
     total_count: int = 0
@@ -57,6 +82,7 @@ class OperationMetricsSummary(StrictModel):
     trace_count: int = 0
     distinct_task_count: int = 0
     module_summaries: tuple[ModuleMetricsSummary, ...] = ()
+    diagnosis: OperationDiagnosis = Field(default_factory=OperationDiagnosis)
 
 
 class TraceMetricsSummary(StrictModel):

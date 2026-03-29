@@ -1,5 +1,31 @@
 # PROCESS
 
+## 本轮推进：角色 Prompt Contract 协议层（2026-03-29）
+
+### 本轮完成内容
+
+- 为 `Strategist / Scout / Explorer / Critic / Decider` 新增结构化 `PromptContract` 协议，字段固定为：
+  - `role`
+  - `objective`
+  - `allowed_inputs`
+  - `forbidden_behaviors`
+  - `required_output_schema`
+  - `negative_example`
+- `DecisionService` 新增只读接口：
+  - `get_prompt_contracts()`
+  - `get_prompt_contract(role)`
+- 每个角色至少包含一条明确 `negative_example`，用于约束反例输出，而不是只写正向目标。
+- `build_bundle()` 主链保持兼容，没有接入真实 LLM，也没有改变现有 `mission_brief/cards/option_memo` 的生成行为。
+
+### 测试结果
+
+- `uv run ruff check src/codemesh/decision tests/decision`
+- 结果：`All checks passed!`
+- `uv run mypy src/codemesh/decision`
+- 结果：`Success: no issues found in 3 source files`
+- `PYTHONPATH=src uv run pytest -q tests/decision`
+- 结果：`9 passed in 0.45s`
+
 ## 本轮推进：Gate A revise 增量重跑语义（2026-03-28）
 
 ### 本轮完成内容

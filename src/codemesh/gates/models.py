@@ -68,6 +68,46 @@ class GateAReviewPackage(StrictModel):
     cards: tuple[ViewpointCard, ...]
 
 
+class CoverageStatus(StrEnum):
+    COVERED = "covered"
+    PARTIAL = "partial"
+    UNCOVERED = "uncovered"
+
+
+class RiskSeverity(StrEnum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
+class DocumentationStatus(StrEnum):
+    PASS = "pass"
+    FAIL = "fail"
+
+
+class RequirementCoverageItem(StrictModel):
+    criterion: str
+    evidence: tuple[str, ...] = ()
+    status: CoverageStatus
+
+
+class RiskAssessmentItem(StrictModel):
+    risk: str
+    source: str
+    severity: RiskSeverity
+
+
+class DocumentationChecklistItem(StrictModel):
+    item: str
+    status: DocumentationStatus
+
+
+class GateBChecklist(StrictModel):
+    requirement_coverage: tuple[RequirementCoverageItem, ...] = ()
+    risk_assessment: tuple[RiskAssessmentItem, ...] = ()
+    documentation_check: tuple[DocumentationChecklistItem, ...] = ()
+
+
 class GateBReviewPackage(StrictModel):
     brief: MissionBrief
     option_memo: OptionMemo
@@ -77,6 +117,7 @@ class GateBReviewPackage(StrictModel):
     branch_acceptance_reports: tuple[BranchAcceptanceReport, ...] = ()
     repository_qa_report: RepositoryQAReport | None = None
     acceptance: AcceptanceSummary
+    gate_b_checklist: GateBChecklist = Field(default_factory=GateBChecklist)
 
 
 class GateCReviewPackage(StrictModel):

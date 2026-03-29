@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import difflib
+import inspect
 import json
 import shlex
 from dataclasses import dataclass
@@ -8,6 +10,32 @@ from typing import Any
 from codemesh.app import CodeMeshRuntime
 from codemesh.gates import GateAction, GateDecision, GateName
 from codemesh.missions import MissionArtifactError, MissionControlError, MissionControlService
+
+WORKSPACE_RECOVERY_ACTIONS = ("retry", "cleanup")
+INSPECT_SELECTORS = (
+    "brief",
+    "memo",
+    "option-memo",
+    "cards",
+    "gate_packet",
+    "task_tree",
+    "reports",
+    "report <task_id>",
+    "qa",
+    "qa <task_id>",
+    "repository-qa",
+    "workspaces",
+    "proposals",
+    "proposal <proposal_id>",
+    "governance",
+    "timeline",
+    "operations",
+    "operations-summary",
+    "operations-diagnosis",
+    "operations-traces",
+    "operation-trace <trace_id>",
+    "patch <task_id>",
+)
 
 
 @dataclass(slots=True, frozen=True)
@@ -36,6 +64,7 @@ class CodeMeshTuiPresenter:
     mission_id: str
     focused_inspect_args: tuple[str, ...] | None = None
     watch_mode: bool = False
+    watch_resume_inspect_args: tuple[str, ...] | None = None
 
     @property
     def _service(self) -> MissionControlService:
@@ -69,7 +98,10 @@ class CodeMeshTuiPresenter:
                 view=self.build_view(),
                 exit_requested=exit_requested,
             )
-        except (MissionArtifactError, MissionControlError) as exc:
+        except (
+            MissionArtifactError,
+            MissionControlError,
+        ) as exc:
             return TuiCommandResult(
                 command=normalized,
                 output=f"error: {exc}",
@@ -82,11 +114,12 @@ class CodeMeshTuiPresenter:
         args = parts[1:]
         if verb in {"quit", "exit"}:
             return "session closed", True
-        if verb == "help":
+        if verb in {"help", "?"}:
             return self._build_help_text(), False
         if verb == "missions":
             self.watch_mode = False
             self.focused_inspect_args = None
+            self.watch_resume_inspect_args = None
             return self._list_missions(), False
         if verb == "switch":
             target_mission_id = self._required_arg(args, 0, "switch requires <mission_id>")
@@ -94,16 +127,27 @@ class CodeMeshTuiPresenter:
             self.mission_id = target_mission_id
             self.focused_inspect_args = None
             self.watch_mode = False
+            self.watch_resume_inspect_args = None
             return self._build_status_text(), False
         if verb in {"back", "reset"}:
+            if self.watch_mode:
+                self.watch_mode = False
+                resume_args = self.watch_resume_inspect_args
+                self.watch_resume_inspect_args = None
+                self.focused_inspect_args = resume_args or None
+                return "main panel restored from watch mode", False
             self.focused_inspect_args = None
             self.watch_mode = False
+            self.watch_resume_inspect_args = None
             return "main panel reset to default focus", False
         if verb == "status":
             self.watch_mode = False
             self.focused_inspect_args = None
+            self.watch_resume_inspect_args = None
             return self._build_status_text(), False
         if verb == "watch":
+            if not self.watch_mode:
+                self.watch_resume_inspect_args = self.focused_inspect_args or ()
             self.watch_mode = True
             self.focused_inspect_args = None
             return "timeline watch mode enabled", False
@@ -111,6 +155,8 @@ class CodeMeshTuiPresenter:
             task_id = self._required_arg(args, 0, "open-workspace requires <task_id>")
             payload = self._service.get_task_workspace(self.mission_id, task_id)
             return str(payload["workspace_path"]), False
+        if verb == "recover-workspace":
+            return self._recover_workspace(args), False
         if verb == "inspect":
             return self._inspect(args), False
         if verb == "approve":
@@ -123,12 +169,14 @@ class CodeMeshTuiPresenter:
             return self._handle_proposal_bulk_action(GateAction.APPROVE), False
         if verb == "reject-all":
             return self._handle_proposal_bulk_action(GateAction.REJECT), False
-        raise MissionControlError(f"unsupported command {verb!r}")
+        raise self._unsupported_command_error(verb)
 
     def _build_help_text(self) -> str:
+        next_actions = self._next_actions()
         commands = [
             "status",
             "inspect <artifact>",
+            "inspect targets",
             "missions",
             "switch <mission_id>",
             "approve",
@@ -141,8 +189,14 @@ class CodeMeshTuiPresenter:
         ]
         if self._workspace_command_visible():
             commands.append("open-workspace <task_id>")
+        if self._workspace_recovery_command_visible():
+            commands.append("recover-workspace <task_id> <retry|cleanup> [comments...]")
         commands.extend(["help", "quit"])
-        return "commands: " + ", ".join(commands)
+        lines: list[str] = []
+        if next_actions:
+            lines.append("next_actions: " + ", ".join(next_actions))
+        lines.append("commands: " + ", ".join(commands))
+        return "\n".join(lines)
 
     def _build_status_text(self) -> str:
         record = self._service.get_mission(self.mission_id)
@@ -171,15 +225,21 @@ class CodeMeshTuiPresenter:
                 "workspace_tasks: "
                 + ",".join(self._format_workspace_status(entry) for entry in workspace_entries)
             )
+            recovery_entries = self._workspace_recovery_entries(workspace_entries)
+            if recovery_entries:
+                lines.append("workspace_recovery: " + ",".join(recovery_entries))
         operations_summary = self._service.get_operations_summary(self.mission_id)
         lines.append(
             "operations: "
-            f"total={operations_summary.total_count}, "
-            f"traces={operations_summary.trace_count}, "
-            f"succeeded={operations_summary.succeeded_count}, "
-            f"failed={operations_summary.failed_count}, "
-            f"blocked={operations_summary.blocked_count}"
+            f"total={self._operation_summary_count(operations_summary, 'total_count')}, "
+            f"traces={self._operation_summary_count(operations_summary, 'trace_count')}, "
+            f"succeeded={self._operation_summary_count(operations_summary, 'succeeded_count')}, "
+            f"failed={self._operation_summary_count(operations_summary, 'failed_count')}, "
+            f"blocked={self._operation_summary_count(operations_summary, 'blocked_count')}"
         )
+        next_actions = self._next_actions()
+        if next_actions:
+            lines.append("next_actions: " + ",".join(next_actions))
         return "\n".join(lines)
 
     def _build_timeline_text(self, *, limit: int = 20) -> str:
@@ -217,8 +277,15 @@ class CodeMeshTuiPresenter:
     def _default_inspect_args(self) -> tuple[str, ...]:
         record = self._service.get_mission(self.mission_id)
         mission = record.mission_snapshot
+        if mission.current_gate == GateName.GATE_C:
+            return self._default_proposal_focus_args()
         if mission.current_gate is not None:
             return ("gate_packet",)
+        diagnosis_focus_args = self._diagnosis_focus_args()
+        if diagnosis_focus_args is not None:
+            return diagnosis_focus_args
+        if self._workspace_recovery_command_visible():
+            return ("workspaces",)
         if mission.phase.value in {"executing", "gate_b_pending"}:
             return ("task_tree",)
         if mission.phase.value in {"governing", "completed"}:
@@ -230,8 +297,13 @@ class CodeMeshTuiPresenter:
         actions = [
             "status",
             "inspect brief",
-            "inspect gate_packet",
+            self._main_panel_command(),
+            self._proposal_inspect_command(),
+            "inspect repository-qa",
+            "inspect workspaces",
+            "inspect operations-diagnosis",
             "inspect operations-traces",
+            self._trace_tree_inspect_command(),
             "missions",
             "watch",
             "back",
@@ -243,17 +315,78 @@ class CodeMeshTuiPresenter:
             else:
                 packet = self._service.get_gate_packet(self.mission_id, current_gate)
                 actions.extend(action.value for action in packet.allowed_actions)
-        if self._workspace_command_visible():
-            actions.append("open-workspace <task_id>")
+        actions.extend(self._workspace_open_commands())
+        actions.extend(self._workspace_recovery_commands())
         actions.extend(["switch <mission_id>", "help", "quit"])
         return "\n".join(dict.fromkeys(actions))
+
+    def _next_actions(self) -> tuple[str, ...]:
+        record = self._service.get_mission(self.mission_id)
+        mission = record.mission_snapshot
+        actions: list[str] = []
+        if mission.current_gate is not None:
+            if mission.current_gate == GateName.GATE_C:
+                pending = [
+                    proposal
+                    for proposal in self._to_payload(self._service.get_proposals(self.mission_id))
+                    if isinstance(proposal, dict) and proposal.get("status") == "pending"
+                ]
+                if len(pending) <= 1:
+                    actions.extend(["approve", "reject"])
+                else:
+                    actions.extend(
+                        [
+                            "approve <proposal_id>",
+                            "reject <proposal_id>",
+                            "approve-all",
+                            "reject-all",
+                        ]
+                    )
+                actions.append("inspect proposals")
+            else:
+                packet = self._service.get_gate_packet(self.mission_id, mission.current_gate)
+                actions.extend(action.value for action in packet.allowed_actions)
+                actions.append("inspect gate_packet")
+        else:
+            actions.append(f"inspect {' '.join(self._default_inspect_args())}")
+        if self._workspace_recovery_command_visible():
+            actions.append("recover-workspace <task_id> <retry|cleanup>")
+        actions.extend(["watch", "help"])
+        return tuple(dict.fromkeys(actions))
 
     def _inspect(self, args: list[str]) -> str:
         if not args:
             raise MissionControlError("inspect requires an artifact selector")
-        self.watch_mode = False
-        self.focused_inspect_args = tuple(args)
         _title, payload = self._resolve_inspect_payload(args)
+        self.watch_mode = False
+        self.watch_resume_inspect_args = None
+        self.focused_inspect_args = tuple(args)
+        return self._serialize(payload)
+
+    def _recover_workspace(self, args: list[str]) -> str:
+        task_id = self._required_arg(
+            args,
+            0,
+            "recover-workspace requires <task_id> <retry|cleanup> [comments...]",
+        )
+        action = self._required_arg(
+            args,
+            1,
+            "recover-workspace requires <task_id> <retry|cleanup> [comments...]",
+        ).lower()
+        if action not in WORKSPACE_RECOVERY_ACTIONS:
+            allowed = "|".join(WORKSPACE_RECOVERY_ACTIONS)
+            raise MissionControlError(f"recover-workspace action must be one of: {allowed}")
+        comments = " ".join(args[2:]).strip() or None
+        raw_payload = self._invoke_workspace_recovery(
+            task_id=task_id,
+            action=action,
+            comments=comments,
+        )
+        payload = self._normalize_workspace_recovery_payload(task_id, raw_payload)
+        self.watch_mode = False
+        self.watch_resume_inspect_args = None
+        self.focused_inspect_args = ("workspaces",)
         return self._serialize(payload)
 
     def _resolve_inspect_payload(self, args: list[str]) -> tuple[str, Any]:
@@ -331,6 +464,9 @@ class CodeMeshTuiPresenter:
         elif selector in {"operations_summary", "operations-summary"}:
             title = "Operations Summary"
             payload = self._service.get_operations_summary(self.mission_id)
+        elif selector in {"operations_diagnosis", "operations-diagnosis"}:
+            title = "Operations Diagnosis"
+            payload = self._read_operations_diagnosis()
         elif selector in {"operations_traces", "operations-traces"}:
             title = "Operation Traces"
             payload = self._service.get_operation_traces(self.mission_id)
@@ -342,9 +478,23 @@ class CodeMeshTuiPresenter:
             task_id = self._required_arg(args, 1, "patch requires <task_id>")
             title = f"Patch {task_id}"
             payload = self._service.get_patch(self.mission_id, task_id)
+        elif selector in {"targets", "help"}:
+            title = "Inspect Targets"
+            payload = {"selectors": INSPECT_SELECTORS}
         else:
-            raise MissionControlError(f"unsupported inspect selector {selector!r}")
+            raise self._unsupported_inspect_selector_error(selector)
         return title, payload
+
+    def _read_operations_diagnosis(self) -> dict[str, Any]:
+        diagnosis_reader = getattr(self._service, "get_operations_diagnosis", None)
+        if callable(diagnosis_reader):
+            diagnosis_payload = self._to_payload(diagnosis_reader(self.mission_id))
+            if isinstance(diagnosis_payload, dict):
+                return diagnosis_payload
+        summary_payload = self._to_payload(self._service.get_operations_summary(self.mission_id))
+        if isinstance(summary_payload, dict):
+            return self._extract_operations_diagnosis(summary_payload)
+        return self._extract_operations_diagnosis(summary_payload)
 
     def _handle_gate_action(self, action: GateAction, args: list[str]) -> str:
         record = self._service.get_mission(self.mission_id)
@@ -365,6 +515,7 @@ class CodeMeshTuiPresenter:
         self.mission_id = updated.mission_snapshot.mission_id
         self.focused_inspect_args = None
         self.watch_mode = False
+        self.watch_resume_inspect_args = None
         return self._build_status_text()
 
     def _handle_gate_c_action(self, action: GateAction, args: list[str]) -> str:
@@ -403,6 +554,7 @@ class CodeMeshTuiPresenter:
         self.mission_id = updated.mission_snapshot.mission_id
         self.focused_inspect_args = None
         self.watch_mode = False
+        self.watch_resume_inspect_args = None
         return self._build_status_text()
 
     def _handle_proposal_bulk_action(self, action: GateAction) -> str:
@@ -422,6 +574,7 @@ class CodeMeshTuiPresenter:
             self.mission_id = updated.mission_snapshot.mission_id
         self.focused_inspect_args = None
         self.watch_mode = False
+        self.watch_resume_inspect_args = None
         return self._build_status_text()
 
     def _workspace_command_visible(self) -> bool:
@@ -430,28 +583,192 @@ class CodeMeshTuiPresenter:
             for entry in self._service.list_task_workspaces(self.mission_id)
         )
 
+    def _workspace_recovery_command_visible(self) -> bool:
+        return bool(
+            self._workspace_recovery_entries(
+                self._service.list_task_workspaces(self.mission_id)
+            )
+        )
+
+    @classmethod
+    def _workspace_recovery_entries(
+        cls,
+        entries: list[dict[str, object]] | tuple[dict[str, object], ...],
+    ) -> list[str]:
+        recovery_entries: list[str] = []
+        for entry in entries:
+            actions = cls._workspace_entry_recovery_actions(entry)
+            if not actions:
+                continue
+            recovery_entries.append(f"{entry['task_id']}[{','.join(actions)}]")
+        return recovery_entries
+
+    def _workspace_recovery_commands(self) -> list[str]:
+        entries = self._service.list_task_workspaces(self.mission_id)
+        commands: list[str] = []
+        for entry in entries:
+            task_id = str(entry["task_id"])
+            for action in self._workspace_entry_recovery_actions(entry):
+                commands.append(f"recover-workspace {task_id} {action}")
+        return commands
+
+    @classmethod
+    def _workspace_entry_recovery_actions(cls, entry: dict[str, object]) -> tuple[str, ...]:
+        metadata = cls._entry_metadata(entry)
+        actions: list[str] = []
+        retry_safe = entry.get("retry_safe")
+        if retry_safe is None:
+            retry_safe = metadata.get("retry_safe")
+        cleanup_safe = entry.get("cleanup_safe")
+        if cleanup_safe is None:
+            cleanup_safe = metadata.get("cleanup_safe")
+        recovery_action = entry.get("recovery_action")
+        if not isinstance(recovery_action, str):
+            recovery_action = metadata.get("recovery_action")
+        if retry_safe is True or recovery_action == "retry":
+            actions.append("retry")
+        if cleanup_safe is True or recovery_action == "cleanup":
+            actions.append("cleanup")
+        return tuple(actions)
+
     @staticmethod
     def _workspace_entry_is_openable(entry: dict[str, object]) -> bool:
-        metadata = entry.get("metadata")
-        if not isinstance(metadata, dict):
-            return True
-        return metadata.get("workspace_exists") is not False
+        metadata = CodeMeshTuiPresenter._entry_metadata(entry)
+        openable = entry.get("openable")
+        if openable is None:
+            openable = metadata.get("openable")
+        if isinstance(openable, bool):
+            return openable
+        workspace_exists = entry.get("workspace_exists")
+        if workspace_exists is None:
+            workspace_exists = metadata.get("workspace_exists")
+        if isinstance(workspace_exists, bool):
+            return workspace_exists
+        lifecycle_status = entry.get("lifecycle_status")
+        if lifecycle_status is None:
+            lifecycle_status = metadata.get("lifecycle_status")
+        return lifecycle_status != "cleaned"
 
     @staticmethod
     def _format_workspace_status(entry: dict[str, object]) -> str:
         task_id = str(entry["task_id"])
-        metadata = entry.get("metadata")
-        if not isinstance(metadata, dict):
-            return f"{task_id}(active)"
-        lifecycle_status = metadata.get("lifecycle_status")
-        recovery_action = metadata.get("recovery_action")
+        metadata = CodeMeshTuiPresenter._entry_metadata(entry)
+        lifecycle_status = entry.get("lifecycle_status")
+        if lifecycle_status is None:
+            lifecycle_status = metadata.get("lifecycle_status")
         if isinstance(lifecycle_status, str) and lifecycle_status:
-            if isinstance(recovery_action, str) and recovery_action:
-                return f"{task_id}({lifecycle_status}:{recovery_action})"
             return f"{task_id}({lifecycle_status})"
-        if metadata.get("workspace_exists") is False:
+        workspace_exists = entry.get("workspace_exists")
+        if workspace_exists is None:
+            workspace_exists = metadata.get("workspace_exists")
+        if workspace_exists is False:
             return f"{task_id}(finalized)"
         return f"{task_id}(active)"
+
+    def _workspace_open_commands(self) -> list[str]:
+        commands: list[str] = []
+        for entry in self._service.list_task_workspaces(self.mission_id):
+            if self._workspace_entry_is_openable(entry):
+                commands.append(f"open-workspace {entry['task_id']}")
+        return commands
+
+    def _proposal_inspect_command(self) -> str:
+        focus_args = self._default_proposal_focus_args()
+        return f"inspect {' '.join(focus_args)}"
+
+    def _trace_tree_inspect_command(self) -> str:
+        diagnosis = self._read_operations_diagnosis()
+        trace_id = diagnosis.get("latest_trace_id")
+        if isinstance(trace_id, str) and trace_id:
+            return f"inspect operation-trace {trace_id}"
+        return "inspect operations-traces"
+
+    def _main_panel_command(self) -> str:
+        inspect_args = self.focused_inspect_args or self._default_inspect_args()
+        return f"inspect {' '.join(inspect_args)}"
+
+    def command_for_button(self, button_id: str | None) -> str | None:
+        if button_id is None:
+            return None
+        mapping = {
+            "action-status": "status",
+            "action-inspect-brief": "inspect brief",
+            "action-inspect-gate": self._main_panel_command()
+            if self._service.get_mission(self.mission_id).mission_snapshot.current_gate is not None
+            else "status",
+            "action-inspect-proposals": self._proposal_inspect_command(),
+            "action-inspect-repository-qa": "inspect repository-qa",
+            "action-inspect-workspaces": "inspect workspaces",
+            "action-inspect-traces": "inspect operations-traces",
+            "action-inspect-trace-tree": self._trace_tree_inspect_command(),
+            "action-workspace-recovery": next(
+                iter(self._workspace_recovery_commands()),
+                "inspect workspaces",
+            ),
+            "action-approve": "approve",
+            "action-revise": "revise",
+            "action-reject": "reject",
+            "action-watch": "watch",
+            "action-back": "back",
+            "action-help": "help",
+            "action-quit": "quit",
+        }
+        return mapping.get(button_id)
+
+    def _available_commands(self) -> tuple[str, ...]:
+        commands = [
+            "status",
+            "inspect",
+            "missions",
+            "switch",
+            "approve",
+            "revise",
+            "reject",
+            "approve-all",
+            "reject-all",
+            "watch",
+            "back",
+            "help",
+            "quit",
+        ]
+        if self._workspace_command_visible():
+            commands.append("open-workspace")
+        if self._workspace_recovery_command_visible():
+            commands.append("recover-workspace")
+        return tuple(dict.fromkeys(commands))
+
+    def _unsupported_command_error(self, verb: str) -> MissionControlError:
+        suggestion = self._closest_match(verb, self._available_commands())
+        if suggestion is None:
+            return MissionControlError(
+                f"unsupported command {verb!r}; type 'help' for commands"
+            )
+        return MissionControlError(
+            f"unsupported command {verb!r}; did you mean {suggestion!r}? type 'help' for commands"
+        )
+
+    def _unsupported_inspect_selector_error(self, selector: str) -> MissionControlError:
+        selector_candidates = tuple(
+            entry.split(" ", 1)[0]
+            for entry in INSPECT_SELECTORS
+        )
+        suggestion = self._closest_match(selector, selector_candidates)
+        if suggestion is None:
+            return MissionControlError(
+                f"unsupported inspect selector {selector!r}; "
+                "run 'inspect targets' for supported selectors"
+            )
+        return MissionControlError(
+            f"unsupported inspect selector {selector!r}; did you mean {suggestion!r}? "
+            "run 'inspect targets' for supported selectors"
+        )
+
+    @staticmethod
+    def _closest_match(needle: str, candidates: tuple[str, ...]) -> str | None:
+        matches = difflib.get_close_matches(needle, candidates, n=1, cutoff=0.55)
+        if not matches:
+            return None
+        return matches[0]
 
     def _list_missions(self) -> str:
         missions = self._service.list_missions()
@@ -469,6 +786,138 @@ class CodeMeshTuiPresenter:
         if len(args) <= index:
             raise MissionControlError(message)
         return args[index]
+
+    @staticmethod
+    def _entry_metadata(entry: dict[str, object]) -> dict[str, object]:
+        metadata = entry.get("metadata")
+        if isinstance(metadata, dict):
+            return metadata
+        return {}
+
+    @staticmethod
+    def _operation_summary_count(summary: object, key: str) -> int:
+        if isinstance(summary, dict):
+            value = summary.get(key)
+        else:
+            value = getattr(summary, key, None)
+        if isinstance(value, int):
+            return value
+        return 0
+
+    @staticmethod
+    def _extract_operations_diagnosis(summary_payload: Any) -> dict[str, Any]:
+        if isinstance(summary_payload, dict):
+            diagnosis = summary_payload.get("diagnosis")
+            if isinstance(diagnosis, dict):
+                return diagnosis
+            mission_id = summary_payload.get("mission_id")
+            mission_value = mission_id if isinstance(mission_id, str) else "unknown"
+            return {
+                "mission_id": mission_value,
+                "severity": "info",
+                "recommended_surface": "timeline",
+                "reason": "operations summary does not expose diagnosis metadata",
+                "latest_failure_event": None,
+                "latest_trace_id": None,
+                "latest_task_id": None,
+                "primary_inspect_selector": "operations-summary",
+                "suggested_inspect_selectors": (
+                    "operations-summary",
+                    "operations-traces",
+                    "timeline",
+                ),
+                "suggested_queries": (
+                    "inspect operations-summary",
+                    "inspect operations-traces",
+                    "inspect timeline",
+                ),
+            }
+        return {
+            "mission_id": "unknown",
+            "severity": "info",
+            "recommended_surface": "timeline",
+            "reason": "operations summary payload is not a structured object",
+            "latest_failure_event": None,
+            "latest_trace_id": None,
+            "latest_task_id": None,
+            "primary_inspect_selector": "operations-summary",
+            "suggested_inspect_selectors": (
+                "operations-summary",
+                "operations-traces",
+                "timeline",
+            ),
+            "suggested_queries": (
+                "inspect operations-summary",
+                "inspect operations-traces",
+                "inspect timeline",
+            ),
+        }
+
+    def _normalize_workspace_recovery_payload(
+        self,
+        task_id: str,
+        payload: Any,
+    ) -> Any:
+        if self._workspace_payload_is_complete(payload):
+            return payload
+        workspace_payload = self._service.get_task_workspace(self.mission_id, task_id)
+        if self._workspace_payload_is_complete(workspace_payload):
+            return workspace_payload
+        return payload
+
+    @staticmethod
+    def _workspace_payload_is_complete(payload: Any) -> bool:
+        if not isinstance(payload, dict):
+            return False
+        required_fields = {
+            "lifecycle_status",
+            "recommended_action",
+            "recovery_hint",
+        }
+        return required_fields.issubset(payload)
+
+    def _invoke_workspace_recovery(
+        self,
+        *,
+        task_id: str,
+        action: str,
+        comments: str | None,
+    ) -> Any:
+        method = self._service.recover_task_workspace
+        parameters = inspect.signature(method).parameters
+        kwargs: dict[str, Any] = {"action": action}
+        if "comments" in parameters:
+            kwargs["comments"] = comments
+        if "decided_by" in parameters:
+            kwargs["decided_by"] = "human_founder"
+        return method(self.mission_id, task_id, **kwargs)
+
+    def _default_proposal_focus_args(self) -> tuple[str, ...]:
+        proposals = self._to_payload(self._service.get_proposals(self.mission_id))
+        pending_proposal_ids = [
+            str(proposal.get("proposal_id"))
+            for proposal in proposals
+            if isinstance(proposal, dict)
+            and isinstance(proposal.get("proposal_id"), str)
+            and proposal.get("status") == "pending"
+        ]
+        if len(pending_proposal_ids) == 1:
+            return ("proposal", pending_proposal_ids[0])
+        return ("proposals",)
+
+    def _diagnosis_focus_args(self) -> tuple[str, ...] | None:
+        diagnosis = self._read_operations_diagnosis()
+        recommended_surface = diagnosis.get("recommended_surface")
+        latest_trace_id = diagnosis.get("latest_trace_id")
+        if recommended_surface == "operation_trace_tree" and isinstance(latest_trace_id, str):
+            return ("operations_trace", latest_trace_id)
+        if recommended_surface == "repository_qa_report":
+            return ("repository_qa",)
+        if recommended_surface == "execution_reports":
+            return ("reports",)
+        if recommended_surface == "governance":
+            return self._default_proposal_focus_args()
+        return None
 
     def _serialize(self, value: Any) -> str:
         return json.dumps(self._to_payload(value), ensure_ascii=False, indent=2)

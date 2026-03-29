@@ -1,5 +1,109 @@
 # PROCESS
 
+## 本轮推进：`abort_branch` 从任务动作升级到分支终止语义（2026-03-29）
+
+### 本轮完成内容
+
+- `MissionRecord` 新增 `task_interventions`，并引入 `TaskInterventionRecord` 结构化模型，干预历史正式进入 mission 持久化读面。
+- `MissionControlService` 新增 `record_task_intervention(...)`：
+  - 支持 `skip` 与 `abort_branch`；
+  - `abort_branch` 会自动解析 `branch_task_id`，计算 `waived_task_ids / blocked_task_ids`，并写入 timeline 事件 `task:intervened`、`branch:aborted`。
+- 新增分支终止后的 Gate B 重评估：
+  - 基于 `qa_reports / branch_acceptance_reports / repository_qa_report` + 干预覆盖集合重算 `ready_for_gate_b`；
+  - 条件满足时，mission 从 `executing` 自动推进到 `gate_b_pending`，并发出标准 `mission:all_passed` + `gate:pending` 事件。
+- 干预后 `acceptance_summary` 会增量追加 `intervention summary` 注记，保持“历史不覆盖，只增量追加”的产品语义。
+
+### 测试结果
+
+- `PYTHONPATH=src uv run pytest -q tests/missions/test_mission_control.py`
+- 结果：通过
+
+### 阶段性判断
+
+- missions 控制面现在已经具备“人类终止分支 -> 系统传播影响 -> 重新评估是否进入 Gate B”的最小闭环，不再是纯 task 级 cleanup 动作。
+
+## 本轮推进：planning_template 偏好持久化与 Gate A 透传（2026-03-29）
+
+### 本轮完成内容
+
+- `MissionRecord` 新增 `planning_template` 字段，mission 创建阶段即可持久化模板偏好。
+- `MissionControlService.create_mission(..., plan_template=...)` 现已支持模板输入并做合法化校验。
+- Gate A 批准推进时，`_advance_after_gate_a()` 会把 `planning_template` 透传给 `workflow.plan_foundation(...)`，最终进入 `PlanningService.build_foundation_plan(plan_template=...)`。
+- 这条链路保证“创建时指定的规划模板”不会在跨进程 `gate/resume` 时丢失。
+
+### 测试结果
+
+- `PYTHONPATH=src uv run pytest -q tests/missions/test_mission_control.py tests/missions/test_persistence.py`
+- 结果：通过
+
+### 阶段性判断
+
+- missions 层已经具备“模板偏好可持续传递”的能力，不再只能依赖 planner 的自动关键词选择。
+
+## 本轮推进：Gate B checklist 生成语义对外收口（2026-03-29）
+
+### 本轮完成内容
+
+- missions 相关文档已补齐 `MissionControlService` 当前对 `GateBReviewPackage.gate_b_checklist` 的真实生成语义。
+- `requirement_coverage` 已明确来自 `mission_brief.acceptance_criteria`，并映射 `execution_reports / qa_reports / acceptance` 证据。
+- `risk_assessment` 已明确会汇总 `execution_report.unresolved_risks` 与失败的 `repository_qa_report.checks`。
+- `documentation_check` 已明确覆盖 `task_contract.docs` 与根文档 `SDK使用说明.md / 开发者API说明文档.md`，不再让外部调用方猜 Gate B 到底在审什么。
+
+### 测试结果
+
+- 本轮只同步 missions 对外文档口径；仓库当前全量回归基线已更新为 `ruff + mypy + pytest` 全通过，`316 passed`。
+
+### 阶段性判断
+
+- Gate B checklist 的生成逻辑现在不再只埋在 `missions.control` 内部，外部文档已经能准确说明这条验收链。
+
+## 本轮推进：MissionControl workspace 恢复动作闭环（2026-03-29）
+
+### 本轮完成内容
+
+- `MissionControlService` 新增 `recover_task_workspace(...)`，正式承接 workspace 恢复动作编排。
+- 恢复编排使用 runtime 真实 `project_root`（通过 workflow 的只读 accessor 获取），避免恢复动作误落到错误工作目录。
+- 恢复动作执行后会立即回写 lifecycle 事件并持久化 mission state，控制面读模型可实时反映恢复后状态。
+- 为恢复路径新增辅助能力：
+  - `_get_task_contract(...)`：恢复动作能拿到任务 `owned_paths` 边界
+  - `get_task_workspace(..., include_finalized=True)`：恢复后可直接读取 finalized 场景，不再被默认异常短路
+- 对应回归已覆盖 retry 成功/拒绝、cleanup 场景与 payload 读面一致性。
+
+### 测试结果
+
+- `PYTHONPATH=src .venv/bin/pytest tests/missions/test_mission_control.py -q`
+- 结果：通过
+- `.venv/bin/mypy src/codemesh/missions/control.py`
+- 结果：通过
+
+### 阶段性判断
+
+- missions 层已经从“提示恢复建议”升级到“提供正式恢复动作入口”，产品侧恢复闭环成立。
+
+## 本轮推进：workspace 恢复动作与控制面打通（2026-03-28）
+
+### 本轮完成内容
+
+- `MissionControlService._build_workspace_payload()` 顶层补齐 `recovery_state / manual_resolution_required / terminal`，控制面不再只透传 `recovery_action`。
+- `_workspace_recommended_action()` 现在优先读取恢复语义字段：
+  - `open` -> `open_workspace`
+  - `retry` -> `retry_from_workspace`
+  - `manual_resolution` -> `inspect_and_resolve`
+  - `cleanup` -> `review_merge_result`
+- `_workspace_recovery_hint()` 补了原因级提示：`target_branch_mismatch` 与 `project_root_drifted` 会明确引导到可重试路径，而不是统一提示“先人工排查”。
+- 对应回归测试新增/更新于 `tests/missions/test_mission_control.py`，覆盖 payload 新字段与 `retry_from_workspace` 动作。
+
+### 测试结果
+
+- `PYTHONPATH=src .venv/bin/pytest tests/missions/test_mission_control.py -q`
+- 结果：通过
+- `.venv/bin/mypy src/codemesh/missions/control.py`
+- 结果：通过
+
+### 阶段性判断
+
+- `missions` 层现在不只是展示 lifecycle 状态，而是已经具备“下一步恢复动作建议”的稳定读面，可以直接支撑 CLI/TUI 恢复操作编排。
+
 ## 本轮推进：branch verify 真实接主流程 + trace_id 贯穿任务轨迹（2026-03-28）
 
 ### 本轮完成内容

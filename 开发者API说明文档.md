@@ -1,14 +1,14 @@
 # 开发者API说明文档
 
-当前定位是 `Phase 1 完成，Phase 2 入口`。当前已经暴露最小 HTTP API，覆盖 mission 创建、Gate 审批、统一 Gate 审批包、工件查询、governance 读写，以及 `snapshot / timeline / SSE` 回放闭环。
+当前定位是 `Phase 2 主干已成立，当前处于收口阶段`。当前已经暴露稳定的最小 HTTP API，覆盖 mission 创建、Gate 审批、统一 Gate 审批包、工件查询、governance 读写，以及 `snapshot / timeline / SSE` 回放闭环，并补齐了 operations observability 读面。
 
-Phase 2 的重点不是盲目继续加路由，而是把现有公共面背后的持久化、审批包、实时事件和任务规划能力做实。执行顺序见根 `TODO.md`。
+现在再把 CodeMesh 写成“Phase 1 完成，Phase 2 入口”已经不对。当前收口重点不是继续扩路由数量，而是把现有公共面背后的持久化、审批包、实时事件、workspace 恢复，以及 operations diagnosis / traces 语义继续做实。执行顺序见根 `TODO.md`。
 
 先明确产品边界：CodeMesh 是一个外置工具，真正被构建或修改的是 `project_root` 指向的目标工程；`state_root` 只负责存 CodeMesh 自己的 mission 状态、workspace、patch 和审计工件。
 
 后端公共面包括 Python 包级 API 与最小 HTTP API：
 
-- `codemesh.build_runtime(project_root=..., state_root=..., repository_check_config=...)`
+- `codemesh.build_runtime(project_root=..., state_root=..., repository_check_config=..., operation_exporter=...)`
 - `codemesh.artifacts.ArtifactStore`
 - `codemesh.missions.MissionControlService`
 - `codemesh.missions.MissionRecord`
@@ -27,27 +27,40 @@ Phase 2 的重点不是盲目继续加路由，而是把现有公共面背后的
 - `codemesh.qa.RepositoryCheckService`
 - `codemesh.qa.RepositoryCheckConfig`
 - `codemesh.qa.RepositoryCommandCheck`
+- `codemesh.observability.OperationRecord`
+- `codemesh.observability.OperationMetricsSummary`
+- `codemesh.observability.OperationDiagnosis`
+- `codemesh.observability.TraceMetricsSummary`
+- `codemesh.observability.TraceTreeSummary`
 - `codemesh.api.create_app`
 - `codemesh.api.main`
 
 当前已落地 CLI：
 
 - `codemesh start "<requirement>" --project-root .`
+- `codemesh start "<requirement>" --project-root . --plan-template backend_crud`
 - `codemesh start "<requirement>" --project-root . --modules app api`
 - `codemesh resume <mission_id> --project-root .`
 - `codemesh mission auto "<requirement>" --project-root . --json`
+- `codemesh mission auto "<requirement>" --project-root . --plan-template cli_tool --json`
 - `codemesh mission auto "<requirement>" --project-root . --module app --json`
 - `codemesh mission drive "<requirement>" --project-root . --gate-a approve --gate-b approve --json`
 - `codemesh tui start "<requirement>" --project-root .`
 - `codemesh tui resume <mission_id> --project-root .`
 - `codemesh mission create "<requirement>" --project-root . --json`
+- `codemesh mission create "<requirement>" --project-root . --plan-template library_package --json`
 - `codemesh mission gate <mission_id> gate_a approve --project-root . --json`
 - `codemesh mission proposal <mission_id> <proposal_id> approve --project-root . --json`
 - `codemesh mission gate-package <mission_id> gate_a --project-root . --json`
+- `codemesh mission inspect <mission_id> operations --project-root . --json`
+- `codemesh mission inspect <mission_id> operations-summary --project-root . --json`
+- `codemesh mission inspect <mission_id> operations-diagnosis --project-root . --json`
 - `codemesh mission inspect <mission_id> operations-traces --project-root . --json`
 - `codemesh mission inspect <mission_id> operation-trace-tree --project-root . --trace-id <trace_id> --json`
-- `codemesh mission inspect <mission_id> operations-summary --project-root . --json`
+- `codemesh mission inspect <mission_id> repository-qa-report --project-root . --json`
 - `codemesh mission inspect <mission_id> workspaces --project-root . --json`
+- `codemesh mission workspace <mission_id> <task_id> --project-root . --json`
+- `codemesh mission workspace-recover <mission_id> <task_id> <retry|cleanup> --project-root . --json`
 - `codemesh mission patch <mission_id> <task_id> --project-root . --json`
 - `codemesh mission list --project-root . --json`
 - `codemesh mission show <mission_id> --project-root . --json`
@@ -63,11 +76,13 @@ CLI 当前运行时根目录约定：
 - copy workspace 当前会按 `owned_paths` 做目录级回写；git worktree 当前会先把任务改动提交到 task branch，再尝试 merge 回 `target_branch`。为了避免适配层偷偷切换目标工程分支，只有当 `project_root` 当前检出的分支就是 `target_branch` 时，才允许自动 git merge。
 - 对启用了 `task_branch` 隔离且最终成功合并的任务，workflow 会在安全条件成立时自动 cleanup workspace；失败、blocked、冲突任务会保留现场供人工介入。
 - `mission auto/create/drive/show` 的 JSON payload 当前会额外回显 `runtime.project_root / runtime.state_root / runtime.workspace_root / runtime.patch_root`，方便 TUI 和人工核对当前会话绑定的是哪套工程与状态目录。
-- `start / resume`：进入最小长期交互壳；会话内支持 `status / inspect <artifact> / approve / revise <comments> / reject <comments> / approve-all / reject-all / watch / open-workspace <task_id> / quit`，并已支持 `inspect operations-traces` 与 `inspect operations_trace <trace_id>`。
+- `start / resume`：进入最小长期交互壳；会话内支持 `status / inspect <artifact> / approve / revise <comments> / reject <comments> / approve-all / reject-all / watch / open-workspace <task_id> / recover-workspace <task_id> <retry|cleanup> [comments...] / quit`。shell inspect 同时接受连字符和下划线形式，已支持 `operations-summary`、`operations-diagnosis`、`operations-traces`、`operations_trace <trace_id>`。
 - `tui start / tui resume`：进入正式 Textual TUI；它复用同一套 mission 读写协议，但现在已经是 `sidebar + main panel + actions + command output` 的 mission desk，并支持 `missions / switch <mission_id> / back`。其中 `main panel` 会默认聚焦当前 gate/task/proposal，`watch` 会切到 timeline watch mode。
+- TUI 当前 inspect 已支持 `operations`、`operations-summary`、`operations-diagnosis`、`operations-traces`、`operations_trace <trace_id>`；并且同样接受连字符与下划线 selector。
 - 不显式传模块偏好时，Gate A 通过后会按 `option_memo.modules` 生成多模块 foundation plan；显式传 `--module` 会收窄为单模块，显式传 `--modules` 会固定模块顺序。
 - `--module` 与 `--modules` / `module` 与 `modules` 互斥；调用端应该在入口层就拒绝这类冲突输入，而不是把歧义留到 planner。
 - `create / start` 阶段传入的 `module/modules` 会持久化到 mission read model；后续跨进程 `gate / resume` 继续推进时不会丢失。
+- `create / start` 阶段传入的 `plan_template` 也会持久化到 mission read model 的 `planning_template`；后续 Gate A 批准时会自动透传到 foundation planner。
 - `mission patch`：读取指定 task 的 patch 工件；非 `--json` 模式直接输出 unified diff 原文，`--json` 模式输出结构化 patch payload。
 - `mission workspace`：读取指定 task 的 workspace 读面；当前至少返回 `task_id / workspace_path`，如果工作区内存在 metadata 或 tombstone，还会附带 `metadata`，供调用方读取 workspace 模式与生命周期信息。
 - `mission inspect <mission_id> workspaces`：读取 mission 级 workspace 生命周期列表；返回活跃目录和已 cleanup tombstone 的统一视图，调用方不需要自己遍历 `state_root/workspaces`。
@@ -76,6 +91,7 @@ CLI 当前运行时根目录约定：
 - `--executor-protocol raw_request|codemesh_v1`：仅在传入 `--executor-command` 时有意义；`raw_request` 兼容普通命令执行器，`codemesh_v1` 会切到 `CodexCliExecutor`，通过正式 envelope 发送 `request + scope`。
 - 当启用外部执行器时，mission payload 还会回显 `runtime.executor=external_command` 与 `runtime.executor_protocol`；否则 `executor=stub`、`executor_protocol=null`。
 - `build_runtime(..., repository_check_config=...)`：可把结构化仓库 QA 配置直接注入 workflow / pipeline。命令检查会记录 `command / exit_code / stdout / stderr`，并进入 `repository_qa_report`。
+- `build_runtime(..., operation_exporter=...)`：可把外部 observability exporter 接入组合根；若同时传入 `state_root`，会和默认 JSONL exporter 并行 fan-out 导出。
 - `CommandCodexExecutor` / `CodexCliExecutor` 现在会尽量把协议失败翻译成结构化 `ExecutionReport`，并通过 `executor_failure_kind` 暴露错误分类。
 
 当前已落地 HTTP API：
@@ -85,6 +101,8 @@ CLI 当前运行时根目录约定：
 - `POST /api/v1/missions`
 - `GET /api/v1/missions`
 - `GET /api/v1/missions/{mission_id}`
+- `DELETE /api/v1/missions/{mission_id}`
+- `GET /api/v1/missions/{mission_id}/gates`
 - `GET /api/v1/missions/{mission_id}/gates/{gate_name}`
 - `GET /api/v1/missions/{mission_id}/snapshot`
 - `POST /api/v1/missions/{mission_id}/gates/{gate_name}/decision`
@@ -99,17 +117,23 @@ CLI 当前运行时根目录约定：
 - `GET /api/v1/missions/{mission_id}/artifacts`
 - `GET /api/v1/missions/{mission_id}/task-tree`
 - `GET /api/v1/missions/{mission_id}/task-contracts`
+- `GET /api/v1/missions/{mission_id}/tasks/{task_id}`
+- `POST /api/v1/missions/{mission_id}/tasks/{task_id}/intervene`
 - `GET /api/v1/missions/{mission_id}/execution-reports`
 - `GET /api/v1/missions/{mission_id}/qa-reports`
 - `GET /api/v1/missions/{mission_id}/branch-acceptance-reports`
 - `GET /api/v1/missions/{mission_id}/repository-qa-report`
 - `GET /api/v1/missions/{mission_id}/operations`
 - `GET /api/v1/missions/{mission_id}/operations/summary`
+- `GET /api/v1/missions/{mission_id}/operations/diagnosis`
 - `GET /api/v1/missions/{mission_id}/operations/traces`
 - `GET /api/v1/missions/{mission_id}/operations/traces/{trace_id}`
 - `GET /api/v1/missions/{mission_id}/workspaces`
 - `GET /api/v1/missions/{mission_id}/workspaces/{task_id}`
+- `POST /api/v1/missions/{mission_id}/workspaces/{task_id}/recover`
 - `GET /api/v1/missions/{mission_id}/patches/{task_id}`
+- `GET /api/v1/missions/{mission_id}/codebase`
+- `GET /api/v1/missions/{mission_id}/diff`
 - `GET /api/v1/missions/{mission_id}/timeline`
 - `GET /api/v1/missions/{mission_id}/events`
 - `POST /api/v1/missions/{mission_id}/proposals/{proposal_id}/decision`
@@ -117,10 +141,11 @@ CLI 当前运行时根目录约定：
 当前 request / response 约定：
 
 - `POST /api/v1/missions`
-  - request: `{"requirement": "<自然语言需求>", "module": "<可选模块名>", "modules": ["<可选模块名>", ...]}`
+  - request: `{"requirement": "<自然语言需求>", "module": "<可选模块名>", "modules": ["<可选模块名>", ...], "plan_template": "backend_crud|cli_tool|library_package"}`
   - response: `MissionResponse`
   - 当前语义：创建 mission，并停在 `Gate A pending`
   - 规划语义：如果未显式传 `module/modules`，Gate A 批准后 foundation plan 会按 `option_memo.modules` 展开为多模块任务树；如果显式传 `module`，则强制收敛成单模块路径；如果显式传 `modules`，则按给定顺序固定多模块路径
+  - 模板语义：如果显式传 `plan_template`，Gate A 批准后会强制使用该规划模板；不传则走 deterministic selector（关键词规则）自动选择
   - 校验语义：`module` 与 `modules` 不能同时出现；HTTP 当前会返回 `422`
 - `POST /api/v1/missions/{mission_id}/gates/{gate_name}/decision`
   - request: `{"action": "approve|revise|reject", "comments": "<可选意见>", "decided_by": "<默认 human_founder>"}`
@@ -129,25 +154,48 @@ CLI 当前运行时根目录约定：
   - 说明：CLI `mission gate` 入口现在会先校验 mission 当前是否真的等待该 gate；如果当前没有 pending gate，或等待的是别的 gate，会直接返回受控错误，而不是把内部状态机异常原样炸给用户。
 - `GET /api/v1/missions`
   - response: `{"missions": [MissionResponse, ...]}`
+- `DELETE /api/v1/missions/{mission_id}`
+  - response: `{"mission_id": "...", "payload": {"mission_id": "...", "deleted": true}}`
+  - 说明：删除会清理 mission 读模型、timeline 事件、operations 记录和持久化 state 文件；删除后再读该 mission 返回 `404`。
 - `GET /api/v1/missions/{mission_id}/snapshot`
   - response: `{"mission_id": "...", "payload": <MissionRecord-like payload>}`
   - 说明：`payload` 是当前 mission read model，至少包含 `mission_snapshot`、`acceptance_summary`、`governance_summary`、`artifact_refs`
+  - 说明：若 mission 创建时传入 `plan_template`，read model 会显式带 `planning_template`，用于跨进程恢复后继续按同一模板推进 Gate A。
 - `GET /api/v1/missions/{mission_id}/gates/{gate_name}`
   - response: `{"mission_id": "...", "payload": <GatePacket-like payload>}`
   - 说明：`payload` 至少包含 `gate`、`status`、`allowed_actions`、`artifact_refs`、`decision_history`、`review_package`
+  - 说明：当 `gate_name=gate_b` 时，`payload.review_package` 已是 `GateBReviewPackage`，并固定带 `gate_b_checklist.requirement_coverage / risk_assessment / documentation_check`
+- `GET /api/v1/missions/{mission_id}/gates`
+  - response: `{"mission_id": "...", "payload": [<GatePacket-like payload>, ...]}`
+  - 说明：返回 `gate_a / gate_b / gate_c` 三个审批包快照，便于控制台一次性渲染 Gate 全貌。
 - `GET /api/v1/missions/{mission_id}/brief|cards|option-memo|acceptance`
   - response: `{"mission_id": "...", "payload": <artifact payload>}`
 - `GET /api/v1/missions/{mission_id}/governance|decision-log|failure-registry|proposals`
   - response: `{"mission_id": "...", "payload": <governance payload>}`
   - 说明：`failure-registry` 当前每条 failure 已带 `artifact_refs`，调用方可以直接跳回对应的 `execution_report / qa_report`
-- `GET /api/v1/missions/{mission_id}/artifacts|task-tree|task-contracts|execution-reports|qa-reports|branch-acceptance-reports|repository-qa-report`
+- `GET /api/v1/missions/{mission_id}/artifacts|task-tree|task-contracts|execution-reports|qa-reports|branch-acceptance-reports|repository-qa-report|task-interventions`
   - response: `{"mission_id": "...", "payload": <artifact payload>}`
   - 说明：`execution-report` payload 当前额外包含 `patch_path`、`patch_empty`、`patch_changed_files`，用于追踪当前任务的 patch 工件
   - 说明：foundation workflow 当前还会产出 `repository_qa_report:{mission_id}` 工件，用于记录 scoped repository QA 的结构化结果（检查项、总判定、检查时刻）
   - 说明：最新仓库级 QA 工件 id 会同步写入 mission `artifact_refs.repository_qa_report_id`；Gate B review package 也会直接携带同一份 `repository_qa_report`
   - 说明：若配置了 `RepositoryCommandCheck`，对应 payload 里的检查项会额外带 `command / exit_code / stdout / stderr`
+  - 说明：Gate B 的 `gate_b_checklist.requirement_coverage` 以 `mission_brief.acceptance_criteria` 为准，并把 `execution_reports / qa_reports / acceptance` 映射成逐条 evidence
+  - 说明：Gate B 的 `gate_b_checklist.risk_assessment` 会汇总 `execution_report.unresolved_risks` 与失败的 `repository_qa_report.checks`
+  - 说明：Gate B 的 `gate_b_checklist.documentation_check` 会覆盖 `task_contract.docs` 以及根文档 `SDK使用说明.md / 开发者API说明文档.md`
   - 说明：若隔离工作区 merge 被拒绝，`execution-report` 会按 `TaskContract.merge_policy.conflict_policy` 显式返回冲突后的 `status / retry_directive`；默认 `escalate` 时是 `blocked + escalate`，`abort` 时是 `failed + abort`
   - 说明：当前 foundation planner 已支持多模块首批切片，因此 `task-contracts / execution-reports / qa-reports / branch-acceptance-reports` 的数量应视 `option_memo.modules` 而定，不再默认固定为单模块的 `2 / 2 / 2 / 1`
+  - 说明：`task-interventions` 会返回人工干预记录，包含 `action / task_id / branch_task_id / waived_task_ids / blocked_task_ids / guidance / ready_for_gate_b` 等字段，便于工作台做“分支终止影响面”可视化。
+- `GET /api/v1/missions/{mission_id}/tasks/{task_id}`
+  - response: `{"mission_id": "...", "payload": {"task_id": "...", ...}}`
+  - 说明：这是 task 聚合读面；会把 `node / task_contract / execution_report / qa_report / branch_acceptance_report / workspace / patch` 聚合到同一 payload，减少调用方手工拼装成本。
+- `POST /api/v1/missions/{mission_id}/tasks/{task_id}/intervene`
+  - request: `{"action": "manual_fix|retry_with_guidance|skip|abort_branch", "guidance": "...", "patch_content": "...", "decided_by": "..."}`
+  - response: `{"mission_id": "...", "payload": {...}}`
+  - 说明：`retry_with_guidance` 会映射到 workspace `retry` 恢复动作，并把 `guidance` 传入恢复注释。
+  - 说明：`manual_fix` 会在 `project_root` 是 git 仓库时尝试 `git apply`（补丁来自 `patch_content`）；补丁为空或应用失败会返回受控 `409`。
+  - 说明：`skip` / `abort_branch` 会映射到 workspace `cleanup` 恢复动作，并返回结构化结果（`task_skipped` / `branch_abort_recorded`）。
+  - 说明：`skip` / `abort_branch` 还会调用 mission 控制层的 `record_task_intervention`，在响应 `payload.intervention` 中返回任务终止传播信息（含 `branch_task_id / waived_task_ids / blocked_task_ids`）。
+  - 说明：当 `abort_branch` 使剩余任务满足交付条件时，控制层会自动把 mission 从 `executing` 推进到 `gate_b_pending`（即 `intervention.gate_b_opened=true`）。
 - `GET /api/v1/missions/{mission_id}/operations`
   - response: `{"mission_id": "...", "payload": [OperationRecord, ...]}`
   - 可选过滤：`task_id`、`status_filter`、`module`、`trace_id`、`span_id`、`parent_span_id`
@@ -155,7 +203,11 @@ CLI 当前运行时根目录约定：
 - `GET /api/v1/missions/{mission_id}/operations/summary`
   - response: `{"mission_id": "...", "payload": OperationMetricsSummary}`
   - 可选过滤：`task_id`、`module`、`trace_id`
-  - 说明：返回 mission 级轻量 observability 汇总，至少包含 `total_count / succeeded_count / failed_count / blocked_count / module_summaries`
+  - 说明：返回 mission 级轻量 observability 汇总，至少包含 `total_count / succeeded_count / failed_count / blocked_count / module_summaries / diagnosis`
+- `GET /api/v1/missions/{mission_id}/operations/diagnosis`
+  - response: `{"mission_id": "...", "payload": OperationDiagnosis}`
+  - 可选过滤：`task_id`、`module`、`trace_id`
+  - 说明：当前是从 `operations/summary.payload.diagnosis` 提取出来的稳定只读视图，不是独立的第二套存储；字段会显式带 `primary_inspect_selector / suggested_inspect_selectors`，适合先判断“下一步该看 timeline、repository QA、execution reports、trace tree 还是 governance”。
 - `GET /api/v1/missions/{mission_id}/operations/traces`
   - response: `{"mission_id": "...", "payload": [TraceMetricsSummary, ...]}`
   - 可选过滤：`task_id`、`module`
@@ -170,13 +222,21 @@ CLI 当前运行时根目录约定：
   - 说明：`metadata.recovery_state` 会把恢复语义收成 `live / retryable / manual_intervention / cleanup_ready / finalized`；`recovery_action` 继续给出上层建议动作。
   - 说明：`metadata` 还会额外给出 `recovery_action / recovery_state / openable / retry_safe / cleanup_safe / manual_resolution_required / terminal / last_transition_at`，让 CLI/TUI/API 可以机械决定“是打开、重试、人工解决、安全清理，还是已经终态”。
   - 说明：`metadata` 当前至少可稳定包含 `lifecycle_status / workspace_exists / mergeable / finalized_reason / merge_block_reason / merge_block_detail / workspace_mode / recovery_action / recovery_state / openable / retry_safe / cleanup_safe / manual_resolution_required / terminal / last_transition_at`
-  - 说明：mission 控制面顶层 payload 还会补 `workspace_openable / recommended_action / recovery_hint`，方便工作台直接渲染恢复建议。
+  - 说明：`merge_block_reason=project_root_drifted|target_branch_mismatch` 会被归类为 `recovery_state=retryable`；其他 merge blocked 原因默认归类为 `manual_intervention`。
+  - 说明：mission 控制面顶层 payload 还会补 `workspace_openable / recommended_action / recovery_hint`，方便工作台直接渲染恢复建议；目前 `recommended_action` 可能返回 `open_workspace / retry_from_workspace / inspect_and_resolve / review_merge_result / retry_to_recreate / inspect_workspaces`。
 - `GET /api/v1/missions/{mission_id}/workspaces/{task_id}`
   - response: `{"mission_id": "...", "payload": {"task_id": "...", "workspace_path": "...", "metadata": {...}}}`
   - 说明：若 workspace 仍存在，返回真实目录；若任务只剩 tombstone，则调用端应使用列表读面或处理明确的“已清理”错误，而不是假设目录一定存在。
 - `GET /api/v1/missions/{mission_id}/patches/{task_id}`
   - response: `{"mission_id": "...", "payload": {"task_id": "...", "patch_path": "...", "patch_empty": false, "patch_changed_files": [...], "content": "<unified diff>"}}`
   - 说明：这是 patch 工件的直接读面，调用方不应自己拼接 `.codemesh/patches/...` 路径去读文件
+- `GET /api/v1/missions/{mission_id}/codebase`
+  - query: `path=<相对 project_root 的路径，默认 "." >`
+  - response: `{"mission_id": "...", "payload": {"kind": "directory|file", ...}}`
+  - 说明：目录返回 `entries`；文件返回 `content`。路径若逃逸 `project_root` 会返回 `409`。
+- `GET /api/v1/missions/{mission_id}/diff`
+  - query: `task_id=<可选>`
+  - response: 当传 `task_id` 时返回该任务 patch；未传时在 git 仓库返回工作区 `git diff`，非 git 仓库返回 `kind=unavailable`。
 - `GET /api/v1/missions/{mission_id}/timeline`
   - response: `{"mission_id": "...", "events": [MissionEvent, ...]}`
   - `MissionEvent` 当前包含：`mission_id`、`event_id`、`event_type`、`payload`、`created_at`
@@ -193,9 +253,17 @@ CLI 当前运行时根目录约定：
 
 - HTTP 直接读面：`GET /api/v1/missions/{mission_id}/repository-qa-report`
 - 交互 shell 直接读面：`inspect repository_qa` / `repository-qa` / `repository_qa_report`
-- batch CLI 当前稳定读面：`mission show <mission_id> --json` 里的 `artifact_refs.repository_qa_report_id`，以及 `mission gate-package <mission_id> gate_b --json` 里的 Gate B review package
+- batch CLI 直接读面：`mission inspect <mission_id> repository-qa-report --json`；同时 `mission show <mission_id> --json` 的 `artifact_refs.repository_qa_report_id` 与 `mission gate-package <mission_id> gate_b --json` 也会回指同一份工件
 - Python 直接读面：`MissionControlService.get_repository_qa_report(mission_id)`
   - 说明：`proposal_id` 是稳定内容 ID，不保证是递增整数；客户端应把它当成不透明标识
+
+当前 operations / diagnosis 的读面也要分清：
+
+- Python 直接读面：`MissionControlService.get_operations()`、`get_operations_summary()`、`get_operations_diagnosis()`、`get_operation_traces()`、`get_operation_trace_tree(mission_id, trace_id)`
+- HTTP 直接读面：`/operations`、`/operations/summary`、`/operations/diagnosis`、`/operations/traces`、`/operations/traces/{trace_id}`
+- batch CLI inspect target：`operations`、`operations-summary`、`operations-diagnosis`、`operations-traces`、`operation-trace-tree --trace-id <trace_id>`
+- 交互 shell inspect selector：同时接受连字符与下划线，如 `operations-summary|operations_summary`、`operations-diagnosis|operations_diagnosis`
+- Textual TUI：当前支持 `operations`、`operations-summary`、`operations-diagnosis`、`operations-traces`、`operations_trace <trace_id>`；同样支持连字符与下划线 selector
 
 `MissionResponse` 当前包含：
 
@@ -221,6 +289,7 @@ CLI 当前运行时根目录约定：
 
 - `POST /api/v1/missions` 当前会创建 mission 并停在 `gate_a_pending`，不会直接自动交付。
 - `POST /api/v1/missions` 里提交的 `module/modules` 偏好会被持久化；后续 `gate` 推进时不需要重复提交同一份模块计划。
+- `POST /api/v1/missions` 里提交的 `plan_template` 偏好也会被持久化为 `planning_template`，并在 Gate A approve 后自动用于 foundation 规划。
 - `GET /api/v1/missions/{mission_id}/gates/{gate_name}` 当前是统一审批包读入口；CLI 和前端不需要再自己拼 `brief / option_memo / acceptance / governance / proposals`。
 - `POST /api/v1/missions/{mission_id}/gates/gate_a|gate_b/decision` 是当前最小的人类审批入口。
 - `POST /api/v1/missions/{mission_id}/proposals/{proposal_id}/decision` 是当前最小 Gate C 审批入口；若 Gate B 后存在 proposal，mission 会停在 `gate_c` 直到 proposal 被决定。
@@ -248,4 +317,7 @@ CLI 当前运行时根目录约定：
 - `MissionControlService.create_mission / decide_gate`
 - `MissionControlService.get_patch`
 - `MissionControlService.get_repository_qa_report`
+- `MissionControlService.get_operations_diagnosis`
+- `MissionControlService.get_operation_traces`
+- `MissionControlService.get_operation_trace_tree`
 - `MissionControlService.get_task_workspace`

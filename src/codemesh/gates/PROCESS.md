@@ -1,5 +1,24 @@
 # PROCESS
 
+## 本轮推进：Gate B 结构化验收清单文档收口（2026-03-29）
+
+### 本轮完成内容
+
+- gates 模块文档已明确 `GateBReviewPackage` 现在固定带 `gate_b_checklist`，不是未来规划。
+- `gate_b_checklist` 三块结构已写清楚：
+  - `requirement_coverage`
+  - `risk_assessment`
+  - `documentation_check`
+- 对外口径同步到根 README / SDK / API 文档，避免 Gate 审批包公开面与运行时实现漂移。
+
+### 测试结果
+
+- 本轮同步的是文档口径；对应仓库当前全量回归基线已记录为 `ruff + mypy + pytest` 全通过，`316 passed`。
+
+### 阶段性判断
+
+- Gate B 审批包现在不仅结构化存在，而且文档口径也终于承认了这件事。
+
 ## 本轮 P0-2 收口：统一 Gate 审批包（2026-03-28）
 
 ### 本轮完成内容

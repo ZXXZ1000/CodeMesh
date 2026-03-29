@@ -2,7 +2,13 @@ from __future__ import annotations
 
 import pytest
 
-from codemesh.decision import DecisionError, DecisionService, ViewpointCard, ViewpointRole
+from codemesh.decision import (
+    DecisionError,
+    DecisionService,
+    PromptContractRole,
+    ViewpointCard,
+    ViewpointRole,
+)
 
 
 def test_build_bundle_produces_complete_decision_chain() -> None:
@@ -12,6 +18,48 @@ def test_build_bundle_produces_complete_decision_chain() -> None:
     assert len(bundle.cards) == 4
     assert bundle.option_memo.recommended_option
     assert bundle.option_memo.modules == ("app", "api")
+
+
+def test_get_prompt_contracts_returns_all_five_roles() -> None:
+    contracts = DecisionService().get_prompt_contracts()
+
+    assert tuple(contract.role for contract in contracts) == (
+        PromptContractRole.STRATEGIST,
+        PromptContractRole.SCOUT,
+        PromptContractRole.EXPLORER,
+        PromptContractRole.CRITIC,
+        PromptContractRole.DECIDER,
+    )
+
+
+def test_each_prompt_contract_contains_negative_examples() -> None:
+    contracts = DecisionService().get_prompt_contracts()
+
+    assert all(contract.negative_example for contract in contracts)
+    assert all(contract.required_output_schema for contract in contracts)
+
+
+def test_get_prompt_contract_supports_enum_and_string_role_lookup() -> None:
+    service = DecisionService()
+
+    strategist_by_enum = service.get_prompt_contract(PromptContractRole.STRATEGIST)
+    strategist_by_string = service.get_prompt_contract("Strategist")
+
+    assert strategist_by_enum == strategist_by_string
+    assert strategist_by_enum.role is PromptContractRole.STRATEGIST
+    assert strategist_by_enum.allowed_inputs
+    assert strategist_by_enum.forbidden_behaviors
+
+
+def test_build_bundle_regression_keeps_existing_four_viewpoint_cards() -> None:
+    bundle = DecisionService().build_bundle("Build a user service")
+
+    assert tuple(card.role for card in bundle.cards) == (
+        ViewpointRole.STRATEGIST,
+        ViewpointRole.SCOUT,
+        ViewpointRole.EXPLORER,
+        ViewpointRole.CRITIC,
+    )
 
 
 def test_build_bundle_applies_human_revise_guidance() -> None:

@@ -7,6 +7,7 @@ from pydantic import Field
 
 from codemesh.gates import GateDecision, GateName
 from codemesh.governance import GovernanceSummary
+from codemesh.planning import PlanTemplate
 from codemesh.qa import AcceptanceSummary
 from codemesh.shared import StrictModel, utc_now
 
@@ -64,10 +65,23 @@ class MissionArtifactRefs(StrictModel):
     repository_qa_report_id: str | None = None
 
 
+class TaskInterventionRecord(StrictModel):
+    action: str
+    task_id: str
+    branch_task_id: str | None = None
+    waived_task_ids: tuple[str, ...] = ()
+    blocked_task_ids: tuple[str, ...] = ()
+    guidance: str | None = None
+    decided_by: str = "human_founder"
+    recorded_at: datetime = Field(default_factory=utc_now)
+
+
 class MissionRecord(StrictModel):
     mission_snapshot: MissionSnapshot
     raw_request: str
     planning_modules: tuple[str, ...] = ()
+    planning_template: PlanTemplate | None = None
     acceptance_summary: AcceptanceSummary
     governance_summary: GovernanceSummary
     artifact_refs: MissionArtifactRefs
+    task_interventions: tuple[TaskInterventionRecord, ...] = ()

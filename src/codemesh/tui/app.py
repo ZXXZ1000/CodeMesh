@@ -70,22 +70,37 @@ class CodeMeshTextualApp(App[None]):
             with Horizontal(id="action-buttons"):
                 yield Button("Status", id="action-status")
                 yield Button("Inspect Brief", id="action-inspect-brief")
-                yield Button("Inspect Gate", id="action-inspect-gate")
+                yield Button("Main Focus", id="action-inspect-gate")
+                yield Button("Proposal", id="action-inspect-proposals")
+                yield Button("Repo QA", id="action-inspect-repository-qa")
+                yield Button("Workspaces", id="action-inspect-workspaces")
                 yield Button("Inspect Traces", id="action-inspect-traces")
+                yield Button("Trace Tree", id="action-inspect-trace-tree")
+                yield Button("Recover", id="action-workspace-recovery")
                 yield Button("Approve", id="action-approve")
                 yield Button("Revise", id="action-revise")
                 yield Button("Reject", id="action-reject")
                 yield Button("Watch", id="action-watch")
                 yield Button("Back", id="action-back")
+                yield Button("Help", id="action-help")
                 yield Button("Quit", id="action-quit")
             yield Input(
-                placeholder="输入命令，例如 inspect brief / approve / revise 需要补充模块边界",
+                placeholder=(
+                    "输入命令，例如 inspect repository-qa / inspect operation-trace "
+                    "<trace_id> / recover-workspace <task_id> retry"
+                ),
                 id="command-input",
             )
         yield Footer()
 
     def on_mount(self) -> None:
-        self._refresh_view(output="Textual TUI 已启动。使用按钮或命令栏驱动 mission。")
+        self._refresh_view(
+            output=(
+                "Textual TUI started. Use buttons or the command bar. "
+                "Workspace recovery follows "
+                "recover-workspace <task_id> <retry|cleanup> [comments...]."
+            )
+        )
 
     def action_refresh_view(self) -> None:
         self._refresh_view(output="view refreshed")
@@ -118,23 +133,8 @@ class CodeMeshTextualApp(App[None]):
         self.query_one("#action-pane", Static).update(view.actions_text)
         self.query_one("#output-pane", Static).update(output)
 
-    @staticmethod
-    def _command_for_button(button_id: str | None) -> str | None:
-        if button_id is None:
-            return None
-        mapping = {
-            "action-status": "status",
-            "action-inspect-brief": "inspect brief",
-            "action-inspect-gate": "inspect gate_packet",
-            "action-inspect-traces": "inspect operations-traces",
-            "action-approve": "approve",
-            "action-revise": "revise",
-            "action-reject": "reject",
-            "action-watch": "watch",
-            "action-back": "back",
-            "action-quit": "quit",
-        }
-        return mapping.get(button_id)
+    def _command_for_button(self, button_id: str | None) -> str | None:
+        return self._presenter.command_for_button(button_id)
 
 
 __all__ = ["CodeMeshTextualApp"]

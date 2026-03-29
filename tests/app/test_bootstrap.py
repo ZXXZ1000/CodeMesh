@@ -2,6 +2,11 @@ from pathlib import Path
 
 from codemesh.app import CodeMeshRuntime, build_runtime
 from codemesh.execution import CodexCliExecutor, CommandCodexExecutor
+from codemesh.observability import (
+    OperationRecord,
+    OperationRecordExporter,
+    OperationStatus,
+)
 
 
 def test_build_runtime_wires_core_services() -> None:
@@ -63,3 +68,62 @@ def test_build_runtime_can_build_codex_cli_executor_protocol(tmp_path) -> None:
     )
 
     assert isinstance(runtime.default_executor, CodexCliExecutor)
+
+
+class _CollectingExporter(OperationRecordExporter):
+    def __init__(self) -> None:
+        self.records: list[OperationRecord] = []
+
+    def export(self, record: OperationRecord) -> None:
+        self.records.append(record)
+
+
+def test_build_runtime_accepts_custom_operation_exporter_without_state_root(
+    tmp_path,
+) -> None:
+    project_root = tmp_path / "workspace"
+    project_root.mkdir()
+    exporter = _CollectingExporter()
+
+    runtime = build_runtime(
+        project_root=project_root,
+        operation_exporter=exporter,
+    )
+    runtime.observability_store.append(
+        mission_id="M-1",
+        module="execution",
+        entity="task",
+        verb="run",
+        status=OperationStatus.SUCCEEDED,
+        task_id="T-1",
+    )
+
+    assert len(exporter.records) == 1
+    assert exporter.records[0].event == "execution.task.run"
+    assert exporter.records[0].mission_id == "M-1"
+
+
+def test_build_runtime_combines_jsonl_and_custom_operation_exporters(tmp_path) -> None:
+    project_root = tmp_path / "workspace"
+    state_root = tmp_path / "state"
+    project_root.mkdir()
+    exporter = _CollectingExporter()
+
+    runtime = build_runtime(
+        project_root=project_root,
+        state_root=state_root,
+        operation_exporter=exporter,
+    )
+    runtime.observability_store.append(
+        mission_id="M-1",
+        module="execution",
+        entity="task",
+        verb="run",
+        status=OperationStatus.SUCCEEDED,
+        task_id="T-1",
+    )
+
+    export_path = state_root.resolve() / "missions" / "M-1" / "operations.jsonl"
+    assert export_path.exists() is True
+    assert len(exporter.records) == 1
+    assert exporter.records[0].mission_id == "M-1"

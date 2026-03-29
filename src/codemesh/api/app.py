@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 from typing import Any, TypeVar, cast
 
 from fastapi import FastAPI, Header, HTTPException, Request, status
@@ -18,11 +20,15 @@ from codemesh.api.schemas import (
     MissionTimelineResponse,
     ProposalDecisionRequest,
     PublicApiResponse,
+    TaskInterventionRequest,
+    WorkspaceRecoveryRequest,
 )
 from codemesh.api.services import (
     MissionApiService,
     MissionRuntime,
     MissionServiceUnavailableError,
+    invoke_task_intervention,
+    invoke_workspace_recovery,
 )
 from codemesh.api.services import (
     MissionControlError as ApiMissionControlError,
@@ -80,6 +86,7 @@ def create_app(
                 payload.requirement,
                 payload.module,
                 payload.modules,
+                payload.plan_template,
             )
         )
         return _coerce_mission_response(created)
@@ -94,6 +101,12 @@ def create_app(
     def get_mission(mission_id: str, request: Request) -> MissionResponse:
         service = _get_mission_service(request)
         return _coerce_mission_response(_invoke(lambda: service.get_mission(mission_id)))
+
+    @app.delete("/api/v1/missions/{mission_id}", response_model=ArtifactPayloadResponse)
+    def delete_mission(mission_id: str, request: Request) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        payload = _coerce_payload(_invoke(lambda: service.delete_mission(mission_id)))
+        return ArtifactPayloadResponse(mission_id=mission_id, payload=payload)
 
     @app.get(
         "/api/v1/missions/{mission_id}/gates/{gate_name}",
@@ -110,6 +123,25 @@ def create_app(
             payload=_coerce_payload(
                 _invoke(lambda: service.get_gate_packet(mission_id, gate_name))
             ),
+        )
+
+    @app.get("/api/v1/missions/{mission_id}/gates", response_model=ArtifactPayloadResponse)
+    def list_gate_packets(
+        mission_id: str,
+        request: Request,
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        
+        def load_gate_packet(current_gate: GateName) -> Any:
+            return _invoke(lambda: service.get_gate_packet(mission_id, current_gate))
+
+        payload = tuple(
+            _coerce_payload(load_gate_packet(gate_name))
+            for gate_name in GateName
+        )
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=payload,
         )
 
     @app.get("/api/v1/missions/{mission_id}/snapshot", response_model=ArtifactPayloadResponse)
@@ -236,6 +268,91 @@ def create_app(
         )
 
     @app.get(
+        "/api/v1/missions/{mission_id}/tasks/{task_id}",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_task_details(
+        mission_id: str,
+        task_id: str,
+        request: Request,
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        task_tree_payload = _coerce_payload(_invoke(lambda: service.get_task_tree(mission_id)))
+        contracts_payload = _coerce_payload(
+            _invoke(lambda: service.get_task_contracts(mission_id))
+        )
+        execution_reports_payload = _coerce_payload(
+            _invoke(lambda: service.get_execution_reports(mission_id))
+        )
+        qa_reports_payload = _coerce_payload(_invoke(lambda: service.get_qa_reports(mission_id)))
+        branch_reports_payload = _coerce_payload(
+            _invoke(lambda: service.get_branch_acceptance_reports(mission_id))
+        )
+        interventions_payload = _coerce_payload(
+            _invoke(lambda: service.get_task_interventions(mission_id))
+        )
+        workspace_payload = _read_optional_payload(
+            lambda: service.get_task_workspace(mission_id, task_id)
+        )
+        patch_payload = _read_optional_payload(lambda: service.get_patch(mission_id, task_id))
+
+        node_payload = _extract_task_node(task_tree_payload, task_id)
+        contract_payload = _find_in_collection(contracts_payload, key="task_id", value=task_id)
+        execution_payload = _find_in_collection(
+            execution_reports_payload,
+            key="task_id",
+            value=task_id,
+        )
+        qa_payload = _find_in_collection(qa_reports_payload, key="task_id", value=task_id)
+        branch_payload = _find_in_collection(
+            branch_reports_payload,
+            key="branch_task_id",
+            value=task_id,
+        )
+        intervention_items = [
+            item
+            for item in _coerce_sequence(interventions_payload)
+            if (
+                item.get("task_id") == task_id
+                or item.get("branch_task_id") == task_id
+                or task_id in _coerce_str_sequence(item.get("waived_task_ids"))
+                or task_id in _coerce_str_sequence(item.get("blocked_task_ids"))
+            )
+        ]
+
+        if (
+            node_payload is None
+            and contract_payload is None
+            and execution_payload is None
+            and qa_payload is None
+            and workspace_payload is None
+            and patch_payload is None
+            and branch_payload is None
+            and not intervention_items
+        ):
+            raise _not_found(
+                RuntimeMissionNotFoundError(
+                    f"task {task_id!r} not found in mission {mission_id!r}"
+                )
+            )
+
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload={
+                "mission_id": mission_id,
+                "task_id": task_id,
+                "node": node_payload,
+                "task_contract": contract_payload,
+                "execution_report": execution_payload,
+                "qa_report": qa_payload,
+                "branch_acceptance_report": branch_payload,
+                "task_interventions": intervention_items,
+                "workspace": workspace_payload,
+                "patch": patch_payload,
+            },
+        )
+
+    @app.get(
         "/api/v1/missions/{mission_id}/execution-reports",
         response_model=ArtifactPayloadResponse,
     )
@@ -280,6 +397,22 @@ def create_app(
             mission_id=mission_id,
             payload=_coerce_payload(
                 _invoke(lambda: service.get_repository_qa_report(mission_id))
+            ),
+        )
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/task-interventions",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_task_interventions(
+        mission_id: str,
+        request: Request,
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(
+                _invoke(lambda: service.get_task_interventions(mission_id))
             ),
         )
 
@@ -335,6 +468,29 @@ def create_app(
                         trace_id=trace_id,
                     )
                 )
+            ),
+        )
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/operations/diagnosis",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_operations_diagnosis(
+        mission_id: str,
+        request: Request,
+        task_id: str | None = None,
+        module: str | None = None,
+        trace_id: str | None = None,
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_read_operations_diagnosis(
+                service,
+                mission_id=mission_id,
+                task_id=task_id,
+                module=module,
+                trace_id=trace_id,
             ),
         )
 
@@ -407,6 +563,63 @@ def create_app(
             ),
         )
 
+    @app.post(
+        "/api/v1/missions/{mission_id}/workspaces/{task_id}/recover",
+        response_model=ArtifactPayloadResponse,
+    )
+    def recover_task_workspace(
+        mission_id: str,
+        task_id: str,
+        payload: WorkspaceRecoveryRequest,
+        request: Request,
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(
+                _invoke(
+                    lambda: invoke_workspace_recovery(
+                        service,
+                        mission_id,
+                        task_id,
+                        action=payload.action,
+                        comments=payload.comments,
+                        decided_by=payload.decided_by,
+                    )
+                )
+            ),
+        )
+
+    @app.post(
+        "/api/v1/missions/{mission_id}/tasks/{task_id}/intervene",
+        response_model=ArtifactPayloadResponse,
+    )
+    def intervene_task(
+        mission_id: str,
+        task_id: str,
+        payload: TaskInterventionRequest,
+        request: Request,
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        intervention_payload = _coerce_payload(
+            _invoke(
+                lambda: invoke_task_intervention(
+                    service,
+                    mission_id,
+                    task_id,
+                    action=payload.action,
+                    guidance=payload.guidance,
+                    patch_content=payload.patch_content,
+                    decided_by=payload.decided_by,
+                    project_root=_get_project_root(request),
+                )
+            )
+        )
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=intervention_payload,
+        )
+
     @app.get(
         "/api/v1/missions/{mission_id}/patches/{task_id}",
         response_model=ArtifactPayloadResponse,
@@ -420,6 +633,89 @@ def create_app(
         return ArtifactPayloadResponse(
             mission_id=mission_id,
             payload=_coerce_payload(_invoke(lambda: service.get_patch(mission_id, task_id))),
+        )
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/codebase",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_codebase_view(
+        mission_id: str,
+        request: Request,
+        path: str = ".",
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        _invoke(lambda: service.get_mission(mission_id))
+        project_root = _get_project_root(request)
+        target_path = _resolve_project_path(project_root, path)
+
+        if target_path.is_file():
+            content = target_path.read_text(encoding="utf-8", errors="replace")
+            file_payload: dict[str, Any] = {
+                "project_root": str(project_root),
+                "path": str(target_path.relative_to(project_root)),
+                "kind": "file",
+                "content": content,
+            }
+            return ArtifactPayloadResponse(mission_id=mission_id, payload=file_payload)
+
+        entries = tuple(
+            {
+                "name": item.name,
+                "kind": "directory" if item.is_dir() else "file",
+            }
+            for item in sorted(target_path.iterdir(), key=lambda entry: entry.name.lower())
+        )
+        directory_payload: dict[str, Any] = {
+            "project_root": str(project_root),
+            "path": str(target_path.relative_to(project_root)),
+            "kind": "directory",
+            "entries": entries,
+        }
+        return ArtifactPayloadResponse(mission_id=mission_id, payload=directory_payload)
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/diff",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_diff_view(
+        mission_id: str,
+        request: Request,
+        task_id: str | None = None,
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        _invoke(lambda: service.get_mission(mission_id))
+        if task_id is not None:
+            return ArtifactPayloadResponse(
+                mission_id=mission_id,
+                payload=_coerce_payload(_invoke(lambda: service.get_patch(mission_id, task_id))),
+            )
+
+        project_root = _get_project_root(request)
+        if not (project_root / ".git").exists():
+            return ArtifactPayloadResponse(
+                mission_id=mission_id,
+                payload={
+                    "kind": "unavailable",
+                    "reason": "project_root is not a git repository",
+                    "project_root": str(project_root),
+                },
+            )
+        completed = subprocess.run(
+            ("git", "-C", str(project_root), "diff", "--no-color"),
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload={
+                "kind": "git_diff",
+                "project_root": str(project_root),
+                "exit_code": completed.returncode,
+                "content": completed.stdout,
+                "stderr": completed.stderr,
+            },
         )
 
     @app.get("/api/v1/missions/{mission_id}/timeline", response_model=MissionTimelineResponse)
@@ -488,6 +784,33 @@ def _get_mission_service(request: Request) -> MissionApiService:
     return cast(MissionApiService, service)
 
 
+def _get_project_root(request: Request) -> Path:
+    runtime = getattr(request.app.state, "runtime", None)
+    project_root = getattr(runtime, "project_root", None)
+    if project_root is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="runtime.project_root is not configured",
+        )
+    return Path(project_root).expanduser().resolve()
+
+
+def _resolve_project_path(project_root: Path, path: str) -> Path:
+    normalized_path = path.strip() or "."
+    candidate = (project_root / normalized_path).expanduser().resolve()
+    if not candidate.is_relative_to(project_root):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="requested path escapes project_root",
+        )
+    if not candidate.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"path {normalized_path!r} not found under project_root",
+        )
+    return candidate
+
+
 def _coerce_mission_response(payload: Any) -> MissionResponse:
     normalized = _coerce_payload(payload)
     if isinstance(normalized, dict):
@@ -525,6 +848,127 @@ def _coerce_payload(payload: Any) -> Any:
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
         ) from exc
+
+
+def _extract_operations_diagnosis_payload(summary_payload: Any) -> dict[str, Any]:
+    if isinstance(summary_payload, dict):
+        diagnosis = summary_payload.get("diagnosis")
+        if isinstance(diagnosis, dict):
+            return diagnosis
+        mission_id = summary_payload.get("mission_id")
+        mission_value = mission_id if isinstance(mission_id, str) else "unknown"
+        return {
+            "mission_id": mission_value,
+            "severity": "info",
+            "recommended_surface": "timeline",
+            "reason": "operations summary does not expose diagnosis metadata",
+            "latest_failure_event": None,
+            "latest_trace_id": None,
+            "latest_task_id": None,
+            "primary_inspect_selector": "operations-summary",
+            "suggested_inspect_selectors": (
+                "operations-summary",
+                "operations-traces",
+                "timeline",
+            ),
+            "suggested_queries": (
+                "inspect operations-summary",
+                "inspect operations-traces",
+                "inspect timeline",
+            ),
+        }
+    return {
+        "mission_id": "unknown",
+        "severity": "info",
+        "recommended_surface": "timeline",
+        "reason": "operations summary payload is not a structured object",
+        "latest_failure_event": None,
+        "latest_trace_id": None,
+        "latest_task_id": None,
+        "primary_inspect_selector": "operations-summary",
+        "suggested_inspect_selectors": (
+            "operations-summary",
+            "operations-traces",
+            "timeline",
+        ),
+        "suggested_queries": (
+            "inspect operations-summary",
+            "inspect operations-traces",
+            "inspect timeline",
+        ),
+    }
+
+
+def _read_operations_diagnosis(
+    service: MissionApiService,
+    *,
+    mission_id: str,
+    task_id: str | None = None,
+    module: str | None = None,
+    trace_id: str | None = None,
+) -> dict[str, Any]:
+    diagnosis_reader = getattr(service, "get_operations_diagnosis", None)
+    if callable(diagnosis_reader):
+        diagnosis_payload = _coerce_payload(
+            _invoke(
+                lambda: diagnosis_reader(
+                    mission_id,
+                    task_id=task_id,
+                    module=module,
+                    trace_id=trace_id,
+                )
+            )
+        )
+        if isinstance(diagnosis_payload, dict):
+            return diagnosis_payload
+    summary_payload = _coerce_payload(
+        _invoke(
+            lambda: service.get_operations_summary(
+                mission_id,
+                task_id=task_id,
+                module=module,
+                trace_id=trace_id,
+            )
+        )
+    )
+    return _extract_operations_diagnosis_payload(summary_payload)
+
+
+def _read_optional_payload(loader: Callable[[], Any]) -> Any | None:
+    try:
+        return _coerce_payload(_invoke(loader))
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_404_NOT_FOUND:
+            return None
+        raise
+
+
+def _extract_task_node(task_tree_payload: Any, task_id: str) -> dict[str, Any] | None:
+    if not isinstance(task_tree_payload, dict):
+        return None
+    nodes = task_tree_payload.get("nodes")
+    return _find_in_collection(nodes, key="task_id", value=task_id)
+
+
+def _find_in_collection(values: Any, *, key: str, value: str) -> dict[str, Any] | None:
+    if not isinstance(values, list | tuple):
+        return None
+    for item in values:
+        if isinstance(item, dict) and item.get(key) == value:
+            return item
+    return None
+
+
+def _coerce_sequence(values: Any) -> list[dict[str, Any]]:
+    if not isinstance(values, list | tuple):
+        return []
+    return [item for item in values if isinstance(item, dict)]
+
+
+def _coerce_str_sequence(values: Any) -> tuple[str, ...]:
+    if not isinstance(values, list | tuple):
+        return ()
+    return tuple(item for item in values if isinstance(item, str))
 
 
 def _not_found(exc: Exception) -> HTTPException:

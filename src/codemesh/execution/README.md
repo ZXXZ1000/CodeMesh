@@ -13,12 +13,14 @@
 - escalation 结果
 
 公共 API：
+- `AdapterFailureCategory`
 - `ExecutorFailureKind`
 - `ExecutionRequest`
 - `ExecutionReport`
 - `ExecutionStatus`
 - `ExecutorMode`
 - `RetryDirective`
+- `CommandRetryPolicy`
 - `ExecutionProtocolVersion`
 - `CodexCliExecutionScope`
 - `CodexCliRequestEnvelope`
@@ -43,6 +45,9 @@
 当前已落地：
 - 强类型执行请求与执行报告
 - `executor_failure_kind` 机器可读错误分类
+- `adapter_failure_category` 机器可读失败大类
+- `adapter_retry_count` 机器可读 adapter 重试次数
+- `command_timeout`：外部命令超时的稳定失败分类
 - `docs_updated` / `unresolved_risks` 协议字段
 - `StubExecutor`
 - `CommandCodexExecutor`
@@ -59,7 +64,20 @@
 校验语义：
 - 构造期字段不合法通过 Pydantic `ValidationError` 暴露
 - 执行器返回错误任务结果等运行时问题通过 `ExecutionError` 在 service 层暴露
-- `CommandCodexExecutor` 现在会把启动失败、非零退出、空 stdout、坏 JSON、坏 envelope、坏 report payload 统一翻译成 `blocked` 报告，并写入 `executor_failure_kind`
+- `CommandCodexExecutor` 现在会把启动失败、超时、非零退出、空 stdout、坏 JSON、坏 envelope、坏 report payload 统一翻译成 `blocked` 报告，并稳定写入：
+  - 细粒度：`executor_failure_kind`
+  - 大类：`adapter_failure_category`
+  - adapter 已执行的重试次数：`adapter_retry_count`
+- `CommandCodexExecutor` 支持最小 retry policy：
+  - `max_retries`
+  - `retryable_exit_codes`
+  - `retry_on_timeout`
+  - `backoff_seconds`
+- 默认配置保持兼容：
+  - 不传新参数时，不会引入新的 adapter 内部重试
+  - `command_timeout` 仍然保持 `retry_directive=retry`
+  - 非零退出默认仍然保持 `blocked + escalate`
+- 当 timeout 或命中 `retryable_exit_codes` 时，adapter 会在本地重试；最终仍失败时，报告会保留最后一次失败分类，并通过 `adapter_retry_count` 暴露已经尝试过多少次重试
 - `CommandCodexExecutor` 继续兼容“直接返回 `ExecutionReport` JSON”与“返回 envelope”的两种外部协议
 - `CodexCliExecutor` 使用 `codemesh.execution.v1` 协议，通过 stdin/stdout 发送/接收 envelope，并显式携带结构化 `request + scope`
 - 组合根与 CLI 现在都可以显式选择这两条协议：`executor_protocol=raw_request` 走 `CommandCodexExecutor`，`executor_protocol=codemesh_v1` 走 `CodexCliExecutor`

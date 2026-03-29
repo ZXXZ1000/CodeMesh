@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Protocol
 
 from pydantic import Field, model_validator
 
@@ -21,6 +22,12 @@ class SharedModulePolicy(StrEnum):
     PLANNED_ONLY = "planned_only"
     NEVER = "never"
     FREE = "free"
+
+
+class PlanTemplate(StrEnum):
+    BACKEND_CRUD = "backend_crud"
+    CLI_TOOL = "cli_tool"
+    LIBRARY_PACKAGE = "library_package"
 
 
 class ModelTier(StrEnum):
@@ -121,11 +128,28 @@ class ExecutionProtocol(StrictModel):
     update_sdk_docs_on_public_api_change: bool = True
 
 
+class PlanTemplateSelection(StrictModel):
+    plan_template: PlanTemplate
+    template_reason: str
+
+
+class PlanTemplateSelector(Protocol):
+    def select(
+        self,
+        *,
+        goal: str,
+        modules: tuple[str, ...],
+        acceptance_criteria: tuple[str, ...],
+    ) -> PlanTemplateSelection: ...
+
+
 class TaskContract(StrictModel):
     task_id: str
     title: str
     goal: str
     module: str
+    plan_template: PlanTemplate | None = None
+    template_reason: str | None = None
     scope_description: str
     model_tier: ModelTier = ModelTier.DEFAULT
     depends_on: tuple[str, ...] = ()

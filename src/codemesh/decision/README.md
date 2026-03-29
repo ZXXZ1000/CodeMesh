@@ -18,6 +18,8 @@
 - `MissionBrief`
 - `ViewpointCard`
 - `ViewpointRole`
+- `PromptContract`
+- `PromptContractRole`
 - `OptionMemo`
 - `DecisionBundle`
 - `DecisionService`
@@ -33,6 +35,11 @@
 - `mission_brief -> viewpoint_cards`
 - `cards -> option_memo`
 - `build_bundle()` 一键收敛
+- 五角色 prompt contract：
+  - `strategist / scout / explorer / critic / decider`
+  - 字段固定为 `role / objective / allowed_inputs / forbidden_behaviors / required_output_schema / negative_example`
+  - `DecisionService.get_prompt_contracts()` 返回全部 contract
+  - `DecisionService.get_prompt_contract(role)` 返回单角色 contract，支持 enum 或字符串角色名
 
 最小决定链：
 1. `build_mission_brief(raw_request, coding_profile=None, revision_comments=())`
@@ -47,3 +54,4 @@ REVISE 语义：
 
 校验语义：
 - 空 request、关键视角缺失等业务错误通过 `DecisionError` 暴露
+- prompt contract 属于静态协议层，不接真实 LLM，不改 `build_bundle()` 的现有收敛行为

@@ -1,5 +1,18 @@
+from codemesh.observability.exporters import (
+    CallbackOperationExporter,
+    CompositeOperationExporter,
+    JsonlOperationExporter,
+    OperationExportPayload,
+    OperationRecordExporter,
+    OTelLikeOperationExporter,
+    build_operation_attributes,
+    build_operation_export_payload,
+)
 from codemesh.observability.models import (
     ModuleMetricsSummary,
+    OperationDiagnosis,
+    OperationDiagnosisSeverity,
+    OperationDiagnosisSurface,
     OperationMetricsSummary,
     OperationRecord,
     OperationStatus,
@@ -10,12 +23,23 @@ from codemesh.observability.models import (
 from codemesh.observability.service import ObservabilityStore
 
 __all__ = [
+    "JsonlOperationExporter",
     "ModuleMetricsSummary",
     "ObservabilityStore",
+    "OTelLikeOperationExporter",
+    "OperationExportPayload",
+    "OperationDiagnosis",
+    "OperationDiagnosisSeverity",
+    "OperationDiagnosisSurface",
     "OperationMetricsSummary",
     "OperationRecord",
+    "OperationRecordExporter",
     "OperationStatus",
+    "CallbackOperationExporter",
+    "CompositeOperationExporter",
     "TraceMetricsSummary",
     "TraceSpanSummary",
     "TraceTreeSummary",
+    "build_operation_attributes",
+    "build_operation_export_payload",
 ]

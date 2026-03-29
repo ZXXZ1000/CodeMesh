@@ -1,8 +1,10 @@
 from codemesh.execution.command import CodexCliExecutor, CommandCodexExecutor
 from codemesh.execution.models import (
+    AdapterFailureCategory,
     CodexCliExecutionScope,
     CodexCliRequestEnvelope,
     CodexCliResponseEnvelope,
+    CommandRetryPolicy,
     ExecutionError,
     ExecutionProtocolVersion,
     ExecutionReport,
@@ -28,8 +30,11 @@ from codemesh.execution.workspace import (
     WorkspaceMergeConflictError,
     WorkspaceMode,
     WorkspaceRecoveryAction,
+    WorkspaceRecoveryCommand,
+    WorkspaceRecoveryError,
     WorkspaceRecoveryState,
     cleanup_task_workspace,
+    execute_workspace_recovery_action,
     is_git_repository,
     mark_task_workspace,
     mark_task_workspace_merge_blocked,
@@ -39,11 +44,13 @@ from codemesh.execution.workspace import (
 )
 
 __all__ = [
+    "AdapterFailureCategory",
     "CodexCliExecutor",
     "CodexCliExecutionScope",
     "CodexCliRequestEnvelope",
     "CodexCliResponseEnvelope",
     "CommandCodexExecutor",
+    "CommandRetryPolicy",
     "CodexExecutor",
     "ExecutionError",
     "ExecutorFailureKind",
@@ -55,6 +62,7 @@ __all__ = [
     "IGNORED_WORKSPACE_NAMES",
     "ExecutorMode",
     "cleanup_task_workspace",
+    "execute_workspace_recovery_action",
     "mark_task_workspace",
     "merge_task_workspace",
     "PatchSnapshot",
@@ -64,6 +72,8 @@ __all__ = [
     "WorkspaceMergeBlockReason",
     "WorkspaceMode",
     "WorkspaceRecoveryAction",
+    "WorkspaceRecoveryCommand",
+    "WorkspaceRecoveryError",
     "WorkspaceRecoveryState",
     "WorkspaceMergeConflictError",
     "RetryDirective",

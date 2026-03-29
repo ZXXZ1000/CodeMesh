@@ -1,19 +1,27 @@
 from __future__ import annotations
 
 import json
+import subprocess
+from pathlib import Path
 
 import pytest
 
 from codemesh.artifacts import ArtifactStore
 from codemesh.decision import DecisionService
 from codemesh.execution import (
+    WORKSPACE_METADATA_FILENAME,
+    ExecutionReport,
     ExecutionService,
     ExecutionStatus,
     RetryDirective,
     StubExecutor,
     WorkspaceLifecycleStatus,
+    WorkspaceMergeBlockReason,
+    WorkspaceRecoveryCommand,
     mark_task_workspace,
+    mark_task_workspace_merge_blocked,
 )
+from codemesh.execution import workspace as workspace_module
 from codemesh.gates import GateAction, GateDecision, GateName
 from codemesh.governance import GovernanceService, ProposalStatus
 from codemesh.missions import (
@@ -26,7 +34,7 @@ from codemesh.missions import (
     MissionTransitionError,
     MissionWorkflowService,
 )
-from codemesh.planning import PlanningService
+from codemesh.planning import PlanningService, PlanTemplate, TaskContract
 from codemesh.qa import QAService
 
 
@@ -58,6 +66,60 @@ def build_control_service() -> MissionControlService:
     )
 
 
+def build_control_service_with_workspace(
+    tmp_path,
+) -> tuple[MissionControlService, Path, Path]:
+    artifact_store = ArtifactStore()
+    mission_service = MissionService()
+    decision_service = DecisionService()
+    planning_service = PlanningService()
+    governance_service = GovernanceService()
+    qa_service = QAService()
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    workspace_root = tmp_path / "state" / "workspaces"
+    workflow_service = MissionWorkflowService(
+        artifact_store=artifact_store,
+        mission_service=mission_service,
+        planning_service=planning_service,
+        execution_service=ExecutionService(),
+        qa_service=qa_service,
+        codebase_root=project_root,
+        workspace_root=workspace_root,
+        patch_root=tmp_path / "state" / "patches",
+    )
+    service = MissionControlService(
+        artifact_store=artifact_store,
+        mission_service=mission_service,
+        decision_service=decision_service,
+        planning_service=planning_service,
+        workflow_service=workflow_service,
+        governance_service=governance_service,
+        qa_service=qa_service,
+        workspace_root=workspace_root,
+    )
+    return service, project_root, workspace_root
+
+
+def prepare_recovery_target(
+    tmp_path,
+) -> tuple[MissionControlService, Path, Path, str, TaskContract]:
+    service, project_root, workspace_root = build_control_service_with_workspace(tmp_path)
+    created = service.create_mission("Build a user service")
+    mission_id = created.mission_snapshot.mission_id
+    service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
+        executor=StubExecutor(
+            forced_status=ExecutionStatus.BLOCKED,
+            retry_directive=RetryDirective.ESCALATE,
+            blocked_reason="manual input required",
+        ),
+    )
+    contract = service.get_task_contracts(mission_id)[0]
+    return service, project_root, workspace_root, mission_id, contract
+
+
 def test_create_and_run_registers_completed_mission() -> None:
     service = build_control_service()
 
@@ -82,6 +144,35 @@ def test_list_and_get_missions_return_copied_records() -> None:
     assert listed[0].mission_snapshot.mission_id == record.mission_snapshot.mission_id
     assert fetched.mission_snapshot.mission_id == record.mission_snapshot.mission_id
     assert fetched is not record
+
+
+def test_delete_mission_removes_record_and_future_lookup_fails() -> None:
+    service = build_control_service()
+    record = service.create_and_run("Build a user service")
+    mission_id = record.mission_snapshot.mission_id
+
+    deleted = service.delete_mission(mission_id)
+
+    assert deleted == {"mission_id": mission_id, "deleted": True}
+    assert service.list_missions() == ()
+    with pytest.raises(MissionNotFoundError):
+        service.get_mission(mission_id)
+
+
+def test_get_operations_diagnosis_returns_structured_summary_diagnosis() -> None:
+    service = build_control_service()
+    record = service.create_and_run("Build a user service")
+
+    diagnosis = service.get_operations_diagnosis(record.mission_snapshot.mission_id)
+
+    assert diagnosis.recommended_surface.value in {
+        "timeline",
+        "repository_qa_report",
+        "execution_reports",
+        "operation_trace_tree",
+        "governance",
+    }
+    assert diagnosis.severity.value in {"healthy", "warning", "critical"}
 
 
 def test_create_mission_stops_at_gate_a_pending() -> None:
@@ -182,8 +273,11 @@ def test_get_task_workspace_returns_metadata_when_present(tmp_path) -> None:
     assert payload["workspace_path"] == str(workspace_path.resolve())
     assert payload["workspace_openable"] is True
     assert payload["recovery_action"] == "none"
+    assert payload["recovery_state"] == "live"
     assert payload["retry_safe"] is False
     assert payload["cleanup_safe"] is False
+    assert payload["manual_resolution_required"] is False
+    assert payload["terminal"] is False
     assert payload["recommended_action"] == "inspect_workspaces"
     assert payload["recovery_hint"] == (
         "workspace lifecycle is unknown; inspect metadata before taking action"
@@ -191,9 +285,12 @@ def test_get_task_workspace_returns_metadata_when_present(tmp_path) -> None:
     assert payload["metadata"]["workspace_state"] == "active"
     assert payload["metadata"]["workspace_mode"] == "copy"
     assert payload["metadata"]["recovery_action"] == "none"
+    assert payload["metadata"]["recovery_state"] == "live"
     assert payload["metadata"]["openable"] is True
     assert payload["metadata"]["retry_safe"] is False
     assert payload["metadata"]["cleanup_safe"] is False
+    assert payload["metadata"]["manual_resolution_required"] is False
+    assert payload["metadata"]["terminal"] is False
 
 
 def test_list_task_workspaces_includes_cleaned_tombstones(tmp_path) -> None:
@@ -306,6 +403,229 @@ def test_list_task_workspaces_exposes_merge_blocked_recovery_hint(tmp_path) -> N
     assert payload["workspace_openable"] is True
     assert payload["recommended_action"] == "inspect_and_resolve"
     assert payload["recovery_hint"] == "git merge failed because target branch drifted"
+
+
+def test_get_task_workspace_marks_retryable_merge_block_reason(tmp_path) -> None:
+    artifact_store = ArtifactStore()
+    mission_service = MissionService()
+    decision_service = DecisionService()
+    planning_service = PlanningService()
+    governance_service = GovernanceService()
+    qa_service = QAService()
+    workspace_root = tmp_path / "state" / "workspaces"
+    workflow_service = MissionWorkflowService(
+        artifact_store=artifact_store,
+        mission_service=mission_service,
+        planning_service=planning_service,
+        execution_service=ExecutionService(),
+        qa_service=qa_service,
+        codebase_root=tmp_path / "project",
+        workspace_root=workspace_root,
+        patch_root=None,
+    )
+    service = MissionControlService(
+        artifact_store=artifact_store,
+        mission_service=mission_service,
+        decision_service=decision_service,
+        planning_service=planning_service,
+        workflow_service=workflow_service,
+        governance_service=governance_service,
+        qa_service=qa_service,
+        workspace_root=workspace_root,
+    )
+    record = service.create_mission("Build a user service")
+    workspace_path = workspace_root / record.mission_snapshot.mission_id / "task-retryable"
+    workspace_path.mkdir(parents=True)
+    mark_task_workspace_merge_blocked(
+        workspace_root=workspace_path,
+        reason=WorkspaceMergeBlockReason.TARGET_BRANCH_MISMATCH,
+        detail="target branch mismatch",
+    )
+
+    payload = service.get_task_workspace(
+        record.mission_snapshot.mission_id,
+        "task-retryable",
+    )
+
+    assert payload["lifecycle_status"] == WorkspaceLifecycleStatus.MERGE_BLOCKED.value
+    assert payload["recovery_action"] == "retry"
+    assert payload["recovery_state"] == "retryable"
+    assert payload["retry_safe"] is True
+    assert payload["manual_resolution_required"] is False
+    assert payload["recommended_action"] == "retry_from_workspace"
+    assert payload["recovery_hint"] == (
+        "workspace merge is retryable after checking out target_branch at project_root"
+    )
+
+
+def test_recover_task_workspace_retry_merges_target_branch_mismatch_workspace(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    (
+        service,
+        project_root,
+        workspace_root,
+        mission_id,
+        contract,
+    ) = prepare_recovery_target(tmp_path)
+    workspace_path = workspace_root / mission_id / contract.task_id
+    workspace_path.mkdir(parents=True, exist_ok=True)
+    branch_name = f"task/{contract.task_id}"
+    (workspace_path / WORKSPACE_METADATA_FILENAME).write_text(
+        json.dumps(
+            {
+                "mission_id": mission_id,
+                "task_id": contract.task_id,
+                "project_root": str(project_root),
+                "workspace_root": str(workspace_path),
+                "owned_paths": list(contract.filesystem_scope.owned_paths),
+                "base_snapshot": {},
+                "merge_strategy": "task_branch",
+                "target_branch": "main",
+                "branch_name": branch_name,
+                "workspace_mode": "git_worktree",
+                "git_ref": "main",
+                "lifecycle_status": WorkspaceLifecycleStatus.MERGE_BLOCKED.value,
+                "workspace_exists": True,
+                "mergeable": False,
+                "merged_paths": [],
+                "merge_block_reason": WorkspaceMergeBlockReason.TARGET_BRANCH_MISMATCH.value,
+                "merge_block_detail": "target branch mismatch",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def fake_run_git_command(root, *args):
+        if root == workspace_path and args == ("status", "--short"):
+            return subprocess.CompletedProcess(
+                args=("git",),
+                returncode=0,
+                stdout="",
+                stderr="",
+            )
+        if root == project_root and args == ("rev-parse", "--abbrev-ref", "HEAD"):
+            return subprocess.CompletedProcess(
+                args=("git",),
+                returncode=0,
+                stdout="main\n",
+                stderr="",
+            )
+        if root == project_root and args == ("merge-base", "main", branch_name):
+            return subprocess.CompletedProcess(
+                args=("git",),
+                returncode=0,
+                stdout="base-commit\n",
+                stderr="",
+            )
+        if root == project_root and args == ("rev-parse", branch_name):
+            return subprocess.CompletedProcess(
+                args=("git",),
+                returncode=0,
+                stdout="task-commit\n",
+                stderr="",
+            )
+        if root == project_root and args == ("merge", "--no-ff", "--no-edit", branch_name):
+            return subprocess.CompletedProcess(
+                args=("git",),
+                returncode=0,
+                stdout="",
+                stderr="",
+            )
+        raise AssertionError(f"unexpected git command: root={root} args={args}")
+
+    monkeypatch.setattr(workspace_module, "_run_git_command", fake_run_git_command)
+
+    payload = service.recover_task_workspace(
+        mission_id,
+        contract.task_id,
+        action=WorkspaceRecoveryCommand.RETRY,
+    )
+
+    assert payload["lifecycle_status"] == WorkspaceLifecycleStatus.MERGED.value
+    assert payload["recovery_state"] == "cleanup_ready"
+    assert payload["cleanup_safe"] is True
+    assert payload["recommended_action"] == "review_merge_result"
+    assert service.get_task_workspace(mission_id, contract.task_id)["lifecycle_status"] == (
+        WorkspaceLifecycleStatus.MERGED.value
+    )
+
+
+def test_recover_task_workspace_retry_rejects_non_retryable_merge_block(tmp_path) -> None:
+    (
+        service,
+        _project_root,
+        workspace_root,
+        mission_id,
+        contract,
+    ) = prepare_recovery_target(tmp_path)
+    workspace_path = workspace_root / mission_id / contract.task_id
+    mark_task_workspace_merge_blocked(
+        workspace_root=workspace_path,
+        reason=WorkspaceMergeBlockReason.GIT_MERGE_FAILED,
+        detail="merge conflict",
+    )
+
+    with pytest.raises(MissionControlError, match="retryable merge_blocked"):
+        service.recover_task_workspace(
+            mission_id,
+            contract.task_id,
+            action="retry",
+        )
+
+
+def test_recover_task_workspace_cleanup_returns_finalized_payload(tmp_path) -> None:
+    (
+        service,
+        _project_root,
+        workspace_root,
+        mission_id,
+        contract,
+    ) = prepare_recovery_target(tmp_path)
+    workspace_path = workspace_root / mission_id / contract.task_id
+    mark_task_workspace(
+        workspace_root=workspace_path,
+        lifecycle_status=WorkspaceLifecycleStatus.MERGED,
+        merged_paths=contract.filesystem_scope.owned_paths,
+        reason="merge_completed",
+    )
+
+    payload = service.recover_task_workspace(
+        mission_id,
+        contract.task_id,
+        action=WorkspaceRecoveryCommand.CLEANUP,
+    )
+
+    assert payload["lifecycle_status"] == WorkspaceLifecycleStatus.CLEANED.value
+    assert payload["recovery_state"] == "finalized"
+    assert payload["terminal"] is True
+    assert payload["workspace_openable"] is False
+    with pytest.raises(MissionControlError, match="has already been cleaned"):
+        service.get_task_workspace(mission_id, contract.task_id)
+    finalized = service.get_task_workspace(
+        mission_id,
+        contract.task_id,
+        include_finalized=True,
+    )
+    assert finalized["lifecycle_status"] == WorkspaceLifecycleStatus.CLEANED.value
+
+
+def test_recover_task_workspace_cleanup_rejects_retained_workspace(tmp_path) -> None:
+    (
+        service,
+        _project_root,
+        _workspace_root,
+        mission_id,
+        contract,
+    ) = prepare_recovery_target(tmp_path)
+
+    with pytest.raises(MissionControlError, match="cleanup_ready or terminal"):
+        service.recover_task_workspace(
+            mission_id,
+            contract.task_id,
+            action="cleanup",
+        )
 
 
 def test_gate_a_approve_records_workspace_lifecycle_events(tmp_path) -> None:
@@ -513,6 +833,24 @@ def test_modules_override_persists_from_create_to_gate_a_execution() -> None:
     assert len(service.get_branch_acceptance_reports(mission_id)) == 2
 
 
+def test_plan_template_override_persists_from_create_to_gate_a_execution() -> None:
+    service = build_control_service()
+
+    created = service.create_mission("Build a user service", plan_template="cli_tool")
+    mission_id = created.mission_snapshot.mission_id
+    gate_a_record = service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
+    )
+
+    assert created.planning_template == PlanTemplate.CLI_TOOL
+    assert gate_a_record.planning_template == PlanTemplate.CLI_TOOL
+    assert all(
+        contract.plan_template == PlanTemplate.CLI_TOOL
+        for contract in service.get_task_contracts(mission_id)
+    )
+
+
 def test_gate_decisions_advance_from_gate_a_to_gate_b_to_completed() -> None:
     service = build_control_service()
     created = service.create_mission("Build a user service")
@@ -708,6 +1046,25 @@ def test_control_service_exposes_gate_b_packet_after_gate_a_approval() -> None:
     assert len(packet.review_package.branch_acceptance_reports) == module_count
     assert packet.review_package.repository_qa_report is not None
     assert packet.review_package.acceptance.accepted is True
+    assert len(packet.review_package.gate_b_checklist.requirement_coverage) > 0
+    assert len(packet.review_package.gate_b_checklist.documentation_check) > 0
+
+
+def test_gate_b_checklist_collects_unresolved_risks_from_execution_reports() -> None:
+    service = build_control_service()
+    created = service.create_mission("Build a user service")
+    mission_id = created.mission_snapshot.mission_id
+    service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
+        executor=StubExecutor(unresolved_risks=("pagination is not implemented",)),
+    )
+
+    packet = service.get_gate_packet(mission_id, GateName.GATE_B)
+    checklist = packet.review_package.gate_b_checklist
+    risks = {item.risk for item in checklist.risk_assessment}
+
+    assert "pagination is not implemented" in risks
 
 
 def test_control_service_exposes_gate_c_packet_when_governance_review_is_pending() -> None:
@@ -853,6 +1210,169 @@ def test_gate_a_approval_emits_workspace_lifecycle_events_when_workspace_protoco
     assert workspace_event.payload["_event_context"]["entity"] == "workspace"
     assert workspace_event.payload["_event_context"]["verb"] == "lifecycle"
     assert workspace_event.payload["_event_context"]["status"] == "cleaned"
+
+
+def test_record_task_intervention_abort_branch_propagates_and_reopens_gate_b() -> None:
+    service = build_control_service()
+    created = service.create_mission(
+        "Build a user service",
+        plan_template=PlanTemplate.BACKEND_CRUD,
+    )
+    mission_id = created.mission_snapshot.mission_id
+
+    class _SelectiveExecutor:
+        def execute(self, request) -> ExecutionReport:
+            if request.task_id.endswith("T2"):
+                return ExecutionReport(
+                    task_id=request.task_id,
+                    mode=request.mode,
+                    status=ExecutionStatus.BLOCKED,
+                    summary=f"{request.task_id} blocked for manual decision",
+                    tests_run=request.contract.tests,
+                    decisions=("requires product decision for branch scope",),
+                    retry_directive=RetryDirective.ESCALATE,
+                    blocked_reason="manual product decision required",
+                )
+            return ExecutionReport(
+                task_id=request.task_id,
+                mode=request.mode,
+                status=ExecutionStatus.SUCCEEDED,
+                summary=f"{request.task_id} completed",
+                changed_files=request.contract.filesystem_scope.owned_paths,
+                tests_run=request.contract.tests,
+                decisions=("baseline execution completed",),
+            )
+
+    gate_a_record = service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
+        modules=("api",),
+        executor=_SelectiveExecutor(),
+    )
+    assert gate_a_record.mission_snapshot.phase == MissionPhase.EXECUTING
+    assert gate_a_record.mission_snapshot.current_gate is None
+
+    blocked_report = next(
+        report
+        for report in service.get_execution_reports(mission_id)
+        if report.status == ExecutionStatus.BLOCKED
+    )
+    intervention_payload = service.record_task_intervention(
+        mission_id,
+        blocked_report.task_id,
+        action="abort_branch",
+        guidance="这一条分支先终止，后续版本再补",
+        decided_by="human_reviewer",
+    )
+
+    assert intervention_payload["action"] == "abort_branch"
+    assert intervention_payload["branch_task_id"] is not None
+    assert blocked_report.task_id in intervention_payload["waived_task_ids"]
+    assert intervention_payload["ready_for_gate_b"] is True
+    assert intervention_payload["gate_b_opened"] is True
+    updated = service.get_mission(mission_id)
+    assert updated.mission_snapshot.phase == MissionPhase.GATE_B_PENDING
+    assert updated.mission_snapshot.current_gate == GateName.GATE_B
+    assert updated.acceptance_summary.accepted is True
+    assert len(updated.task_interventions) == 1
+    assert updated.task_interventions[0].action == "abort_branch"
+    assert blocked_report.task_id in updated.task_interventions[0].waived_task_ids
+    timeline_event_types = {event.event_type for event in service.get_timeline(mission_id)}
+    assert "task:intervened" in timeline_event_types
+    assert "branch:aborted" in timeline_event_types
+
+
+def test_record_task_intervention_skip_records_waiver_without_branch_abort() -> None:
+    service = build_control_service()
+    created = service.create_mission(
+        "Build a user service",
+        plan_template=PlanTemplate.BACKEND_CRUD,
+    )
+    mission_id = created.mission_snapshot.mission_id
+
+    gate_a_record = service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
+        modules=("api",),
+        executor=StubExecutor(
+            forced_status=ExecutionStatus.BLOCKED,
+            retry_directive=RetryDirective.ESCALATE,
+            blocked_reason="manual input required",
+        ),
+    )
+    assert gate_a_record.mission_snapshot.phase == MissionPhase.EXECUTING
+
+    first_report = service.get_execution_reports(mission_id)[0]
+    intervention_payload = service.record_task_intervention(
+        mission_id,
+        first_report.task_id,
+        action="skip",
+        guidance="先跳过这个任务",
+    )
+
+    assert intervention_payload["action"] == "skip"
+    assert intervention_payload["branch_task_id"] is not None
+    assert intervention_payload["waived_task_ids"] == (first_report.task_id,)
+    assert intervention_payload["blocked_task_ids"] == ()
+    updated = service.get_mission(mission_id)
+    assert len(updated.task_interventions) == 1
+    assert updated.task_interventions[0].action == "skip"
+    assert updated.task_interventions[0].task_id == first_report.task_id
+    assert updated.mission_snapshot.phase == MissionPhase.EXECUTING
+
+
+def test_gate_b_checklist_includes_abort_branch_intervention_risk() -> None:
+    service = build_control_service()
+    created = service.create_mission(
+        "Build a user service",
+        plan_template=PlanTemplate.BACKEND_CRUD,
+    )
+    mission_id = created.mission_snapshot.mission_id
+
+    class _SelectiveExecutor:
+        def execute(self, request) -> ExecutionReport:
+            if request.task_id.endswith("T2"):
+                return ExecutionReport(
+                    task_id=request.task_id,
+                    mode=request.mode,
+                    status=ExecutionStatus.BLOCKED,
+                    summary=f"{request.task_id} blocked for manual decision",
+                    tests_run=request.contract.tests,
+                    decisions=("requires product decision for branch scope",),
+                    retry_directive=RetryDirective.ESCALATE,
+                    blocked_reason="manual product decision required",
+                )
+            return ExecutionReport(
+                task_id=request.task_id,
+                mode=request.mode,
+                status=ExecutionStatus.SUCCEEDED,
+                summary=f"{request.task_id} completed",
+                changed_files=request.contract.filesystem_scope.owned_paths,
+                tests_run=request.contract.tests,
+                decisions=("baseline execution completed",),
+            )
+
+    service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
+        modules=("api",),
+        executor=_SelectiveExecutor(),
+    )
+    blocked_report = next(
+        report
+        for report in service.get_execution_reports(mission_id)
+        if report.status == ExecutionStatus.BLOCKED
+    )
+    service.record_task_intervention(
+        mission_id,
+        blocked_report.task_id,
+        action="abort_branch",
+        guidance="先终止这个分支",
+    )
+
+    packet = service.get_gate_packet(mission_id, GateName.GATE_B)
+    risks = {item.risk for item in packet.review_package.gate_b_checklist.risk_assessment}
+    assert any("was aborted by human intervention" in risk for risk in risks)
 
 
 def test_get_missing_mission_raises_not_found() -> None:

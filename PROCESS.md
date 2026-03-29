@@ -1,5 +1,277 @@
 # PROCESS
 
+> 当前口径以顶部最新记录为准。下文出现的 `Phase 1 完成，Phase 2 入口` 等表述，都是对应日期下的历史快照，不代表今天的阶段判断。
+
+## 本轮推进：分支终止联动收口（2026-03-29）
+
+### 完成项
+
+- `abort_branch` 不再停留在 task 级 cleanup：
+  - 任务干预已写入 mission 级 `task_interventions`；
+  - 干预响应新增 `payload.intervention`，直接返回 `branch_task_id / waived_task_ids / blocked_task_ids`。
+- `MissionControlService.record_task_intervention(...)` 已落地：
+  - 支持 `skip` 与 `abort_branch`；
+  - `abort_branch` 会做分支/依赖传播计算，并触发 Gate B 就绪重评估。
+- 当干预后满足交付条件时，mission 会自动从 `executing` 推进到 `gate_b_pending`，并输出标准事件链（`mission:all_passed`、`gate:pending`）。
+- API/CLI/shell/fake runtime 回归已对齐新协议，文档口径（README / SDK / 开发者API / TODO）同步更新。
+
+### 测试结果
+
+- `uv run ruff check src tests`
+- 结果：`All checks passed!`
+- `uv run mypy src`
+- 结果：`Success: no issues found in 59 source files`
+- `PYTHONPATH=src uv run pytest -q`
+- 结果：`332 passed in 26.59s`
+
+### 阶段性判断
+
+- 我们把 “P3-1 最大契约裂缝” 收掉了：`intervene` 现在不仅能动 workspace，还能真正影响 mission 主流程判定。
+
+## 本轮推进：混合规划入口 + 决策 Prompt Contract 收口（2026-03-29）
+
+### 完成项
+
+- 规划链路升级为“模板库 + 选择器 + 显式覆盖”：
+  - `PlanningService` 新增模板选择接口，支持 `library_package / backend_crud / cli_tool`
+  - `TaskContract` 新增 `plan_template / template_reason`
+  - `build_foundation_plan(..., plan_template=...)` 向后兼容，不传时走 deterministic selector
+- 产品入口已打通 `plan_template`：
+  - API：`POST /api/v1/missions` 新增 `plan_template`
+  - CLI：`start/auto/drive/create/tui start` 新增 `--plan-template`
+  - mission state：`planning_template` 持久化并在 Gate A approve 后透传到 foundation planner
+- 决策层新增结构化 Prompt Contract 协议：
+  - 覆盖 `Strategist / Scout / Explorer / Critic / Decider`
+  - 字段固定：`role / objective / allowed_inputs / forbidden_behaviors / required_output_schema / negative_example`
+  - `DecisionService` 新增 `get_prompt_contracts()` 与 `get_prompt_contract(role)` 只读接口
+
+### 测试结果
+
+- `uv run ruff check src tests`
+- 结果：`All checks passed!`
+- `uv run mypy src`
+- 结果：`Success: no issues found in 59 source files`
+- `PYTHONPATH=src uv run pytest -q`
+- 结果：`327 passed in 32.88s`
+
+### 阶段性判断
+
+- 这轮把两条“只在内部存在”的能力变成了产品级协议：规划模板偏好可由用户明确指定并稳定传递，决策角色 prompt 也有了可审计、可复用的结构化 contract。
+
+## 本轮推进：Gate B 结构化验收清单口径同步（2026-03-29）
+
+### 完成项
+
+- 根文档与模块文档已统一补齐 `GateBReviewPackage.gate_b_checklist` 的现状口径，不再把 Gate B 写成“只有 acceptance summary 的人工判断”。
+- 已明确 `gate_b_checklist` 的三块结构：
+  - `requirement_coverage`：来源于 `mission_brief.acceptance_criteria`，并映射执行/QA证据
+  - `risk_assessment`：汇总 `unresolved_risks` 与 repository check 失败
+  - `documentation_check`：覆盖任务合同文档以及根文档 `SDK使用说明.md / 开发者API说明文档.md`
+- 本轮没有改运行时代码，只做文档收口，避免 Gate B 已落地实现与对外文档继续漂移。
+
+### 测试结果
+
+- 全量回归基线已同步到当前口径：`ruff + mypy + pytest` 全通过
+- `pytest`：`316 passed`
+
+### 阶段性判断
+
+- Gate B 的结构化验收清单现在已经是公开产品语义，而不是只存在于控制面代码里的隐含实现。
+
+## 本轮推进：P3-1 任务干预语义补全与测试口径收口（2026-03-29）
+
+### 完成项
+
+- `POST /api/v1/missions/{mission_id}/tasks/{task_id}/intervene` 已从“半可用”推进到“4 动作全部可执行”：
+  - `retry_with_guidance` -> workspace `retry`
+  - `manual_fix` -> `git apply`（要求 git 仓库 + 非空补丁）
+  - `skip` -> workspace `cleanup`，返回 `result=task_skipped`
+  - `abort_branch` -> workspace `cleanup`，返回 `result=branch_abort_recorded`
+- `intervene` 逻辑已抽到 `api.services.invoke_task_intervention(...)`，HTTP / batch CLI / 交互 shell 三条入口复用同一套语义，避免通道漂移。
+- CLI 新增 `mission intervene <mission_id> <task_id> <manual_fix|retry_with_guidance|skip|abort_branch>`，shell 新增 `intervene <task_id> <action> [payload...]`。
+- API 测试补齐 `skip/abort_branch` 两条用例，确保回执字段和 workspace lifecycle 语义固定。
+- CLI / shell 测试预期已收口到当前真实流程语义：`Gate A` 后若 `ready_for_gate_b=True` 会进入 `gate_b_pending`，`auto`/`drive` happy path 可直接完成，不再沿用旧的 `executing` 停驻假设。
+- 根文档同步更新：
+  - `TODO.md` 本地基线更新到 `315 passed`
+  - `开发者API说明文档.md` 对齐 `intervene` 四动作的当前运行时语义
+
+### 测试结果
+
+- `uv run ruff check src tests`
+- 结果：`All checks passed!`
+- `uv run mypy src`
+- 结果：`Success: no issues found in 57 source files`
+- `PYTHONPATH=src uv run pytest -q`
+- 结果：`315 passed in 18.46s`
+
+### 阶段性判断
+
+- `P3-1` 的任务干预接口不再是“设计有 4 个动作、运行时只落 1 个动作”的契约裂缝状态。
+- 当前剩余缺口已经收敛为更高阶语义：`abort_branch` 还不是完整 branch 状态机传播（task 级受控终止已可用）。
+
+## 本轮推进：P2-2/P2-3 收口联动（2026-03-29）
+
+### 完成项
+
+- `execution` adapter 语义继续补硬：
+  - `ExecutionReport` 新增 `adapter_attempt_count`、`adapter_timeout_seconds`
+  - `CommandCodexExecutor` 在成功/阻断两条路径统一回填 attempts/timeout 机器语义
+  - diagnosis 能区分 timeout、retry exhausted、start_failed、protocol、exit_nonzero
+- `observability` exporter 对接口径补齐：
+  - 新增 `CompositeOperationExporter`、`CallbackOperationExporter`、`OTelLikeOperationExporter`
+  - `build_runtime(..., operation_exporter=...)` 已支持接入外部 exporter；若同时有 `state_root`，会和 JSONL exporter 并行 fan-out
+- Textual TUI 从最小工作台推进到稳定工作台：
+  - 增加 `recover-workspace <task_id> <retry|cleanup> [comments...]` 命令
+  - 主面板与动作区补齐 proposal / repository QA / workspaces / trace tree 快捷路径
+  - `watch`/`back` 语义收口为 overlay + 恢复上一个焦点
+  - 按钮映射改为走 presenter 动态命令，不再写死
+- 修复并行协作引入的测试收集冲突：
+  - `tests/tui/test_app.py` 重命名为 `tests/tui/test_textual_app.py`，避免和 `tests/api/test_app.py` basename 冲突
+- P3-1 先行补齐两条高价值 HTTP 读面：
+  - `GET /api/v1/missions/{mission_id}/gates`：一次返回三层 Gate 审批包
+  - `GET /api/v1/missions/{mission_id}/tasks/{task_id}`：返回 task 聚合视图（node/contract/report/qa/workspace/patch）
+- P3-1 继续补齐两条工程排障读面：
+  - `GET /api/v1/missions/{mission_id}/codebase?path=...`：按 `project_root` 返回目录视图或文件内容，并阻断路径逃逸
+  - `GET /api/v1/missions/{mission_id}/diff`：支持 `task_id` 定向 patch 读取，或在 git 仓库上返回工作区 diff
+- P3-1 追加最小任务干预入口：
+  - `POST /api/v1/missions/{mission_id}/tasks/{task_id}/intervene`
+  - 当前先落地 `retry_with_guidance -> workspace retry`；`manual_fix/skip/abort_branch` 返回受控 `409`，避免假装能力已经完整
+- P3-1 补齐 mission 删除入口与状态清理：
+  - `DELETE /api/v1/missions/{mission_id}`
+  - `MissionControlService.delete_mission()` 现在会清理 mission 读模型、timeline 事件、operations 记录与持久化 `state.json`
+
+### 测试结果
+
+- `.venv/bin/ruff check src tests`
+- 结果：`All checks passed!`
+- `.venv/bin/mypy src`
+- 结果：`Success: no issues found in 57 source files`
+- `PYTHONPATH=src .venv/bin/pytest -q`
+- 结果：`308 passed in 15.31s`
+
+### 阶段性判断
+
+- `P2-2` 已从“可读”推进到“可定位 + 可外送 + 可落地诊断”。
+- `P2-3` 已从“最小工作台”推进到“稳定工作台”，主面板切换、恢复路径、按钮语义都有回归测试覆盖。
+- 主线已进入 P3 设计领先项分流阶段，后续不再把未启动的终局能力和当前收口任务混写。
+
+## 本轮推进：P2-2 可观测性收口与诊断读面统一（2026-03-29）
+
+### 完成项
+
+- observability 增加正式 exporter 接缝，并落地 mission 级 JSONL 导出：
+  - 新增 `OperationRecordExporter` / `JsonlOperationExporter`
+  - `build_runtime(..., state_root=...)` 会自动把导出路径配置到 `state_root/missions/<mission_id>/operations.jsonl`
+  - 导出失败为 best-effort，不会打断 `ObservabilityStore.append()` 主流程
+- `MissionControlService` 增加 `get_operations_diagnosis()`，把诊断视图从“临时解析 summary 字段”升级为正式读面。
+- API / CLI / shell / TUI 的 diagnosis 读取语义统一：
+  - HTTP：`GET /api/v1/missions/{mission_id}/operations/diagnosis`
+  - batch CLI：`mission inspect ... operations-diagnosis`
+  - 交互 shell：`inspect operations-diagnosis|operations_diagnosis`
+  - Textual TUI：`inspect operations-diagnosis|operations_diagnosis`
+- 根文档已按最新实现修正：不再把 TUI diagnosis 写成“待补”。
+
+### 测试结果
+
+- `.venv/bin/ruff check src tests`
+- 结果：`All checks passed!`
+- `.venv/bin/mypy src`
+- 结果：`Success: no issues found in 57 source files`
+- `PYTHONPATH=src .venv/bin/pytest -q`
+- 结果：`278 passed in 14.61s`
+
+### 阶段性判断
+
+- `P2-2` 从“有读面”推进到“可导出 + 可诊断 + 交互入口一致”的状态，排障闭环比上一轮更可用。
+- 当前仍待补的是 exporter 外送（OTel 等）和 adapter 级失败分类深化，不是基础可观测能力缺失。
+
+## 本轮推进：根文档口径收口到当前真实实现（2026-03-29）
+
+### 完成项
+
+- 根文档统一继续使用 `CodeMesh` 命名，不再混入旧称呼。
+- `README.md`、`SDK使用说明.md`、`开发者API说明文档.md` 已把阶段定位统一改成“`Phase 2 主干已成立，当前处于收口阶段`”，不再把当前实现误写成 `Phase 1` 入口态。
+- observability / operations 读面说明已按真实实现收口：
+  - HTTP 已明确列出 `operations`、`operations-summary`、`operations-diagnosis`、`operations-traces`、`operation-trace-tree`
+  - batch CLI inspect 已明确列出连字符 selector：`operations-summary`、`operations-diagnosis`、`operations-traces`、`operation-trace-tree --trace-id`
+  - 长期 shell 已明确接受连字符与下划线两套 selector
+  - TUI 当前只支持 `operations`、`operations-summary`、`operations-traces`、`operations_trace <trace_id>`；`operations_diagnosis` 已明确标注为待补，而不是继续假装已经实现
+- `TODO.md` 已改成可执行口径：一方面补记已完成主轴，一方面把当前未完成项拆成能直接落代码和测试的动作；同时去掉了“门禁全绿”这类与当前仓库不符的旧口径。
+
+### 测试结果
+
+- 本轮没有修改业务代码，只做根文档收口。
+- 为了校正文档基线，额外执行了当前仓库校验：
+  - `uv run mypy src`
+  - 结果：`Success: no issues found in 57 source files`
+  - `uv run ruff check src tests`
+  - 结果：失败，当前命中 `src/codemesh/missions/control.py:1:1 I001 Import block is un-sorted or un-formatted`
+  - `uv run pytest -q`
+  - 结果：`266 passed, 5 failed in 21.19s`
+  - 当前失败集中在 CLI / shell 相关测试仍假设任务会停在 `executing`，但当前真实行为已经推进到 `completed` / `gate_b`
+
+### 阶段性判断
+
+- 文档口径现在终于和真实实现对齐了：CodeMesh 不是“Phase 2 入口”，而是“Phase 2 主干已成立，当前收口中”。
+- operations 读面已经形成稳定主链，但交互面还没有完全对齐；最直接的剩余缺口是 TUI 还没有独立 `operations_diagnosis` inspect selector。
+
+## 本轮推进：P2-1 workspace 恢复动作正式闭环（2026-03-29）
+
+### 完成项
+
+- `P2-1` 从“恢复语义提示”推进到“可执行恢复动作”：`retry / cleanup` 现在都有正式动作路径，而不是只留给人工看 metadata 猜下一步。
+- 核心恢复引擎新增正式动作执行：
+  - 可重试冲突（`project_root_drifted / target_branch_mismatch`）支持真实重试 merge
+  - 非可重试冲突（例如 `git_merge_failed`）会明确拒绝自动重试并保留人工介入语义
+  - `cleanup` 只在安全状态可执行，防止误清理活跃现场
+- 控制面/API/CLI/shell 完整打通：
+  - `MissionControlService.recover_task_workspace(...)`
+  - `POST /api/v1/missions/{mission_id}/workspaces/{task_id}/recover`
+  - `codemesh mission workspace-recover <mission_id> <task_id> <retry|cleanup>`
+  - shell `recover-workspace <task_id> <retry|cleanup> [comments...]`
+- 兼容性保持：原有 `get_task_workspace / list_task_workspaces` 读面语义不变，新增能力以增量方式接入，不破坏既有命令与接口。
+
+### 测试结果
+
+- `.venv/bin/ruff check src tests`
+- 结果：`All checks passed!`
+- `.venv/bin/mypy src`
+- 结果：`Success: no issues found in 56 source files`
+- `PYTHONPATH=src .venv/bin/pytest -q`
+- 结果：`264 passed in 12.72s`
+
+### 阶段性判断
+
+- `P2-1` 的“恢复接口缺口”已经收口，当前系统从“可观察恢复语义”升级到了“可执行恢复动作”。
+- 下一阶段主线应切到 `P2-2`（可观测性深化与错误语义产品化）和 `P2-3`（Textual TUI 稳定工作台收口）。
+
+## 本轮推进：P2-1 冲突恢复分流（2026-03-28）
+
+### 完成项
+
+- `execution/workspace` 的 `merge_blocked` 恢复语义从“一刀切 manual”升级为按冲突原因分流：
+  - `project_root_drifted / target_branch_mismatch` -> `recovery_state=retryable`、`recovery_action=retry`
+  - 其余 merge blocked 原因 -> `manual_intervention / manual_resolution`
+- `MissionControlService.get_task_workspace()` 顶层 payload 新增 `recovery_state / manual_resolution_required / terminal`，并把 `recommended_action` 与恢复语义打通；可重试场景现在会给出 `retry_from_workspace`。
+- 控制面恢复提示补齐原因级文案：`target_branch_mismatch` 与 `project_root_drifted` 会给出明确“可重试前置动作”提示。
+- 补强回归测试：
+  - `tests/execution/test_workspace.py`：覆盖 merge blocked 的可重试/人工介入分流
+  - `tests/missions/test_mission_control.py`：覆盖 workspace payload 新字段与 `retry_from_workspace`
+  - `tests/missions/test_persistence.py`：收紧为持久化语义验证，避免依赖本地仓库是否 git/是否干净
+
+### 测试结果
+
+- `.venv/bin/ruff check src tests`
+- 结果：`All checks passed!`
+- `.venv/bin/mypy src`
+- 结果：`Success: no issues found in 56 source files`
+- `PYTHONPATH=src .venv/bin/pytest -q`
+- 结果：`241 passed in 11.01s`
+
+### 阶段性判断
+
+- 这轮的价值不在“再加字段”，而在把 P2-1 的关键判断做成机器可消费的恢复分流：现在上层不需要猜 `merge_blocked` 到底该重试还是该人工处理。
+
 ## 本轮推进：TODO 与设计差距重新对齐（2026-03-28）
 
 ### 完成项
@@ -918,3 +1190,27 @@
 - 当前实现与设计的主干方向一致：工件驱动、合同执行、人类 Gate、治理闭环都还在；主要差距集中在 Gate 审批包产品化、SSE/CLI 入口，以及更真实的多任务并发执行。
 - 下一步按 `TODO.md` 推进：`P0` 先收口 mission 持久化、Gate 审批包产品化、公共契约冻结；`P1` 再进入实时事件分发与可配置任务树；`P2 / P3` 处理隔离执行、SDK、部署与权限边界。
 - 当前新增的硬约束总结见 `docs/ARCHITECTURE_GUARDRAILS.md`。
+
+## 本轮文档收口（2026-03-29）
+
+### 完成项
+
+- 把产品边界正式收口为**单用户 CLI/TUI 工作台**，明确网页、多用户、SaaS 不进入当前交付范围。
+- 更新 [docs/终端TUI交互设计.md](docs/终端TUI交互设计.md)：
+  - 同步协议命名改为“终端客户端同步协议”。
+  - “与当前实现关系”改成已落地能力（`start/resume`、`tui start/resume`、`watch/back`、proposal/workspace 恢复等）。
+- 更新 [docs/运行时目录与CLI体验设计.md](docs/运行时目录与CLI体验设计.md)：
+  - 去掉“长期交互式 TUI 未落地”的过时描述。
+  - 补充 shell/TUI 双入口已落地状态，保留真实执行器围栏作为下一收口点。
+- 更新 [TODO.md](TODO.md)：
+  - 将“网页产品面”从当前主线缺口移出。
+  - 把 P3 主线改为 CLI/TUI 产品面补齐。
+  - 将远端客户端化与多租户能力标记为冻结研究项/独立产品线。
+
+### 测试结果
+
+- 本轮仅做文档收口，不涉及 `src/` 或 `tests/` 代码改动，未触发新的运行时回归风险。
+
+### 阶段性判断
+
+- 产品叙事、交互设计和待办路线已与“单用户 CLI/TUI 工具”目标一致，不再混入网页/多用户导向的执行噪音。

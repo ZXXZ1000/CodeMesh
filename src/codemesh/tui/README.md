@@ -10,6 +10,7 @@
 输出：
 - `sidebar + main panel + actions + command output` 四块工作台读面
 - 对 `create/resume/status/inspect/approve/revise/reject/watch/back` 等基本动作的驱动
+- 对 `recover-workspace <task_id> <retry|cleanup> [comments...]` 的直接驱动
 
 公共 API：
 - `CodeMeshTuiPresenter`
@@ -28,6 +29,6 @@
 当前工作台：
 - Header：展示 mission/phase/status/gate
 - Sidebar：展示 mission 读面摘要与最近 timeline
-- Main Panel：默认聚焦当前最该看的 gate/task/proposal，可被 `inspect` 覆盖
-- Action：展示可直接触发的命令
-- Command：允许输入 `status / inspect / approve / revise / reject / watch / back / quit`
+- Main Panel：默认聚焦当前最该看的 gate/proposal/workspace/repository qa/trace tree，可被 `inspect` 覆盖
+- Action：展示可直接触发的命令，包括 proposal/repository qa/workspace/trace tree 的直达 inspect 路径
+- Command：允许输入 `status / inspect / recover-workspace / approve / revise / reject / watch / back / quit`

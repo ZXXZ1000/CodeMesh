@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import inspect
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from codemesh.gates import GateDecision
@@ -26,6 +30,7 @@ class MissionApiService(Protocol):
         requirement: str,
         module: str | None = None,
         modules: tuple[str, ...] | None = None,
+        plan_template: str | None = None,
     ) -> Any:
         """Create or run a mission from the requirement and return a serializable result."""
 
@@ -37,6 +42,9 @@ class MissionApiService(Protocol):
 
     def get_mission(self, mission_id: str) -> Any:
         """Return a serializable mission detail payload."""
+
+    def delete_mission(self, mission_id: str) -> Any:
+        """Delete one mission and return a serializable deletion payload."""
 
     def get_gate_packet(self, mission_id: str, gate_name: Any) -> Any:
         """Return the serialized review package for a specific gate."""
@@ -86,6 +94,9 @@ class MissionApiService(Protocol):
     def get_repository_qa_report(self, mission_id: str) -> Any:
         """Return the serialized repository qa report."""
 
+    def get_task_interventions(self, mission_id: str) -> Any:
+        """Return serialized task intervention records for a mission."""
+
     def get_operations(
         self,
         mission_id: str,
@@ -127,6 +138,28 @@ class MissionApiService(Protocol):
     def get_task_workspace(self, mission_id: str, task_id: str) -> Any:
         """Return the serialized workspace payload for a task."""
 
+    def recover_task_workspace(
+        self,
+        mission_id: str,
+        task_id: str,
+        *,
+        action: str,
+        comments: str | None = None,
+        decided_by: str = "human_founder",
+    ) -> Any:
+        """Apply a workspace recovery action and return a serializable payload."""
+
+    def record_task_intervention(
+        self,
+        mission_id: str,
+        task_id: str,
+        *,
+        action: str,
+        guidance: str | None = None,
+        decided_by: str = "human_founder",
+    ) -> Any:
+        """Record task intervention semantics at mission level and return payload."""
+
     def get_patch(self, mission_id: str, task_id: str) -> Any:
         """Return the serialized patch payload for a task execution artifact."""
 
@@ -153,6 +186,236 @@ class MissionRuntime(Protocol):
     mission_control_service: MissionApiService
 
 
+_WORKSPACE_RECOVERY_METHOD_NAMES = (
+    "recover_task_workspace",
+    "recover_workspace",
+    "apply_workspace_recovery",
+)
+_TASK_INTERVENTION_METHOD_NAMES = (
+    "record_task_intervention",
+    "intervene_task",
+)
+
+
+def invoke_workspace_recovery(
+    service: MissionApiService,
+    mission_id: str,
+    task_id: str,
+    *,
+    action: str,
+    comments: str | None = None,
+    decided_by: str = "human_founder",
+) -> Any:
+    for method_name in _WORKSPACE_RECOVERY_METHOD_NAMES:
+        candidate = getattr(service, method_name, None)
+        if callable(candidate):
+            result = _call_workspace_recovery_method(
+                candidate,
+                mission_id=mission_id,
+                task_id=task_id,
+                action=action,
+                comments=comments,
+                decided_by=decided_by,
+            )
+            return _normalize_workspace_recovery_payload(
+                service,
+                mission_id=mission_id,
+                task_id=task_id,
+                result=result,
+            )
+    raise MissionServiceUnavailableError(
+        "mission_control_service does not expose a workspace recovery method"
+    )
+
+
+def _call_workspace_recovery_method(
+    method: Callable[..., Any],
+    *,
+    mission_id: str,
+    task_id: str,
+    action: str,
+    comments: str | None,
+    decided_by: str,
+) -> Any:
+    parameters = inspect.signature(method).parameters
+    positional_args: list[Any] = [mission_id, task_id]
+    keyword_args: dict[str, Any] = {}
+    if "action" in parameters:
+        keyword_args["action"] = action
+    else:
+        positional_args.append(action)
+    if "comments" in parameters:
+        keyword_args["comments"] = comments
+    if "decided_by" in parameters:
+        keyword_args["decided_by"] = decided_by
+    return method(*positional_args, **keyword_args)
+
+
+def _normalize_workspace_recovery_payload(
+    service: MissionApiService,
+    *,
+    mission_id: str,
+    task_id: str,
+    result: Any,
+) -> Any:
+    if _workspace_payload_is_complete(result):
+        return result
+    workspace_reader = getattr(service, "get_task_workspace", None)
+    if not callable(workspace_reader):
+        return result
+    workspace_payload = workspace_reader(mission_id, task_id)
+    if _workspace_payload_is_complete(workspace_payload):
+        return workspace_payload
+    return result
+
+
+def invoke_task_intervention(
+    service: MissionApiService,
+    mission_id: str,
+    task_id: str,
+    *,
+    action: str,
+    guidance: str | None = None,
+    patch_content: str | None = None,
+    decided_by: str = "human_founder",
+    project_root: str | Path | None = None,
+) -> dict[str, Any]:
+    service.get_mission(mission_id)
+
+    if action == "retry_with_guidance":
+        workspace_payload = invoke_workspace_recovery(
+            service,
+            mission_id,
+            task_id,
+            action="retry",
+            comments=guidance,
+            decided_by=decided_by,
+        )
+        return {
+            "task_id": task_id,
+            "action": action,
+            "guidance": guidance,
+            "workspace": workspace_payload,
+        }
+
+    if action == "manual_fix":
+        if patch_content is None or not patch_content.strip():
+            raise MissionControlError("manual_fix requires non-empty patch_content")
+        if project_root is None:
+            raise MissionControlError("manual_fix requires project_root")
+        resolved_root = Path(project_root).expanduser().resolve()
+        if not (resolved_root / ".git").exists():
+            raise MissionControlError("manual_fix requires project_root to be a git repository")
+        completed = subprocess.run(
+            ("git", "-C", str(resolved_root), "apply", "--whitespace=nowarn", "-"),
+            check=False,
+            input=patch_content,
+            text=True,
+            capture_output=True,
+        )
+        if completed.returncode != 0:
+            detail = completed.stderr.strip() or completed.stdout.strip()
+            if not detail:
+                detail = "git apply failed"
+            raise MissionControlError(detail)
+        return {
+            "task_id": task_id,
+            "action": action,
+            "result": "patch_applied",
+            "project_root": str(resolved_root),
+        }
+
+    if action in {"skip", "abort_branch"}:
+        workspace_payload = invoke_workspace_recovery(
+            service,
+            mission_id,
+            task_id,
+            action="cleanup",
+            comments=guidance,
+            decided_by=decided_by,
+        )
+        intervention_payload = _record_task_intervention_if_supported(
+            service,
+            mission_id=mission_id,
+            task_id=task_id,
+            action=action,
+            guidance=guidance,
+            decided_by=decided_by,
+        )
+        result = "task_skipped" if action == "skip" else "branch_abort_recorded"
+        return {
+            "task_id": task_id,
+            "action": action,
+            "guidance": guidance,
+            "result": result,
+            "workspace": workspace_payload,
+            "intervention": intervention_payload,
+        }
+
+    raise MissionControlError(f"unsupported task intervention action {action!r}")
+
+
+def _workspace_payload_is_complete(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    required_fields = {
+        "lifecycle_status",
+        "recommended_action",
+        "recovery_hint",
+    }
+    return required_fields.issubset(payload)
+
+
+def _record_task_intervention_if_supported(
+    service: MissionApiService,
+    *,
+    mission_id: str,
+    task_id: str,
+    action: str,
+    guidance: str | None,
+    decided_by: str,
+) -> dict[str, Any] | None:
+    for method_name in _TASK_INTERVENTION_METHOD_NAMES:
+        candidate = getattr(service, method_name, None)
+        if not callable(candidate):
+            continue
+        return _call_task_intervention_method(
+            candidate,
+            mission_id=mission_id,
+            task_id=task_id,
+            action=action,
+            guidance=guidance,
+            decided_by=decided_by,
+        )
+    return None
+
+
+def _call_task_intervention_method(
+    method: Callable[..., Any],
+    *,
+    mission_id: str,
+    task_id: str,
+    action: str,
+    guidance: str | None,
+    decided_by: str,
+) -> dict[str, Any]:
+    parameters = inspect.signature(method).parameters
+    positional_args: list[Any] = [mission_id, task_id]
+    keyword_args: dict[str, Any] = {}
+    if "action" in parameters:
+        keyword_args["action"] = action
+    else:
+        positional_args.append(action)
+    if "guidance" in parameters:
+        keyword_args["guidance"] = guidance
+    if "decided_by" in parameters:
+        keyword_args["decided_by"] = decided_by
+    payload = method(*positional_args, **keyword_args)
+    if isinstance(payload, dict):
+        return payload
+    return {"result": payload}
+
+
 __all__ = [
     "MissionApiError",
     "MissionApiService",
@@ -160,4 +423,6 @@ __all__ = [
     "MissionNotFoundError",
     "MissionRuntime",
     "MissionServiceUnavailableError",
+    "invoke_task_intervention",
+    "invoke_workspace_recovery",
 ]

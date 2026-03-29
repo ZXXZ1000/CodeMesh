@@ -13,8 +13,11 @@ from codemesh.execution import (
     WorkspaceMergeConflictError,
     WorkspaceMode,
     WorkspaceRecoveryAction,
+    WorkspaceRecoveryCommand,
+    WorkspaceRecoveryError,
     WorkspaceRecoveryState,
     cleanup_task_workspace,
+    execute_workspace_recovery_action,
     is_git_repository,
     mark_task_workspace,
     mark_task_workspace_merge_blocked,
@@ -104,11 +107,11 @@ def test_merge_task_workspace_rejects_stale_workspace(tmp_path) -> None:
     assert metadata["lifecycle_status"] == WorkspaceLifecycleStatus.MERGE_BLOCKED.value
     assert metadata["mergeable"] is False
     assert metadata["merge_block_reason"] == WorkspaceMergeBlockReason.PROJECT_ROOT_DRIFTED.value
-    assert metadata["recovery_action"] == WorkspaceRecoveryAction.MANUAL_RESOLUTION.value
-    assert metadata["recovery_state"] == WorkspaceRecoveryState.MANUAL_INTERVENTION.value
+    assert metadata["recovery_action"] == WorkspaceRecoveryAction.RETRY.value
+    assert metadata["recovery_state"] == WorkspaceRecoveryState.RETRYABLE.value
     assert metadata["openable"] is True
-    assert metadata["retry_safe"] is False
-    assert metadata["manual_resolution_required"] is True
+    assert metadata["retry_safe"] is True
+    assert metadata["manual_resolution_required"] is False
 
 
 def test_merge_task_workspace_copies_owned_paths_back_to_project_root(tmp_path) -> None:
@@ -292,6 +295,10 @@ def test_merge_task_workspace_aborts_failed_git_merge(tmp_path, monkeypatch) -> 
     assert metadata["lifecycle_status"] == WorkspaceLifecycleStatus.MERGE_BLOCKED.value
     assert metadata["mergeable"] is False
     assert metadata["merge_block_reason"] == WorkspaceMergeBlockReason.GIT_MERGE_FAILED.value
+    assert metadata["recovery_action"] == WorkspaceRecoveryAction.MANUAL_RESOLUTION.value
+    assert metadata["recovery_state"] == WorkspaceRecoveryState.MANUAL_INTERVENTION.value
+    assert metadata["retry_safe"] is False
+    assert metadata["manual_resolution_required"] is True
 
 
 def test_merge_task_workspace_uses_git_merge_for_git_worktree(tmp_path, monkeypatch) -> None:
@@ -529,6 +536,10 @@ def test_merge_task_workspace_rejects_git_merge_when_target_branch_is_not_checke
         metadata["merge_block_reason"]
         == WorkspaceMergeBlockReason.TARGET_BRANCH_MISMATCH.value
     )
+    assert metadata["recovery_action"] == WorkspaceRecoveryAction.RETRY.value
+    assert metadata["recovery_state"] == WorkspaceRecoveryState.RETRYABLE.value
+    assert metadata["retry_safe"] is True
+    assert metadata["manual_resolution_required"] is False
 
 
 def test_cleanup_task_workspace_removes_copy_workspace_idempotently(tmp_path) -> None:
@@ -657,3 +668,208 @@ def test_read_task_workspace_record_backfills_recovery_fields_for_legacy_metadat
     assert metadata["manual_resolution_required"] is False
     assert metadata["terminal"] is False
     assert metadata["last_transition_at"] is None
+
+
+def test_execute_workspace_recovery_retry_merges_target_branch_mismatch_workspace(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    project_root = tmp_path / "project"
+    workspace_root = tmp_path / ".codemesh" / "workspaces" / "mission-1" / "task-1"
+    project_root.mkdir(parents=True)
+    workspace_root.mkdir(parents=True)
+    (workspace_root / WORKSPACE_METADATA_FILENAME).write_text(
+        json.dumps(
+            {
+                "mission_id": "mission-1",
+                "task_id": "task-1",
+                "project_root": str(project_root),
+                "workspace_root": str(workspace_root),
+                "owned_paths": ["src/app.py"],
+                "base_snapshot": {},
+                "merge_strategy": "task_branch",
+                "target_branch": "main",
+                "branch_name": "task/task-1",
+                "workspace_mode": WorkspaceMode.GIT_WORKTREE.value,
+                "git_ref": "main",
+                "lifecycle_status": WorkspaceLifecycleStatus.MERGE_BLOCKED.value,
+                "workspace_exists": True,
+                "mergeable": False,
+                "merged_paths": [],
+                "merge_block_reason": WorkspaceMergeBlockReason.TARGET_BRANCH_MISMATCH.value,
+                "merge_block_detail": "target branch mismatch",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def fake_run_git_command(root, *args):
+        if root == workspace_root and args == ("status", "--short"):
+            return subprocess.CompletedProcess(
+                args=("git",),
+                returncode=0,
+                stdout="",
+                stderr="",
+            )
+        if root == project_root and args == ("rev-parse", "--abbrev-ref", "HEAD"):
+            return subprocess.CompletedProcess(
+                args=("git",),
+                returncode=0,
+                stdout="main\n",
+                stderr="",
+            )
+        if root == project_root and args == ("merge-base", "main", "task/task-1"):
+            return subprocess.CompletedProcess(
+                args=("git",),
+                returncode=0,
+                stdout="base-commit\n",
+                stderr="",
+            )
+        if root == project_root and args == ("rev-parse", "task/task-1"):
+            return subprocess.CompletedProcess(
+                args=("git",),
+                returncode=0,
+                stdout="task-commit\n",
+                stderr="",
+            )
+        if root == project_root and args == ("merge", "--no-ff", "--no-edit", "task/task-1"):
+            return subprocess.CompletedProcess(
+                args=("git",),
+                returncode=0,
+                stdout="",
+                stderr="",
+            )
+        raise AssertionError(f"unexpected git command: root={root} args={args}")
+
+    monkeypatch.setattr(workspace_module, "_run_git_command", fake_run_git_command)
+
+    metadata = execute_workspace_recovery_action(
+        project_root=project_root,
+        workspace_root=workspace_root,
+        owned_paths=("src/app.py",),
+        action=WorkspaceRecoveryCommand.RETRY,
+    )
+
+    assert metadata["lifecycle_status"] == WorkspaceLifecycleStatus.MERGED.value
+    assert metadata["recovery_action"] == WorkspaceRecoveryAction.CLEANUP.value
+    assert metadata["recovery_state"] == WorkspaceRecoveryState.CLEANUP_READY.value
+    assert metadata["cleanup_safe"] is True
+
+
+def test_execute_workspace_recovery_retry_refreshes_project_root_drifted_workspace(
+    tmp_path,
+) -> None:
+    project_root = tmp_path / "project"
+    workspace_root = tmp_path / ".codemesh" / "workspaces" / "mission-1" / "task-1"
+    (project_root / "src" / "app").mkdir(parents=True)
+    (workspace_root / "src" / "app").mkdir(parents=True)
+    (project_root / "src" / "app" / "__init__.py").write_text(
+        "VALUE = 'project'\n",
+        encoding="utf-8",
+    )
+    (workspace_root / "src" / "app" / "__init__.py").write_text(
+        "VALUE = 'workspace'\n",
+        encoding="utf-8",
+    )
+    (workspace_root / WORKSPACE_METADATA_FILENAME).write_text(
+        json.dumps(
+            {
+                "mission_id": "mission-1",
+                "task_id": "task-1",
+                "project_root": str(project_root),
+                "workspace_root": str(workspace_root),
+                "owned_paths": ["src/app/"],
+                "base_snapshot": {"src/app/__init__.py": "stale"},
+                "merge_strategy": "copy",
+                "target_branch": None,
+                "branch_name": None,
+                "workspace_mode": WorkspaceMode.COPY.value,
+                "git_ref": None,
+                "lifecycle_status": WorkspaceLifecycleStatus.MERGE_BLOCKED.value,
+                "workspace_exists": True,
+                "mergeable": False,
+                "merged_paths": [],
+                "merge_block_reason": WorkspaceMergeBlockReason.PROJECT_ROOT_DRIFTED.value,
+                "merge_block_detail": "project root drifted",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    metadata = execute_workspace_recovery_action(
+        project_root=project_root,
+        workspace_root=workspace_root,
+        owned_paths=("src/app/",),
+        action="retry",
+    )
+
+    assert (project_root / "src" / "app" / "__init__.py").read_text(
+        encoding="utf-8"
+    ) == "VALUE = 'workspace'\n"
+    assert metadata["lifecycle_status"] == WorkspaceLifecycleStatus.MERGED.value
+    assert metadata["cleanup_safe"] is True
+
+
+def test_execute_workspace_recovery_retry_rejects_manual_intervention_workspace(
+    tmp_path,
+) -> None:
+    project_root = tmp_path / "project"
+    workspace_root = tmp_path / ".codemesh" / "workspaces" / "mission-1" / "task-1"
+    project_root.mkdir(parents=True)
+    workspace_root.mkdir(parents=True)
+    mark_task_workspace_merge_blocked(
+        workspace_root=workspace_root,
+        reason=WorkspaceMergeBlockReason.GIT_MERGE_FAILED,
+        detail="merge conflict",
+    )
+
+    with pytest.raises(WorkspaceRecoveryError, match="retryable merge_blocked"):
+        execute_workspace_recovery_action(
+            project_root=project_root,
+            workspace_root=workspace_root,
+            owned_paths=("src/app.py",),
+            action="retry",
+        )
+
+
+def test_execute_workspace_recovery_cleanup_cleans_merged_workspace(tmp_path) -> None:
+    project_root = tmp_path / "project"
+    workspace_root = tmp_path / ".codemesh" / "workspaces" / "mission-1" / "task-1"
+    project_root.mkdir(parents=True)
+    workspace_root.mkdir(parents=True)
+    mark_task_workspace(
+        workspace_root=workspace_root,
+        lifecycle_status=WorkspaceLifecycleStatus.MERGED,
+        merged_paths=("src/app.py",),
+        reason="merge_completed",
+    )
+
+    metadata = execute_workspace_recovery_action(
+        project_root=project_root,
+        workspace_root=workspace_root,
+        owned_paths=("src/app.py",),
+        action=WorkspaceRecoveryCommand.CLEANUP,
+    )
+
+    assert metadata["lifecycle_status"] == WorkspaceLifecycleStatus.CLEANED.value
+    assert metadata["recovery_state"] == WorkspaceRecoveryState.FINALIZED.value
+    assert metadata["terminal"] is True
+
+
+def test_execute_workspace_recovery_cleanup_rejects_active_workspace(tmp_path) -> None:
+    project_root = tmp_path / "project"
+    workspace_root = tmp_path / ".codemesh" / "workspaces" / "mission-1" / "task-1"
+    project_root.mkdir(parents=True)
+    workspace_root.mkdir(parents=True)
+    mark_task_workspace(
+        workspace_root=workspace_root,
+        lifecycle_status=WorkspaceLifecycleStatus.ACTIVE,
+    )
+
+    with pytest.raises(WorkspaceRecoveryError, match="cleanup_ready or terminal"):
+        execute_workspace_recovery_action(
+            project_root=project_root,
+            workspace_root=workspace_root,
+            owned_paths=("src/app.py",),
+            action="cleanup",
+        )

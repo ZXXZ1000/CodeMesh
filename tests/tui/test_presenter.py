@@ -1,7 +1,290 @@
 from __future__ import annotations
 
+from copy import deepcopy
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+
 from codemesh.app import build_runtime
+from codemesh.gates import GateName
+from codemesh.missions import MissionControlError, MissionNotFoundError
 from codemesh.tui import CodeMeshTuiPresenter
+
+
+class _TuiWorkspaceService:
+    def __init__(
+        self,
+        *,
+        phase: str = "executing",
+        status: str = "active",
+        current_gate: GateName | None = None,
+        recommended_surface: str = "operation_trace_tree",
+        latest_trace_id: str | None = "trace-1",
+    ) -> None:
+        self.phase = phase
+        self.status = status
+        self.current_gate = current_gate
+        self.recommended_surface = recommended_surface
+        self.latest_trace_id = latest_trace_id
+        self._proposals = [
+            {
+                "proposal_id": "P-1",
+                "status": "pending",
+                "title": "Promote repository policy",
+            }
+        ]
+        self._repository_qa = {
+            "summary": "Repository QA found a blocking check",
+            "status": "fail",
+            "scope": ["src/codemesh/tui"],
+        }
+        self._operation_traces = [
+            {
+                "trace_id": "trace-1",
+                "status": "blocked",
+                "task_id": "T-3",
+                "event": "execution.task.run",
+            }
+        ]
+        self._trace_trees = {
+            "trace-1": {
+                "trace_id": "trace-1",
+                "root_span_id": "span-1",
+                "children": [{"span_id": "span-2", "status": "blocked"}],
+            }
+        }
+        self._workspaces = {
+            "T-3": self._workspace_payload(
+                "T-3",
+                lifecycle_status="retained",
+                recovery_action="retry",
+                recommended_action="retry_from_workspace",
+                recovery_hint="workspace was retained after a blocked execution",
+                retry_safe=True,
+                openable=True,
+            ),
+            "T-4": self._workspace_payload(
+                "T-4",
+                lifecycle_status="merged",
+                recovery_action="cleanup",
+                recommended_action="cleanup",
+                recovery_hint="workspace changes were merged and can now be cleaned",
+                cleanup_safe=True,
+                openable=True,
+            ),
+            "T-2": self._workspace_payload(
+                "T-2",
+                lifecycle_status="cleaned",
+                recovery_action="none",
+                recommended_action="inspect_workspaces",
+                recovery_hint="workspace is already cleaned and cannot be retried",
+                terminal=True,
+                openable=False,
+            ),
+        }
+
+    def get_mission(self, mission_id: str) -> SimpleNamespace:
+        del mission_id
+        return SimpleNamespace(
+            mission_snapshot=SimpleNamespace(
+                phase=SimpleNamespace(value=self.phase),
+                status=SimpleNamespace(value=self.status),
+                current_gate=self.current_gate,
+            ),
+            planning_modules=("tui",),
+            acceptance_summary=SimpleNamespace(accepted=False),
+        )
+
+    def get_gate_packet(self, mission_id: str, gate_name: GateName) -> SimpleNamespace:
+        del mission_id, gate_name
+        return SimpleNamespace(summary="Gate review is waiting", allowed_actions=())
+
+    def get_task_tree(self, mission_id: str) -> dict[str, object]:
+        del mission_id
+        return {"task_id": "T-1", "title": "Investigate recovery path"}
+
+    def get_timeline(self, mission_id: str) -> list[SimpleNamespace]:
+        del mission_id
+        return [
+            SimpleNamespace(
+                event_id=1,
+                event_type="mission:created",
+                payload={"mission_id": "mission-001"},
+            )
+        ]
+
+    def get_operations_summary(self, mission_id: str) -> dict[str, object]:
+        del mission_id
+        return {
+            "mission_id": "mission-001",
+            "total_count": 4,
+            "trace_count": 1,
+            "succeeded_count": 2,
+            "failed_count": 1,
+            "blocked_count": 1,
+            "diagnosis": self.get_operations_diagnosis("mission-001"),
+        }
+
+    def get_operations_diagnosis(self, mission_id: str) -> dict[str, object]:
+        del mission_id
+        return {
+            "mission_id": "mission-001",
+            "severity": "critical",
+            "recommended_surface": self.recommended_surface,
+            "reason": "latest blocked operation should be inspected through trace tree",
+            "latest_failure_event": "execution.task.run",
+            "latest_trace_id": self.latest_trace_id,
+            "latest_task_id": "T-3",
+            "primary_inspect_selector": "operations-traces",
+            "suggested_inspect_selectors": [
+                "operations-traces",
+                "operation-trace",
+                "repository-qa",
+            ],
+        }
+
+    def list_task_workspaces(self, mission_id: str) -> list[dict[str, object]]:
+        del mission_id
+        return [deepcopy(workspace) for workspace in self._workspaces.values()]
+
+    def get_task_workspace(self, mission_id: str, task_id: str) -> dict[str, object]:
+        del mission_id
+        if task_id not in self._workspaces:
+            raise MissionNotFoundError(f"workspace {task_id!r} not found")
+        return deepcopy(self._workspaces[task_id])
+
+    def recover_task_workspace(
+        self,
+        mission_id: str,
+        task_id: str,
+        *,
+        action: str,
+        comments: str | None = None,
+        decided_by: str = "human_founder",
+    ) -> dict[str, object]:
+        del mission_id
+        workspace = self.get_task_workspace("mission-001", task_id)
+        if action == "retry":
+            if workspace.get("retry_safe") is not True:
+                raise MissionControlError(
+                    f"workspace {task_id!r} is not recoverable via retry"
+                )
+            self._workspaces[task_id] = self._workspace_payload(
+                task_id,
+                lifecycle_status="active",
+                recovery_action="open",
+                recommended_action="open_workspace",
+                recovery_hint="workspace was reopened for retry",
+                comments=comments,
+                decided_by=decided_by,
+                openable=True,
+            )
+        elif action == "cleanup":
+            if workspace.get("cleanup_safe") is not True:
+                raise MissionControlError(
+                    f"workspace {task_id!r} is not recoverable via cleanup"
+                )
+            self._workspaces[task_id] = self._workspace_payload(
+                task_id,
+                lifecycle_status="cleaned",
+                recovery_action="none",
+                recommended_action="inspect_workspaces",
+                recovery_hint="workspace has been cleaned after review",
+                terminal=True,
+                comments=comments,
+                decided_by=decided_by,
+                openable=False,
+            )
+        else:
+            raise MissionControlError(
+                "workspace recovery action must be one of: retry, cleanup"
+            )
+        return {"task_id": task_id, "result": "applied"}
+
+    def get_proposals(self, mission_id: str) -> list[dict[str, object]]:
+        del mission_id
+        return deepcopy(self._proposals)
+
+    def get_repository_qa_report(self, mission_id: str) -> dict[str, object]:
+        del mission_id
+        return deepcopy(self._repository_qa)
+
+    def get_operation_traces(self, mission_id: str) -> list[dict[str, object]]:
+        del mission_id
+        return deepcopy(self._operation_traces)
+
+    def get_operation_trace_tree(self, mission_id: str, trace_id: str) -> dict[str, object]:
+        del mission_id
+        if trace_id not in self._trace_trees:
+            raise MissionNotFoundError(f"trace {trace_id!r} not found")
+        return deepcopy(self._trace_trees[trace_id])
+
+    @staticmethod
+    def _workspace_payload(
+        task_id: str,
+        *,
+        lifecycle_status: str,
+        recovery_action: str,
+        recommended_action: str,
+        recovery_hint: str,
+        retry_safe: bool = False,
+        cleanup_safe: bool = False,
+        terminal: bool = False,
+        comments: str | None = None,
+        decided_by: str | None = None,
+        openable: bool = True,
+    ) -> dict[str, object]:
+        metadata: dict[str, object] = {
+            "lifecycle_status": lifecycle_status,
+            "recovery_action": recovery_action,
+            "retry_safe": retry_safe,
+            "cleanup_safe": cleanup_safe,
+            "terminal": terminal,
+            "openable": openable,
+        }
+        if comments is not None:
+            metadata["recovery_comments"] = comments
+        if decided_by is not None:
+            metadata["recovered_by"] = decided_by
+        return {
+            "task_id": task_id,
+            "workspace_path": f"/tmp/mission-001/workspaces/{task_id}",
+            "lifecycle_status": lifecycle_status,
+            "recovery_action": recovery_action,
+            "recommended_action": recommended_action,
+            "recovery_hint": recovery_hint,
+            "retry_safe": retry_safe,
+            "cleanup_safe": cleanup_safe,
+            "terminal": terminal,
+            "openable": openable,
+            "metadata": metadata,
+        }
+
+
+@dataclass
+class _TuiRuntime:
+    mission_control_service: _TuiWorkspaceService
+    project_root: Path = Path("/tmp/project")
+    state_root: Path = Path("/tmp/project/.codemesh")
+
+
+def _build_workspace_presenter(
+    *,
+    phase: str = "executing",
+    current_gate: GateName | None = None,
+    recommended_surface: str = "operation_trace_tree",
+    latest_trace_id: str | None = "trace-1",
+) -> CodeMeshTuiPresenter:
+    service = _TuiWorkspaceService(
+        phase=phase,
+        current_gate=current_gate,
+        recommended_surface=recommended_surface,
+        latest_trace_id=latest_trace_id,
+    )
+    return CodeMeshTuiPresenter(
+        runtime=_TuiRuntime(mission_control_service=service),
+        mission_id="mission-001",
+    )
 
 
 def test_tui_presenter_supports_status_inspect_and_approve_flow(tmp_path) -> None:
@@ -48,7 +331,7 @@ def test_tui_presenter_watch_switches_main_panel_to_timeline_mode(tmp_path) -> N
     assert "mission:created" in result.view.main_text
 
 
-def test_tui_presenter_back_returns_to_default_main_panel(tmp_path) -> None:
+def test_tui_presenter_back_restores_default_main_panel_after_watch(tmp_path) -> None:
     project_root = tmp_path / "project"
     state_root = tmp_path / "state"
     project_root.mkdir()
@@ -62,8 +345,28 @@ def test_tui_presenter_back_returns_to_default_main_panel(tmp_path) -> None:
     presenter.run_command("watch")
     result = presenter.run_command("back")
 
-    assert result.output == "main panel reset to default focus"
+    assert result.output == "main panel restored from watch mode"
     assert result.view.main_title == "Gate Packet"
+
+
+def test_tui_presenter_watch_back_restores_previous_explicit_focus(tmp_path) -> None:
+    project_root = tmp_path / "project"
+    state_root = tmp_path / "state"
+    project_root.mkdir()
+    runtime = build_runtime(project_root=str(project_root), state_root=str(state_root))
+    record = runtime.mission_control_service.create_and_run("Build a user service")
+    presenter = CodeMeshTuiPresenter(
+        runtime=runtime,
+        mission_id=record.mission_snapshot.mission_id,
+    )
+
+    presenter.run_command("inspect operations-traces")
+    presenter.run_command("watch")
+    result = presenter.run_command("back")
+
+    assert result.output == "main panel restored from watch mode"
+    assert result.view.main_title == "Operation Traces"
+    assert '"trace_id"' in result.view.main_text
 
 
 def test_tui_presenter_can_focus_operation_traces(tmp_path) -> None:
@@ -81,6 +384,23 @@ def test_tui_presenter_can_focus_operation_traces(tmp_path) -> None:
 
     assert result.view.main_title == "Operation Traces"
     assert '"trace_id"' in result.view.main_text
+
+
+def test_tui_presenter_can_focus_operations_diagnosis(tmp_path) -> None:
+    project_root = tmp_path / "project"
+    state_root = tmp_path / "state"
+    project_root.mkdir()
+    runtime = build_runtime(project_root=str(project_root), state_root=str(state_root))
+    record = runtime.mission_control_service.create_and_run("Build a user service")
+    presenter = CodeMeshTuiPresenter(
+        runtime=runtime,
+        mission_id=record.mission_snapshot.mission_id,
+    )
+
+    result = presenter.run_command("inspect operations-diagnosis")
+
+    assert result.view.main_title == "Operations Diagnosis"
+    assert '"recommended_surface"' in result.view.main_text
 
 
 def test_tui_presenter_supports_revise_and_reject_commands(tmp_path) -> None:
@@ -107,3 +427,79 @@ def test_tui_presenter_supports_revise_and_reject_commands(tmp_path) -> None:
     assert revise_result.view.phase == "gate_a_pending"
     assert reject_result.view.status == "rejected"
     assert reject_result.view.current_gate is None
+
+
+def test_tui_presenter_recover_workspace_success_path() -> None:
+    presenter = _build_workspace_presenter()
+
+    result = presenter.run_command(
+        "recover-workspace T-3 retry retry after fixing scope drift"
+    )
+
+    assert result.view.main_title == "Workspaces"
+    assert '"task_id": "T-3"' in result.output
+    assert '"lifecycle_status": "active"' in result.output
+    assert '"recommended_action": "open_workspace"' in result.output
+    assert '"recovery_hint": "workspace was reopened for retry"' in result.output
+    assert '"recovery_comments": "retry after fixing scope drift"' in result.output
+
+
+def test_tui_presenter_recover_workspace_failure_path() -> None:
+    presenter = _build_workspace_presenter()
+
+    result = presenter.run_command("recover-workspace T-2 retry")
+
+    assert result.output == "error: workspace 'T-2' is not recoverable via retry"
+    assert result.view.main_title == "Trace Tree trace-1"
+
+
+def test_tui_presenter_surfaces_proposal_repository_qa_and_trace_tree_paths() -> None:
+    presenter = _build_workspace_presenter(
+        phase="governing",
+        current_gate=GateName.GATE_C,
+    )
+
+    initial_view = presenter.build_view()
+    repository_result = presenter.run_command("inspect repository-qa")
+    trace_result = presenter.run_command("inspect operation-trace trace-1")
+    proposal_result = presenter.run_command("inspect proposal P-1")
+
+    assert initial_view.main_title == "Proposal P-1"
+    assert "inspect proposal P-1" in initial_view.actions_text
+    assert "inspect repository-qa" in initial_view.actions_text
+    assert "inspect operation-trace trace-1" in initial_view.actions_text
+    assert "recover-workspace T-3 retry" in initial_view.actions_text
+    assert repository_result.view.main_title == "Repository QA"
+    assert '"status": "fail"' in repository_result.view.main_text
+    assert trace_result.view.main_title == "Trace Tree trace-1"
+    assert '"root_span_id": "span-1"' in trace_result.view.main_text
+    assert proposal_result.view.main_title == "Proposal P-1"
+    assert '"proposal_id": "P-1"' in proposal_result.view.main_text
+
+
+def test_tui_presenter_inspect_targets_lists_supported_selectors() -> None:
+    presenter = _build_workspace_presenter()
+
+    result = presenter.run_command("inspect targets")
+
+    assert result.view.main_title == "Inspect Targets"
+    assert '"selectors"' in result.output
+    assert '"operations-diagnosis"' in result.output
+    assert '"operation-trace <trace_id>"' in result.output
+
+
+def test_tui_presenter_unknown_command_suggests_closest_match() -> None:
+    presenter = _build_workspace_presenter()
+
+    result = presenter.run_command("statsu")
+
+    assert "did you mean 'status'" in result.output
+
+
+def test_tui_presenter_unknown_inspect_selector_suggests_closest_match() -> None:
+    presenter = _build_workspace_presenter()
+
+    result = presenter.run_command("inspect opertions")
+
+    assert "did you mean 'operations'" in result.output
+    assert "inspect targets" in result.output

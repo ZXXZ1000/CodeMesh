@@ -8,6 +8,9 @@ from codemesh.planning.models import (
     MergeStrategy,
     ModelTier,
     PlanningError,
+    PlanTemplate,
+    PlanTemplateSelection,
+    PlanTemplateSelector,
     SharedModulePolicy,
     TaskContract,
     TaskNode,
@@ -15,10 +18,12 @@ from codemesh.planning.models import (
     TaskTree,
     Traceability,
 )
+from codemesh.planning.selectors import DeterministicPlanTemplateSelector
 from codemesh.planning.service import PlanningService
 
 __all__ = [
     "BranchAcceptance",
+    "DeterministicPlanTemplateSelector",
     "ExecutionProtocol",
     "FilesystemScope",
     "ImportPolicy",
@@ -26,6 +31,9 @@ __all__ = [
     "MergePolicy",
     "MergeStrategy",
     "ModelTier",
+    "PlanTemplate",
+    "PlanTemplateSelection",
+    "PlanTemplateSelector",
     "PlanningError",
     "PlanningService",
     "SharedModulePolicy",

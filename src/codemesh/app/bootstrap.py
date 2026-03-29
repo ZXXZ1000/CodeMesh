@@ -22,7 +22,12 @@ from codemesh.missions import (
     MissionStateRepository,
     MissionWorkflowService,
 )
-from codemesh.observability import ObservabilityStore
+from codemesh.observability import (
+    CompositeOperationExporter,
+    JsonlOperationExporter,
+    ObservabilityStore,
+    OperationRecordExporter,
+)
 from codemesh.planning import PlanningService
 from codemesh.qa import QAService, RepositoryCheckConfig
 
@@ -61,6 +66,7 @@ def build_runtime(
     executor_command: tuple[str, ...] | None = None,
     executor_protocol: ExecutorProtocol = "raw_request",
     repository_check_config: RepositoryCheckConfig | None = None,
+    operation_exporter: OperationRecordExporter | None = None,
 ) -> CodeMeshRuntime:
     resolved_project_root = Path(project_root or Path.cwd()).expanduser().resolve()
     resolved_state_root = (
@@ -91,7 +97,19 @@ def build_runtime(
             default_executor = CommandCodexExecutor(executor_command)
     gate_service = GateService()
     governance_service = GovernanceService()
-    observability_store = ObservabilityStore()
+    jsonl_exporter = (
+        JsonlOperationExporter(resolved_state_root / "missions")
+        if resolved_state_root is not None
+        else None
+    )
+    observability_exporter: OperationRecordExporter | None
+    if jsonl_exporter is not None and operation_exporter is not None:
+        observability_exporter = CompositeOperationExporter(
+            (jsonl_exporter, operation_exporter)
+        )
+    else:
+        observability_exporter = jsonl_exporter or operation_exporter
+    observability_store = ObservabilityStore(exporter=observability_exporter)
     qa_service = QAService()
     state_repository = (
         MissionStateRepository(resolved_state_root)

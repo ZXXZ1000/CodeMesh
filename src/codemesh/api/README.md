@@ -31,6 +31,7 @@
 - `codemesh mission proposal <mission_id> <proposal_id> approve --project-root . --json`
 - `codemesh mission gate-package <mission_id> gate_a --project-root . --json`
 - `codemesh mission inspect <mission_id> workspaces --project-root . --json`
+- `codemesh mission intervene <mission_id> <task_id> <manual_fix|retry_with_guidance|skip|abort_branch> --project-root . --json`
 - `codemesh mission patch <mission_id> <task_id> --project-root . --json`
 - `codemesh mission list --project-root . --json`
 - `codemesh mission show <mission_id> --project-root . --json`
@@ -58,8 +59,10 @@
 - `GET /api/v1/missions/{mission_id}/qa-reports`
 - `GET /api/v1/missions/{mission_id}/branch-acceptance-reports`
 - `GET /api/v1/missions/{mission_id}/repository-qa-report`
+- `GET /api/v1/missions/{mission_id}/task-interventions`
 - `GET /api/v1/missions/{mission_id}/workspaces`
 - `GET /api/v1/missions/{mission_id}/workspaces/{task_id}`
+- `POST /api/v1/missions/{mission_id}/tasks/{task_id}/intervene`
 - `GET /api/v1/missions/{mission_id}/patches/{task_id}`
 - `GET /api/v1/missions/{mission_id}/timeline`
 - `GET /api/v1/missions/{mission_id}/events`
@@ -72,7 +75,7 @@
 - `main()` 现在同时承载 batch driver 与最小长期交互壳；`start / resume` 用于人类长会话，`mission *` 用于脚本化和调试。
 - `main()` 现在同时承载正式 Textual TUI 入口；`tui start / tui resume` 用于最小可用 mission desk，旧 `start / resume` 继续保留为纯文本 shell。
 - CLI 现在会显式区分 `project_root` 与 `state_root`；当 `--state-root` 未传入时，默认落到 `<project_root>/.codemesh`。
-- `start / resume` 已支持最小会话命令：`status / inspect <artifact> / approve / revise <comments> / reject <comments> / approve-all / reject-all / watch / quit`。
+- `start / resume` 已支持最小会话命令：`status / inspect <artifact> / approve / revise <comments> / reject <comments> / approve-all / reject-all / watch / recover-workspace ... / intervene ... / quit`。
 - `tui start / tui resume` 会复用同一套 mission_control 读写能力，但通过 `codemesh.tui` 的 presenter + Textual App 渲染出 `header / status / timeline / action / command` 五块工作台。
 - 启动 Textual TUI 前需要先执行 `uv sync`，让运行环境安装 `textual` 依赖。
 - `create / start` 现在同时支持 `--module` 和 `--modules` 两类模块偏好入口；两者互斥，且偏好会持久化到 mission read model，后续 `gate / resume` 不会丢失。
@@ -80,6 +83,8 @@
 - `--executor-protocol raw_request|codemesh_v1` 已正式进入 CLI 入口：前者兼容普通命令执行器，后者切到 `codemesh.execution.v1` envelope，对接真正按 contract scope 消费输入的 codex 执行器。
 - `mission patch` 和 `GET /patches/{task_id}` 让 patch 工件成为正式公共读面，不再要求调用端自己翻 `.codemesh/patches/`。
 - 适配层当前也已经把 `open-workspace <task_id>` 接到真实 workspace 协议；只有存在可打开的活跃工作区时，这个动作才会显示。已 cleanup 的 tombstone 只通过 `inspect workspaces` 或 `/workspaces` 读面暴露，不会继续伪装成可打开目录。
+- `mission intervene` 与 `POST /tasks/{task_id}/intervene` 当前共享同一套任务干预语义：`retry_with_guidance -> retry`、`manual_fix -> git apply`、`skip/abort_branch -> cleanup`；其中 `skip/abort_branch` 会额外写入 mission 级 `intervention` 记录，`abort_branch` 会执行分支终止传播与 Gate B 重评估。
+- `mission inspect <mission_id> task-interventions` 与 `GET /api/v1/missions/{mission_id}/task-interventions` 是同一份读面；`GET /tasks/{task_id}` 聚合视图也会附带该任务相关干预条目。
 - `/api/v1/missions/{mission_id}/workspaces` 与 `mission inspect <mission_id> workspaces` 现在会统一返回任务工作区生命周期读面；调用端不需要自己去 `state_root/workspaces/` 遍历目录和 tombstone 文件。
 - 测试通过 fake runtime 注入 `mission_control_service`，避免为了替换后端而越界修改 `missions` 或 `app`。
 - 当前不在路由层实现 mission 业务逻辑，便于后续把真实 orchestrator/query service 接进来。

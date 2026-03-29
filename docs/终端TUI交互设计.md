@@ -180,6 +180,8 @@ flowchart LR
   - 重新进入既有 mission
 - `status`
   - 显示 mission 当前 phase/gate/总体进度
+- `inspect targets`
+  - 列出所有支持的 inspect selector，作为命令发现入口
 - `watch`
   - 进入全屏 timeline 跟随模式
 - `inspect brief|memo|cards|task_tree|contract <task_id>|report <task_id>|qa <task_id>|proposal <id>`
@@ -206,6 +208,8 @@ flowchart LR
   - 切换到另一个 mission
 - `quit`
   - 退出 TUI，不删除任何状态
+- `help` / `?`
+  - 输出当前会话命令清单与下一步建议动作
 
 ### 命令原则
 
@@ -266,7 +270,7 @@ stateDiagram-v2
 
 ---
 
-## `/snapshot + /events` 前端同步协议
+## `/snapshot + /events` 终端客户端同步协议
 
 TUI 绝不能把自己的内存状态当真相源。  
 它应该完全服从后端的 read model 和事件流。
@@ -326,17 +330,18 @@ sequenceDiagram
 - `GET /api/v1/missions/{mission_id}/timeline`
 - `GET /api/v1/missions/{mission_id}/events`
 - `GET /api/v1/missions/{mission_id}/gates/{gate_name}`
-- batch CLI：`create / gate / proposal / gate-package / patch / list / show`
-- 最小长期交互壳：`start / resume`
+- batch CLI：`mission create / gate / proposal / gate-package / inspect / patch / workspace / workspace-recover / intervene / list / show`
+- 长期交互壳：`start / resume`
+- 正式 Textual 工作台：`tui start / tui resume`
+- `watch/back`、proposal 决策、workspace 恢复等主流程动作
 
-当前还没有：
-- workspace 打开动作
-- 主面板的多工件浏览器
-- Textual/TUI 级别的完整三栏工作台渲染
+仍在持续深化：
+- TUI 读面与交互细节的可用性打磨（信息密度、默认聚焦、错误提示一致性）
+- 终端渲染性能与长任务场景下的体验优化
 
 所以这份文档的定位是：
-- **Phase 2 的目标交互协议**
-- **不是对当前 CLI 的夸大描述**
+- **当前 CLI/TUI 产品形态的正式交互契约**
+- **后续体验迭代的验收基线**
 
 ---
 

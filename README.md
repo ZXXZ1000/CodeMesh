@@ -4,11 +4,11 @@
 
 与 MetaGPT 等"让 Agent 自由协作"的路线不同，CodeMesh 假设 **Agent 不可信**——通过工件（Artifact）作为唯一协作媒介、TaskContract 作为执行围栏、三层 Gate 作为人类审批硬停点来保证产出质量。
 
-> **阶段定位**：`Phase 1 完成，Phase 2 入口`
+> **阶段定位**：`Phase 2 主干已成立，当前处于收口阶段`
 > 
-> Phase 1 已完成的边界是：单进程、内存态的最小后端主流程已经闭环，`Mission → Gate A → TaskTree → TaskContract → Executor → QA → Gate B → Governance → Gate C` 已经可以串通，并提供最小 CLI / HTTP / `snapshot` / `timeline` / SSE 回放能力。
+> 现在再把 CodeMesh 写成“Phase 1 完成，Phase 2 入口”已经不对了。当前真实实现已经把持久化 mission、Gate A/B/C、增量 `REVISE`、隔离 workspace / task branch merge、真实 `branch_acceptance`、长期 shell、正式 Textual TUI 最小工作台，以及 `operations / operations-summary / operations-diagnosis / operations-traces / operation-trace-tree` 这套 observability 读面接成了稳定主干。
 > 
-> Phase 2 的重点不是继续堆新名词，而是把已经落地的主干做成可持续使用的产品面：当前已经补上 state-root 持久化、统一 Gate 审批包读面、最小恢复式 CLI、最小长期交互壳、正式 `Textual TUI` 工作台、`/events` 的进程内实时分发，以及按 `option_memo.modules` 或显式 `module/modules` 偏好生成的可配置 foundation 任务树。执行隔离也已经不只是“先复制目录”，而是会在 copy workspace 上做 `owned_paths` 受控回写，并在 git worktree 场景下尝试把 task branch merge 回 `target_branch`。workflow 现在还正式接入了依赖批次调度：同批任务只有在启用了隔离 workspace 且 `owned_paths` 不重叠时，worker phase 才会并发，`merge / QA / branch acceptance / repository QA` 仍然串行提交。`branch_acceptance` 已经是会真实执行命令的 verify 合同；workspace 生命周期还新增了 `recovery_action / openable / retry_safe / cleanup_safe / last_transition_at`，observability 也已经补上 trace summaries / trace tree 读面。执行顺序见 [TODO.md](TODO.md)。
+> 当前的收口重点不是再发明新阶段，而是把已经成立的主干继续做实：统一 Gate 审批包、state-root 持久化、最小恢复式 CLI、Textual TUI 工作台、`/events` 的进程内实时分发、依赖批次调度、workspace 恢复动作、以及 observability 的 diagnosis / traces / trace tree 读面都已经落地。剩下的工作主要是 adapter 级错误语义深化、exporter 外送能力补齐和交互面进一步打磨。执行顺序见 [TODO.md](TODO.md)。
 
 如果你更关心“用户到底怎么用、路径怎么指定、状态/文档/代码分别落哪”，直接看 [运行时目录与CLI体验设计](docs/运行时目录与CLI体验设计.md)。
 如果你更关心“终端界面应该长什么样、状态怎么同步、命令怎么交互”，直接看 [终端TUI交互设计](docs/终端TUI交互设计.md)。
@@ -130,11 +130,13 @@ flowchart TD
 这条主线最近又补实了三个产品级收口点：
 
 - foundation workflow 产出的 `repository_qa_report` 已经是一等工件：它会写入 mission `artifact_refs.repository_qa_report_id`，进入 Gate B review package，也有独立只读接口，不用再从 acceptance summary 里反推仓库级验收结果。
+- `GateBReviewPackage` 现在已经固定带 `gate_b_checklist`：其中 `requirement_coverage` 会把 `mission_brief.acceptance_criteria` 映射到执行/QA证据，`risk_assessment` 会汇总 `execution_report.unresolved_risks` 与失败的 repository checks，`documentation_check` 会覆盖任务合同文档以及根文档 `SDK使用说明.md` / `开发者API说明文档.md`。
 - `build_runtime(..., repository_check_config=...)` 现在支持把仓库级命令检查注入 workflow / pipeline，例如显式跑 `ruff`、`mypy` 或自定义命令，并把 `command / exit_code / stdout / stderr` 收进结构化 QA 报告。
+- `build_runtime(..., operation_exporter=...)` 现在支持挂接外部 observability exporter；若 `state_root` 同时存在，会与默认 JSONL exporter 并行 fan-out 导出。
 - 对启用了 `task_branch` 隔离且最终成功合并的任务，系统会在安全条件成立时自动清理对应 workspace，并在 git worktree 场景下一并删除临时 task branch；失败、阻断、冲突任务则保留现场，方便人工排查。
 - Gate A 的 `REVISE` 已经不是覆盖式改写：系统会把 revise comments 作为增量历史累积，按最新优先级重跑决策链，并生成新的 `brief/cards/memo :rev:<n>` 工件，旧版本继续保留。
 
-**已占位待补实**：真实 Codex 执行器、隔离执行单元与更稳定的 SDK；这些属于 `Phase 2` 入口工作，不应再表述为“Phase 1 未完成”。
+**已占位待补实**：真实 Codex 执行器、更稳定的外部 SDK、以及更完整的远端化产品面；这些属于 `Phase 2` 收口尾项与后续产品化，不应再表述为“Phase 1 未完成”或“Phase 2 入口工作”。
 
 ## Mission 读模型与事件流
 
@@ -145,10 +147,12 @@ CodeMesh 当前已经有一套最小但可用的 mission 读模型恢复链路�
 - `GET /api/v1/missions/{mission_id}/events` 现在会先做 timeline 回放，再在同一连接上继续推送该 mission 的新事件。未携带 `Last-Event-ID` 时先回放整条 timeline；携带合法游标时先回放 `event_id > cursor` 的增量；若游标非法、为负数或已经超出当前最新事件，则先返回单条 `mission:snapshot` 事件，`data` 中携带最新 mission 读模型和 `reason="gap_too_large"`，客户端应丢弃本地状态并用 snapshot 全量重建。
 - `GET /api/v1/missions/{mission_id}/repository-qa-report` 直接返回当前 mission 的仓库级 QA 工件；交互 shell 的 `inspect repository_qa` / `repository-qa` / `repository_qa_report` 读取的是同一份工件。
 - `GET /api/v1/missions/{mission_id}/operations` 直接返回结构化运行记录；它和 timeline 并行存在，面向排障和审计，而不是阶段流展示。现在还支持 `task_id / status_filter / module / trace_id / span_id / parent_span_id` 过滤。
-- `GET /api/v1/missions/{mission_id}/operations/summary` 返回 mission 级轻量 observability 汇总，至少包含 `total/succeeded/failed/blocked`、`trace_count`、`distinct_task_count` 与 `module_summaries`；交互 shell、TUI 与 batch inspect 读取的是同一份摘要。
+- `GET /api/v1/missions/{mission_id}/operations/summary` 返回 mission 级轻量 observability 汇总，至少包含 `total/succeeded/failed/blocked`、`trace_count`、`distinct_task_count`、`module_summaries` 与 `diagnosis`；交互 shell、TUI 与 batch inspect 读取的是同一份摘要。
+- `GET /api/v1/missions/{mission_id}/operations/diagnosis` 返回诊断视图（`severity / recommended_surface / reason / latest_failure_* / primary_inspect_selector / suggested_inspect_selectors`）；它当前是从 `operations-summary.payload.diagnosis` 提取出来的稳定只读面，不是另一套独立存储。
 - `GET /api/v1/missions/{mission_id}/operations/traces` / `.../operations/traces/{trace_id}` 现在会返回 trace 级摘要和 span tree，可直接回答“哪条链路卡住了、根 span 是谁、子步骤有哪些”。
-- `GET /api/v1/missions/{mission_id}/workspaces` / `.../workspaces/{task_id}` 当前已经能稳定表达 `active / retained / merged / merge_blocked / cleaned` 这些生命周期状态，metadata 还会额外暴露 `recovery_action / openable / retry_safe / cleanup_safe / last_transition_at`，调用方不需要再靠“目录还在不在”猜任务现场。
-- batch CLI 当前对 `repository_qa_report` 的稳定读面是 `mission show` 返回的 `artifact_refs.repository_qa_report_id` 与 `mission gate-package <mission_id> gate_b` 返回的 Gate B review package；不要把它写成已经有独立 `mission inspect repository-qa-report` 公共入口。
+- batch CLI 的 inspect target 使用连字符：`operations`、`operations-summary`、`operations-diagnosis`、`operations-traces`、`operation-trace-tree --trace-id <trace_id>`；长期 shell 与 TUI 同时接受连字符与下划线形式，并已支持 `operations-diagnosis` / `operations_diagnosis`。
+- `GET /api/v1/missions/{mission_id}/workspaces` / `.../workspaces/{task_id}` 当前已经能稳定表达 `active / retained / merged / merge_blocked / cleaned` 这些生命周期状态，metadata 还会额外暴露 `recovery_action / recovery_state / openable / retry_safe / cleanup_safe / manual_resolution_required / terminal / last_transition_at`，调用方不需要再靠“目录还在不在”猜任务现场。
+- `repository_qa_report` 当前已有独立公共读面：HTTP `GET /api/v1/missions/{mission_id}/repository-qa-report`、Python `get_repository_qa_report()`、batch CLI `mission inspect <mission_id> repository-qa-report --json`，以及 shell/TUI 的 `inspect repository_qa` 系列 selector。
 
 这里也别吹过头：当前 `/events` 已经是**进程内实时事件通道**，但还不是跨进程、可持久恢复、可水平扩展的事件总线。它已经足够支撑当前 CLI/TUI 的实时体验，不该再被表述成“只有静态回放”；但也不该被包装成完整消息基础设施。
 
@@ -251,6 +255,7 @@ CodeMesh 的并发单位不是文件、函数或聊天回合，而是 **TaskCont
 - 例如 `"Build a user service"` 当前会生成 `("app", "api")`，因此 foundation plan 会产出 2 个模块分支、4 个 task contract、2 个 branch acceptance 报告。
 - 如果调用方显式传 `module="app"`，planner 会收敛回单模块、2 task + 1 branch 的保守路径。
 - 如果调用方显式传 `modules=("app", "api")`，planner 会按给定顺序保留多模块切片；`create/start` 阶段写入的模块偏好也会持久化，后续 `gate/resume` 不会丢失。
+- planner 现在有三种模板：`library_package`（保守默认）、`backend_crud`、`cli_tool`。不显式指定时会走确定性选择器（关键词规则）；显式传 `plan_template` 时会强制使用该模板。
 - `module` 与 `modules` 是互斥入口：前者表达“强制单模块”，后者表达“固定多模块顺序”。
 - 这个阶段仍然是“模块驱动的首批切片”，不是任意 DAG 编辑器；先把可用性做实，再继续放开自由度。
 
@@ -258,7 +263,7 @@ CodeMesh 的并发单位不是文件、函数或聊天回合，而是 **TaskCont
 
 ## 当前实现状态
 
-当前代码先把主流程和协议固定住，再逐步把节点解耦为真实多 Agent 执行单元。
+当前代码不是“刚有入口的骨架”，而是“主流程已跑通、产品面正在收口”的状态。现在的重点是把读面、错误语义和交互面继续收硬，再逐步把节点解耦为真实多 Agent 执行单元。
 
 | 设计角色 | 当前实现 | 状态 |
 |---|---|---|
@@ -267,9 +272,11 @@ CodeMesh 的并发单位不是文件、函数或聊天回合，而是 **TaskCont
 | Executor | `execution.ExecutionService` → `StubExecutor` / `CommandCodexExecutor` / `CodexCliExecutor` | ✅ seam + stub |
 | QA | `qa.QAService`（含 execution checks + repository checks） | ✅ 骨架 |
 | Governance | `governance.GovernanceService` | ✅ 骨架 |
-| 系统组合根 | `app.build_runtime(project_root=..., state_root=...)` | ✅ 可运行 |
+| 系统组合根 | `app.build_runtime(project_root=..., state_root=..., operation_exporter=...)` | ✅ 可运行 |
 | CLI 入口 | `api.cli.main` | ✅ 最小恢复式 CLI |
 | HTTP/SSE 入口 | `api.create_app()` | ✅ 最小骨架 |
+
+补充：`decision` 现在已提供五角色 `PromptContract`（含 `negative_example`），可作为后续真实 LLM 接入前的统一 prompt 协议基线。
 
 **运行时入口**：
 
@@ -325,6 +332,15 @@ record = runtime.mission_control_service.decide_gate(
 - `GET /api/v1/missions/{mission_id}/execution-reports`
 - `GET /api/v1/missions/{mission_id}/qa-reports`
 - `GET /api/v1/missions/{mission_id}/branch-acceptance-reports`
+- `GET /api/v1/missions/{mission_id}/repository-qa-report`
+- `GET /api/v1/missions/{mission_id}/operations`
+- `GET /api/v1/missions/{mission_id}/operations/summary`
+- `GET /api/v1/missions/{mission_id}/operations/diagnosis`
+- `GET /api/v1/missions/{mission_id}/operations/traces`
+- `GET /api/v1/missions/{mission_id}/operations/traces/{trace_id}`
+- `GET /api/v1/missions/{mission_id}/workspaces`
+- `GET /api/v1/missions/{mission_id}/workspaces/{task_id}`
+- `POST /api/v1/missions/{mission_id}/workspaces/{task_id}/recover`
 - `GET /api/v1/missions/{mission_id}/patches/{task_id}`
 - `GET /api/v1/missions/{mission_id}/timeline`
 - `GET /api/v1/missions/{mission_id}/events`
@@ -340,8 +356,10 @@ record = runtime.mission_control_service.decide_gate(
 **当前已落地的最小 CLI 入口**：
 
 - `codemesh start "Build a user service" --project-root .`
+- `codemesh start "Build a user service" --project-root . --plan-template backend_crud`
 - `codemesh resume <mission_id> --project-root .`
 - `codemesh mission auto "Build a user service" --project-root . --json`
+- `codemesh mission auto "Build a user service" --project-root . --plan-template cli_tool --json`
 - `codemesh mission drive "Build a user service" --project-root . --gate-a approve --gate-b approve --json`
 - `codemesh mission create "Build a user service" --project-root . --json`
 - `codemesh mission gate <mission_id> gate_a approve --project-root . --json`
@@ -349,17 +367,31 @@ record = runtime.mission_control_service.decide_gate(
 - `codemesh mission gate-package <mission_id> gate_a --project-root . --json`
 - `codemesh mission inspect <mission_id> operations --project-root . --json`
 - `codemesh mission inspect <mission_id> operations-summary --project-root . --json`
+- `codemesh mission inspect <mission_id> operations-diagnosis --project-root . --json`
+- `codemesh mission inspect <mission_id> operations-traces --project-root . --json`
+- `codemesh mission inspect <mission_id> operation-trace-tree --project-root . --trace-id <trace_id> --json`
+- `codemesh mission inspect <mission_id> repository-qa-report --project-root . --json`
+- `codemesh mission inspect <mission_id> task-interventions --project-root . --json`
+- `codemesh mission inspect <mission_id> workspaces --project-root . --json`
 - `codemesh mission patch <mission_id> <task_id> --project-root . --json`
+- `codemesh mission workspace <mission_id> <task_id> --project-root . --json`
+- `codemesh mission workspace-recover <mission_id> <task_id> <retry|cleanup> --project-root . --json`
+- `codemesh mission intervene <mission_id> <task_id> <manual_fix|retry_with_guidance|skip|abort_branch> --project-root . --json`
 - `codemesh mission list --project-root . --json`
 - `codemesh mission show <mission_id> --project-root . --json`
 
 说明：CLI 现在已经能通过 `--project-root` 绑定目标工程目录，并通过 `--state-root` 读写持久化 mission 状态；当 `--state-root` 未显式传入时，默认使用 `<project_root>/.codemesh`。它已经支持跨进程 `create → gate → proposal → gate-package → patch → show` 的最小续跑，也已经提供两条交互路径：`start / resume` 对应保守 shell，`tui start / tui resume` 对应正式 Textual 工作台最小版。
 说明：当 `state_root` 存在时，runtime 还会派生 `workspace_root=<state_root>/workspaces` 和 `patch_root=<state_root>/patches`。foundation workflow 现在会按 `TaskContract.merge_policy.requires_isolated_workspace` 决定是否真的物化 task workspace；进入隔离工作区的任务才会生成 patch，并把工作区相对于 `project_root` 的 diff 回填到 `ExecutionReport.patch_*` 字段。copy workspace 会按 `owned_paths` 受控回写；git worktree 会尝试把 task branch merge 回 `target_branch`。workflow 当前采用“准备串行、同批 worker 可并发、提交串行”的策略：只有启用了隔离 workspace 且 `owned_paths` 不重叠的同批任务，才允许并发跑 executor；`merge / cleanup / task QA / artifact attach / branch acceptance / repository QA` 会统一回到主线程串行收口。若 workspace 创建后 `project_root` 在同一 `owned_paths` 上发生漂移，`project_root` 当前不在 `target_branch` 上，或者 git merge 失败，merge 都会被拒绝；默认 `conflict_policy=escalate` 时，任务会产出 `blocked + escalate` 的 `execution_report`、对应 `qa_report` 也会 blocked，mission 保持在 `executing`，不会进入 Gate B。若合同显式要求 `abort`，则会降成 `failed + abort`。
 说明：`codemesh mission patch <mission_id> <task_id>` 会直接读取 patch 工件；非 `--json` 模式输出 unified diff 原文，`--json` 模式输出 `task_id / patch_path / patch_empty / patch_changed_files / content`。
-说明：`codemesh mission workspace <mission_id> <task_id> --json` 与 Python 读面 `get_task_workspace()` 现在会统一返回 `task_id / workspace_path`，并在工作区存在 `.codemesh-workspace.json` 时附带 `metadata`；对应列表读面 `mission inspect <mission_id> workspaces --json` 会把 `active / retained / merged / merge_blocked / cleaned` 生命周期，以及 `recovery_action / recovery_state / openable / retry_safe / cleanup_safe / manual_resolution_required / terminal` 一起暴露出来。
+说明：`codemesh mission workspace <mission_id> <task_id> --json` 与 Python 读面 `get_task_workspace()` 现在会统一返回 `task_id / workspace_path`，并在工作区存在 `.codemesh-workspace.json` 时附带 `metadata`；对应列表读面 `mission inspect <mission_id> workspaces --json` 会把 `active / retained / merged / merge_blocked / cleaned` 生命周期，以及 `recovery_action / recovery_state / openable / retry_safe / cleanup_safe / manual_resolution_required / terminal` 一起暴露出来。对于 `merge_blocked`，`project_root_drifted / target_branch_mismatch` 会被分类为 `retryable`，并在控制面给出 `recommended_action=retry_from_workspace`。
+说明：`POST /api/v1/missions/{mission_id}/workspaces/{task_id}/recover`、`codemesh mission workspace-recover <mission_id> <task_id> <retry|cleanup> --json` 与 shell 的 `recover-workspace <task_id> <retry|cleanup> [comments...]` 现在共享同一套动作语义。成功返回会直接透出 `lifecycle_status / recommended_action / recovery_hint`，让用户立刻判断下一步是打开工作区、继续观察列表，还是重新生成现场。
+说明：`POST /api/v1/missions/{mission_id}/tasks/{task_id}/intervene` 与 `codemesh mission intervene ...` 当前共享同一套受控语义：`retry_with_guidance -> retry`、`manual_fix -> git apply`、`skip/abort_branch -> cleanup`。其中 `skip/abort_branch` 现在会额外写入 mission 级 `intervention` 记录；`abort_branch` 会计算 `branch_task_id / waived_task_ids / blocked_task_ids`，并触发一次 Gate B 就绪重评估（满足条件时自动打开 `gate_b_pending`）。
+说明：`codemesh mission inspect <mission_id> task-interventions --json` 与 `GET /api/v1/missions/{mission_id}/task-interventions` 会返回同一份干预历史；`GET /api/v1/missions/{mission_id}/tasks/{task_id}` 的聚合 payload 也会带该任务相关的 `task_interventions`。
+说明：典型恢复流程分两类：当 workspace 处于 `retryable` 且 `retry_safe=true` 时，用 `retry` 把状态拉回 `active`，返回通常会给出 `recommended_action=open_workspace`；当 workspace 已 `merged` 且 `cleanup_safe=true` 时，用 `cleanup` 收口现场，返回会切换到 `lifecycle_status=cleaned` 并提示回到 workspace 列表继续判断。
 说明：`codemesh mission inspect <mission_id> operations --json` 会返回结构化 `operations` 记录，适合排障、审计和后续 TUI 的任务详情侧栏；它不是 timeline 的别名，而是 module/entity/verb/status 维度的运行证据链。
-说明：`codemesh mission inspect <mission_id> operations-summary --json` 会返回 mission 级 observability 汇总；`operations-traces` 会返回 trace 级摘要，`operation-trace-tree --trace-id <trace>` 会返回具体 span tree，适合在 shell / TUI / API 里快速定位卡点。
-说明：`codemesh start` / `codemesh resume` 会进入最小长期交互壳，当前支持 `status / inspect <artifact> / approve / revise <comments> / reject <comments> / approve-all / reject-all / watch / open-workspace <task_id> / quit`。只有 workspace 协议启用且对应任务工作区存在时，`open-workspace` 才会显示并返回真实路径。
+说明：batch CLI 的 inspect selector 以连字符为准：`operations-summary`、`operations-diagnosis`、`operations-traces`、`operation-trace-tree`。其中 `operations-summary` 返回完整汇总并内嵌 `diagnosis`，`operations-diagnosis` 只返回诊断视图，`operations-traces` 返回 trace 级摘要，`operation-trace-tree --trace-id <trace>` 返回具体 span tree。长期 shell 和 TUI 同时接受连字符与下划线 selector。
+说明：`codemesh start` / `codemesh resume` 会进入最小长期交互壳，当前支持 `status / inspect <artifact> / approve / revise <comments> / reject <comments> / approve-all / reject-all / watch / open-workspace <task_id> / recover-workspace <task_id> <retry|cleanup> [comments...] / intervene <task_id> <manual_fix|retry_with_guidance|skip|abort_branch> [payload...] / quit`。只有 workspace 协议启用且对应任务工作区存在时，`open-workspace` 才会显示并返回真实路径；当存在可恢复现场时，`status` 会额外输出 `workspace_recovery: task[action]` 提示。
+说明：`POST /api/v1/missions` 现在支持可选 `plan_template`（`backend_crud|cli_tool|library_package`）；它会持久化为 mission 的 `planning_template`，并在 Gate A 批准后自动用于 foundation 规划。
 说明：`codemesh tui start "<requirement>" --project-root .` 与 `codemesh tui resume <mission_id> --project-root .` 现在已经可用；它们复用同一份 `MissionControlService` 读写面，但已经是三栏工作台而不是简单壳：左侧 `sidebar` 显示状态与近期时间线，中间 `main panel` 自动聚焦 gate/task/proposal 等当前最该看的工件，右侧 `actions` 显示允许动作，`watch` 会切到 timeline watch mode，`back` 会回到默认主面板。
 
 其中：

@@ -1,5 +1,151 @@
 # PROCESS
 
+## 本轮推进：adapter attempts / timeout 机器语义补硬（2026-03-29）
+
+### 本轮完成内容
+
+- `ExecutionReport` 补齐两类稳定 adapter 机器语义：
+  - `adapter_attempt_count`：adapter 实际总尝试次数，包含第一次执行
+  - `adapter_timeout_seconds`：adapter 生效的 timeout 秒数；未知时保持 `None`
+- `CommandCodexExecutor` 现在会在成功和阻断两条路径统一回填 adapter 语义：
+  - 成功报告也会带 `adapter_attempt_count`
+  - 配置了 `timeout_seconds` 时，成功/失败报告都会带 `adapter_timeout_seconds`
+  - 既有 `adapter_retry_count` 继续表示“重试了多少次”，没有改语义
+- 保持兼容：
+  - 旧字段 `adapter_retry_count / adapter_failure_category / retry_directive / blocked_reason / executor_failure_kind` 保持原样
+  - timeout 仍然是 `blocked + retry`
+  - non-retryable 非零退出仍然是 `blocked + escalate`
+  - 新字段允许为空，避免强迫所有非 command adapter 一次性跟进
+- 补齐 execution 回归：
+  - 单次成功携带 attempts/timeout
+  - timeout / start failure / protocol / exit non-zero 都携带 attempts
+  - retry exhausted 会把 `adapter_retry_count` 和 `adapter_attempt_count` 同时锁死
+  - “重试后最终成功” 现在有显式覆盖
+
+### 测试结果
+
+- `PYTHONPATH=src .venv/bin/pytest -q tests/execution/test_execution_service.py tests/observability/test_service.py`
+- 结果：`41 passed in 0.77s`
+- `.venv/bin/ruff check src/codemesh/execution src/codemesh/observability tests/execution/test_execution_service.py tests/observability/test_service.py`
+- 结果：通过
+
+### 阶段性判断
+
+- 这轮解决的是“adapter 到底尝试了几次、超时阈值是多少”这两个原来只能靠文本猜的问题。
+- 关键点不是多加字段，而是让成功和失败都能被上层机械消费，不再只在 blocked 路径里有机器语义。
+
+## 本轮推进：execution adapter 可靠性收口（2026-03-29）
+
+### 本轮完成内容
+
+- `ExecutionReport` 新增两类 adapter 级机器可读字段：
+  - `adapter_failure_category`：把失败收口为 `start_failed / timeout / exit_nonzero / protocol`
+  - `adapter_retry_count`：稳定记录 adapter 已执行的重试次数
+- 新增 `CommandRetryPolicy`，但没有强推上层改接口；`CommandCodexExecutor` 直接暴露最小可用参数：
+  - `max_retries`
+  - `retryable_exit_codes`
+  - `retry_on_timeout`
+  - `backoff_seconds`
+- `CommandCodexExecutor` 内部现在有真正的 adapter 重试循环：
+  - timeout 可按 `retry_on_timeout` 重试
+  - 非零退出可按 `retryable_exit_codes` 重试
+  - 启动失败与协议失败不重试，直接阻断
+- 保持向后兼容：
+  - 不传新参数时，不新增任何 adapter 内部重试
+  - timeout 仍然保持 `blocked + retry`
+  - 非零退出默认仍然保持 `blocked + escalate`
+- 补齐 execution 回归：
+  - timeout 触发 retry 后仍失败
+  - retryable 非零退出会重试
+  - non-retryable 非零退出不会重试
+  - 默认配置保持旧行为
+
+### 测试结果
+
+- `.venv/bin/ruff check src/codemesh/execution tests/execution/test_execution_service.py`
+- 结果：`All checks passed!`
+- `PYTHONPATH=src .venv/bin/pytest -q tests/execution/test_execution_service.py`
+- 结果：`19 passed in 0.72s`
+- `.venv/bin/mypy src`
+- 结果：失败，报错位于 `src/codemesh/missions/workflow.py:497`
+
+### 阶段性判断
+
+- 这轮真正补完的是 adapter 自己的失败闭环，不再把“要不要重试”和“最后怎么坏的”都丢给上层猜。
+- `mypy src` 没有全绿，但问题出在 `missions/workflow.py`，而且不在本轮允许修改的边界内；execution 模块本身的 lint 与回归已经通过。
+
+## 本轮推进：执行器超时分类与重试语义（2026-03-29）
+
+### 本轮完成内容
+
+- `ExecutorFailureKind` 新增 `command_timeout`，execution 不再把超时混在一般外部命令失败里。
+- `CommandCodexExecutor` 新增可选 `timeout_seconds`，直接透传到 `subprocess.run(...)`，没有引入额外抽象层。
+- 单独捕获 `subprocess.TimeoutExpired`，并稳定翻译成：
+  - `status=blocked`
+  - `executor_failure_kind=command_timeout`
+  - `retry_directive=retry`
+- 其余既有失败路径保持原语义：启动失败、非零退出、空 stdout、坏 JSON、坏 envelope、坏 payload 仍然是 `blocked + escalate`。
+- 新增真实超时回归，用一个真的会 sleep 的子进程验证 timeout 分支，而不是伪造异常对象。
+
+### 测试结果
+
+- `PYTHONPATH=src .venv/bin/pytest -q tests/execution/test_execution_service.py`
+- 结果：`15 passed in 0.46s`
+- `.venv/bin/ruff check src/codemesh/execution tests/execution/test_execution_service.py`
+- 结果：`All checks passed!`
+
+### 阶段性判断
+
+- 这轮补的是失败语义，不是新框架。超时现在终于是一个可被 workflow 机械消费的稳定类别，而不是继续让上层解析自然语言。
+- 更关键的是，重试语义只对超时放开，没有顺手改坏其他外部命令失败的既有回归。
+
+## 本轮推进：workspace recovery action 正式落地（2026-03-29）
+
+### 本轮完成内容
+
+- 新增 `execute_workspace_recovery_action(...)`，把恢复流程从“读状态”提升到“执行动作”。
+- 新增 `WorkspaceRecoveryCommand` 与 `WorkspaceRecoveryError`，恢复动作的输入与失败语义不再靠自由字符串约定。
+- `retry` 动作正式收口：
+  - 仅允许 `merge_blocked` 且 `merge_block_reason` 为可重试原因
+  - 重试前会刷新需要的 metadata（例如 `project_root_drifted` 下的 `base_snapshot`）
+  - 实际执行 `merge_task_workspace(...)`，不是只改 metadata
+- `cleanup` 动作正式收口：
+  - 仅允许 `cleanup_safe` 或终态场景
+  - 不安全状态会明确报错，拒绝误清理
+- 对外导出补齐：`WorkspaceRecoveryCommand / WorkspaceRecoveryError / execute_workspace_recovery_action` 已加入 execution 公共导出面。
+
+### 测试结果
+
+- `PYTHONPATH=src .venv/bin/pytest tests/execution/test_workspace.py -q`
+- 结果：通过
+- `.venv/bin/mypy src/codemesh/execution`
+- 结果：通过
+
+### 阶段性判断
+
+- execution 层的恢复能力从“元数据建议”变成“可执行动作”，为控制面和 CLI/TUI 的恢复闭环提供了稳定底座。
+
+## 本轮推进：merge_blocked 恢复分流（2026-03-28）
+
+### 本轮完成内容
+
+- `workspace._derive_workspace_recovery_fields()` 现在会基于 `merge_block_reason` 做恢复分流，不再把所有 `merge_blocked` 都落成 `manual_intervention`。
+- 新增策略：
+  - `project_root_drifted / target_branch_mismatch` -> `recovery_action=retry`、`recovery_state=retryable`、`retry_safe=true`
+  - `invalid_metadata / out_of_scope_changes / git_merge_failed / unknown` -> `manual_resolution`
+- 保持兼容：旧 metadata 继续通过 `read_task_workspace_record()` 自动补齐字段；没有 `merge_block_reason` 的历史记录仍默认走人工介入。
+
+### 测试结果
+
+- `PYTHONPATH=src .venv/bin/pytest tests/execution/test_workspace.py -q`
+- 结果：通过
+- `.venv/bin/mypy src/codemesh/execution/workspace.py`
+- 结果：通过
+
+### 阶段性判断
+
+- execution 层现在终于能回答 P2-1 的关键问题：`merge_blocked` 的下一步到底是“重试”还是“人工处理”。
+
 ## 本轮推进：workspace 恢复分类补硬（2026-03-28）
 
 ### 本轮完成内容

@@ -1,5 +1,98 @@
 # PROCESS
 
+## 本轮推进：CLI/Shell 命令发现性与错误提示收口（2026-03-29）
+
+### 本轮完成内容
+
+- `InteractiveMissionShell` 增加命令发现增强：
+  - 新增 `inspect targets`，可直接列出支持的 inspect selector。
+  - `help` 增加 `next_actions` 提示，状态页也输出 `next_actions`，减少“下一步做什么”的认知成本。
+  - 支持 `?` 作为 `help` 别名。
+- 错误可恢复性增强：
+  - 未知命令增加“did you mean ...”最近匹配提示，并统一提示 `type 'help' for commands`。
+  - 未知 inspect selector 增加最近匹配提示，并统一引导 `inspect targets`。
+- 不改 API 协议面，不引入新的 REST 路由；本轮完全是 shell 交互体验收口。
+
+### 测试结果
+
+- `uv run ruff check src tests`
+- 结果：`All checks passed!`
+- `uv run mypy src`
+- 结果：`Success: no issues found in 59 source files`
+- `PYTHONPATH=src uv run pytest -q tests/api/test_shell.py`
+- 结果：通过（新增回归覆盖 `inspect targets`、命令建议、selector 建议）
+
+### 阶段性判断
+
+- shell 入口从“能用命令”提升到“可探索、可纠错、可引导”，与 P3-1 的单用户 CLI/TUI 收口方向一致。
+
+## 本轮推进：`abort_branch` 分支终止传播接入任务干预（2026-03-29）
+
+### 本轮完成内容
+
+- `invoke_task_intervention(...)` 在 `skip/abort_branch` 路径新增 mission 级干预记录接缝：
+  - 先执行 workspace `cleanup` 恢复动作；
+  - 再尝试调用 `mission_control_service.record_task_intervention(...)`；
+  - 响应新增 `payload.intervention`，统一暴露 `branch_task_id / waived_task_ids / blocked_task_ids / ready_for_gate_b / gate_b_opened`。
+- 新增 `GET /api/v1/missions/{mission_id}/task-interventions`，并把任务聚合读面 `GET /tasks/{task_id}` 补上 `task_interventions` 关联视图，方便控制台按任务回看终止传播历史。
+- HTTP / batch CLI / shell 三个入口继续复用同一 helper，无新增分叉语义。
+- API 假服务与回归测试同步补齐：
+  - `test_app.py` 的 `skip/abort_branch` 断言新增 `intervention` 结构；
+  - `test_cli.py`、`test_shell.py` 的干预输出断言同步到新字段。
+
+### 测试结果
+
+- `PYTHONPATH=src uv run pytest -q tests/api/test_app.py tests/api/test_cli.py tests/api/test_shell.py`
+- 结果：通过
+
+### 阶段性判断
+
+- `api` 模块的任务干预协议已经从“仅 workspace 动作”升级到“workspace 动作 + mission 级分支终止语义透出”，后续网页工作台可以直接消费 `payload.intervention` 做状态联动。
+
+## 本轮推进：plan_template 产品入口打通（2026-03-29）
+
+### 本轮完成内容
+
+- API `MissionCreateRequest` 新增 `plan_template`（`backend_crud|cli_tool|library_package`）并由 schema 直接校验非法值。
+- `POST /api/v1/missions` 会把 `plan_template` 透传到 mission 控制面，形成持久化的 `planning_template` 偏好。
+- CLI `start / auto / drive / create / tui start` 全部新增 `--plan-template` 参数并贯通到运行时服务。
+- 默认兼容行为保持不变：不传时仍由 planner 的 deterministic selector 自动选择模板。
+
+### 测试结果
+
+- `PYTHONPATH=src uv run pytest -q tests/api/test_app.py tests/api/test_cli.py`
+- 结果：通过
+
+### 阶段性判断
+
+- api 模块现在已经把“混合规划模板能力”提升为可直接被用户操作的产品入口，而不是仅在 planning 内部可见。
+
+## 本轮推进：task intervene 四动作语义补齐（2026-03-29）
+
+### 本轮完成内容
+
+- `POST /api/v1/missions/{mission_id}/tasks/{task_id}/intervene` 现在不再把 `skip/abort_branch` 直接拒绝为 `409`。
+- 干预语义从路由层下沉到 `api.services.invoke_task_intervention(...)`，HTTP / batch CLI / 交互 shell 复用同一套规则，避免多入口漂移。
+- 当前映射语义：
+  - `retry_with_guidance` -> `invoke_workspace_recovery(..., action=\"retry\")`
+  - `manual_fix` -> `git apply`（非 git 仓库或空补丁都会返回受控 `409`）
+  - `skip` -> `invoke_workspace_recovery(..., action=\"cleanup\")`，返回 `result=task_skipped`
+  - `abort_branch` -> `invoke_workspace_recovery(..., action=\"cleanup\")`，返回 `result=branch_abort_recorded`
+- CLI 新增 `mission intervene ...`；shell 新增 `intervene ...` 命令，统一接入同一 helper。
+- API 测试新增 `skip/abort_branch` 两条回归用例，固定了响应载荷中的 `result` 与 `workspace` 生命周期字段。
+- CLI/shell 相关测试口径同步到当前真实流程（Gate A 后可进 `gate_b_pending`，happy path 可直接 completed），避免继续被旧语义误导。
+
+### 测试结果
+
+- `uv run ruff check src tests`
+- 结果：通过
+- `PYTHONPATH=src uv run pytest -q tests/api/test_app.py tests/api/test_cli.py tests/api/test_shell.py`
+- 结果：通过
+
+### 阶段性判断
+
+- `api` 模块在任务干预面已经从“半可用”升级到“动作完备的受控接口”，后续重点从“有没有动作”转向“branch 级状态机传播是否足够完整”。
+
 ## 本轮推进：trace 树与更完整 TUI 交互入口（2026-03-28）
 
 ### 本轮完成内容

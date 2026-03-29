@@ -5,6 +5,9 @@ from codemesh.decision.models import (
     DecisionBundle,
     MissionBrief,
     OptionMemo,
+    PromptContract,
+    PromptContractRole,
+    PromptOutputField,
     ViewpointCard,
     ViewpointRole,
 )
@@ -14,7 +17,235 @@ class DecisionError(RuntimeError):
     pass
 
 
+PROMPT_CONTRACTS: tuple[PromptContract, ...] = (
+    PromptContract(
+        role=PromptContractRole.STRATEGIST,
+        objective=(
+            "Reduce the raw request into a bounded first slice with explicit contracts, "
+            "scope edges, and acceptance targets."
+        ),
+        allowed_inputs=(
+            "raw_request",
+            "mission_brief.goal",
+            "mission_brief.constraints",
+            "mission_brief.deliverables",
+            "revision_comments",
+        ),
+        forbidden_behaviors=(
+            (
+                "Do not invent external research, stakeholder approvals, "
+                "or code that was not provided."
+            ),
+            "Do not expand the request into an unbounded platform rewrite.",
+            "Do not hide scope decisions behind vague wording like 'handle later'.",
+        ),
+        required_output_schema=(
+            PromptOutputField(
+                field="summary",
+                description="One-paragraph statement of the bounded first slice.",
+            ),
+            PromptOutputField(
+                field="recommendation",
+                description="Concrete recommendation for the first implementation path.",
+            ),
+            PromptOutputField(
+                field="evidence",
+                description="Request details or constraints that justify the recommendation.",
+            ),
+            PromptOutputField(
+                field="risks",
+                description="Scope or dependency risks created by the chosen slice.",
+            ),
+        ),
+        negative_example=(
+            "Bad: 'Rebuild every module now and decide interfaces during implementation.'",
+        ),
+    ),
+    PromptContract(
+        role=PromptContractRole.SCOUT,
+        objective=(
+            "Constrain the solution to explicit technology and module-boundary choices "
+            "that remain testable and type-safe."
+        ),
+        allowed_inputs=(
+            "coding_profile",
+            "mission_brief.constraints",
+            "mission_brief.acceptance_criteria",
+            "existing module boundaries",
+            "revision_comments",
+        ),
+        forbidden_behaviors=(
+            "Do not recommend new infrastructure or frameworks without input evidence.",
+            "Do not bypass typing, tests, or package boundaries for speed.",
+            "Do not leak implementation details across module contracts.",
+        ),
+        required_output_schema=(
+            PromptOutputField(
+                field="summary",
+                description="Technical lens on language, runtime, and module constraints.",
+            ),
+            PromptOutputField(
+                field="recommendation",
+                description="Concrete stack and boundary recommendation for the slice.",
+            ),
+            PromptOutputField(
+                field="evidence",
+                description="Profile or architecture facts supporting the recommendation.",
+            ),
+            PromptOutputField(
+                field="risks",
+                description="Typing, dependency, or coupling risks to watch.",
+            ),
+        ),
+        negative_example=(
+            "Bad: 'Skip typing and tests first; we can clean it up after the demo.'",
+        ),
+    ),
+    PromptContract(
+        role=PromptContractRole.EXPLORER,
+        objective=(
+            "Keep the first slice extensible enough for later integrations without "
+            "blocking delivery on speculative future work."
+        ),
+        allowed_inputs=(
+            "mission_brief.goal",
+            "mission_brief.deliverables",
+            "current module seams",
+            "known future integration hints",
+            "revision_comments",
+        ),
+        forbidden_behaviors=(
+            "Do not front-load speculative features that have no acceptance target today.",
+            "Do not turn future possibilities into mandatory current requirements.",
+            "Do not recommend adapter work before the core contract is stable.",
+        ),
+        required_output_schema=(
+            PromptOutputField(
+                field="summary",
+                description="How to leave room for later expansion without widening scope now.",
+            ),
+            PromptOutputField(
+                field="recommendation",
+                description="Minimal extensibility recommendation for the first slice.",
+            ),
+            PromptOutputField(
+                field="evidence",
+                description="Signals that later integration or expansion is plausible.",
+            ),
+            PromptOutputField(
+                field="risks",
+                description="Future-facing risks that should remain explicit, not implicit.",
+            ),
+        ),
+        negative_example=(
+            "Bad: 'Implement every future adapter now so we never revisit the area again.'",
+        ),
+    ),
+    PromptContract(
+        role=PromptContractRole.CRITIC,
+        objective=(
+            "Name the concrete failure modes, merge hazards, and contract leaks early "
+            "enough that the first slice stays bounded."
+        ),
+        allowed_inputs=(
+            "mission_brief.constraints",
+            "viewpoint_cards",
+            "owned paths",
+            "risk indicators from the request",
+            "revision_comments",
+        ),
+        forbidden_behaviors=(
+            "Do not reject the task with blanket pessimism and no actionable risk framing.",
+            "Do not duplicate another role's recommendation without new risk information.",
+            "Do not ignore merge, ownership, or compatibility risks.",
+        ),
+        required_output_schema=(
+            PromptOutputField(
+                field="summary",
+                description="Top-line statement of the main failure modes.",
+            ),
+            PromptOutputField(
+                field="recommendation",
+                description="Concrete mitigation that keeps the slice auditable.",
+            ),
+            PromptOutputField(
+                field="evidence",
+                description="Observed signals or constraints that justify the warning.",
+            ),
+            PromptOutputField(
+                field="risks",
+                description="Explicit list of the highest-priority risks.",
+            ),
+        ),
+        negative_example=(
+            (
+                "Bad: 'Everything is risky, so the safest move is to stop "
+                "and redesign the whole system.'"
+            ),
+        ),
+    ),
+    PromptContract(
+        role=PromptContractRole.DECIDER,
+        objective=(
+            "Resolve the viewpoint evidence into one option memo with a chosen path, "
+            "named modules, explicit rationale, and rejected alternatives."
+        ),
+        allowed_inputs=(
+            "mission_brief",
+            "strategist_card",
+            "scout_card",
+            "explorer_card",
+            "critic_card",
+            "revision_comments",
+        ),
+        forbidden_behaviors=(
+            "Do not produce multiple winners or ambiguous final recommendations.",
+            "Do not ignore critic risks or human revise guidance when choosing the option.",
+            "Do not emit output that lacks modules, rationale, or rejected options.",
+        ),
+        required_output_schema=(
+            PromptOutputField(
+                field="recommended_option",
+                description="Single chosen option identifier for the current slice.",
+            ),
+            PromptOutputField(
+                field="rationale",
+                description="Why this option wins given the viewpoint evidence.",
+            ),
+            PromptOutputField(
+                field="risks",
+                description="Aggregated risks that remain after the decision.",
+            ),
+            PromptOutputField(
+                field="modules",
+                description="Ordered module set that the option touches.",
+            ),
+            PromptOutputField(
+                field="rejected_options",
+                description="Named alternatives that were considered but not selected.",
+            ),
+        ),
+        negative_example=(
+            "Bad: 'Option A and Option B both seem fine, so let implementation choose later.'",
+        ),
+    ),
+)
+
+
 class DecisionService:
+    def get_prompt_contracts(self) -> tuple[PromptContract, ...]:
+        return tuple(contract.model_copy(deep=True) for contract in PROMPT_CONTRACTS)
+
+    def get_prompt_contract(
+        self,
+        role: PromptContractRole | str,
+    ) -> PromptContract:
+        resolved_role = self._resolve_prompt_contract_role(role)
+        for contract in PROMPT_CONTRACTS:
+            if contract.role is resolved_role:
+                return contract.model_copy(deep=True)
+        raise DecisionError(f"prompt contract not found for role: {resolved_role.value}")
+
     def build_mission_brief(
         self,
         raw_request: str,
@@ -317,3 +548,17 @@ class DecisionService:
         if role is ViewpointRole.EXPLORER:
             return ("frontend_first_shell",)
         return ("fully_parallel_executor_before_contracts",)
+
+    def _resolve_prompt_contract_role(
+        self,
+        role: PromptContractRole | str,
+    ) -> PromptContractRole:
+        if isinstance(role, PromptContractRole):
+            return role
+        normalized_role = role.strip().lower()
+        if not normalized_role:
+            raise DecisionError("prompt contract role must not be empty")
+        try:
+            return PromptContractRole(normalized_role)
+        except ValueError as exc:
+            raise DecisionError(f"unsupported prompt contract role: {role}") from exc

@@ -18,6 +18,14 @@ class ViewpointRole(StrEnum):
     CRITIC = "critic"
 
 
+class PromptContractRole(StrEnum):
+    STRATEGIST = "strategist"
+    SCOUT = "scout"
+    EXPLORER = "explorer"
+    CRITIC = "critic"
+    DECIDER = "decider"
+
+
 class MissionBrief(StrictModel):
     artifact_type: Literal["mission_brief"] = "mission_brief"
     version: int = 1
@@ -43,6 +51,25 @@ class ViewpointCard(StrictModel):
     @field_validator("evidence", "risks")
     @classmethod
     def _normalize_supporting_details(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(item.strip() for item in value if item.strip())
+
+
+class PromptOutputField(StrictModel):
+    field: NormalizedText
+    description: NormalizedText
+
+
+class PromptContract(StrictModel):
+    role: PromptContractRole
+    objective: NormalizedText
+    allowed_inputs: tuple[str, ...] = Field(min_length=1)
+    forbidden_behaviors: tuple[str, ...] = Field(min_length=1)
+    required_output_schema: tuple[PromptOutputField, ...] = Field(min_length=1)
+    negative_example: tuple[str, ...] = Field(min_length=1)
+
+    @field_validator("allowed_inputs", "forbidden_behaviors", "negative_example")
+    @classmethod
+    def _normalize_contract_lists(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(item.strip() for item in value if item.strip())
 
 

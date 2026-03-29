@@ -8,7 +8,7 @@
 输出：
 - `CodeMeshRuntime`
 - `ExecutorProtocol`
-- `build_runtime(project_root=..., state_root=...)`
+- `build_runtime(project_root=..., state_root=..., operation_exporter=...)`
 
 公共 API：
 - `CodeMeshRuntime`
@@ -36,4 +36,5 @@
 - `project_root` 是执行器与 CLI 的正式代码工作目录，最终会成为 workspace / patch / merge 的路径基准。
 - 当传入 `state_root` 时，组合根会额外装配 `MissionStateRepository`，让同一 runtime 具备重启恢复能力。
 - 当传入 `state_root` 时，组合根还会派生 `workspace_root=<state_root>/workspaces`，让 workflow/pipeline 把任务执行落到受控工作区。
+- 当传入 `operation_exporter` 时，组合根会把它接到 `ObservabilityStore`；若同时有 `state_root`，会与默认 JSONL exporter 以 fan-out 方式并行导出。
 - 组合根只做依赖装配，不承担业务决策与状态迁移逻辑。

@@ -116,6 +116,10 @@ class MissionEventStore:
         ordered_events = sorted(events, key=lambda event: event.event_id)
         self._events[mission_id] = [event.model_copy(deep=True) for event in ordered_events]
 
+    def clear_mission(self, mission_id: str) -> None:
+        self._events.pop(mission_id, None)
+        self._subscribers.pop(mission_id, None)
+
 
 def _normalize_event_payload(
     *,

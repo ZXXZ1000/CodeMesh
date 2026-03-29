@@ -1,5 +1,40 @@
 # PROCESS
 
+## 2026-03-29（命令发现性与主面板容错收口）
+
+- Presenter 新增命令发现能力：
+  - `inspect targets` 可列出可用 selector。
+  - `help` / `?` 输出包含 `next_actions` 的引导信息。
+  - sidebar `Status` 读面新增 `next_actions`，让用户始终看到下一步动作建议。
+- Presenter 新增错误恢复能力：
+  - 未知命令和未知 inspect selector 都会给出最近匹配建议（did you mean）。
+  - 未知 selector 统一引导 `inspect targets`，减少试错成本。
+- 修复一个交互稳定性边角：
+  - `inspect` 现在先解析后落焦点，避免 selector 输入错误时把主面板卡在无效焦点。
+- Textual App 新增 `Help` 按钮并映射到 presenter `help` 命令。
+
+## Verification
+
+- `uv run ruff check src tests`
+- `uv run mypy src`
+- `PYTHONPATH=src uv run pytest -q tests/tui/test_presenter.py tests/tui/test_textual_app.py`
+- `PYTHONPATH=src uv run pytest -q`
+- 结果：全通过
+
+## 2026-03-29
+
+- Added `recover-workspace <task_id> <retry|cleanup> [comments...]` to the TUI presenter and aligned its validation and payload flow with the interactive shell.
+- Changed watch/back semantics so `watch` becomes a temporary timeline overlay and `back` restores the previous main-panel focus instead of always discarding it.
+- Surfaced direct inspect paths for proposal, repository QA, workspaces, and trace tree in both the action panel and the Textual button row.
+- Added focused TUI tests for workspace recovery success/failure, inspect switching, button mapping, and watch/back restoration semantics.
+
+## Verification
+
+- `PYTHONPATH=src .venv/bin/pytest -q tests/tui`
+- `13 passed in 0.76s`
+- `.venv/bin/ruff check src/codemesh/tui tests/tui`
+- `passed`
+
 ## 本轮推进：从最小入口收口成 mission desk（2026-03-28）
 
 - TUI 现在不再只是“按下按钮后把输出丢到窗口里”。主面板会按当前 phase 自动聚焦默认工件，`watch` 进入 timeline watch mode，`back` 回到默认主面板。

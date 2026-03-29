@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
+from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -8,11 +11,13 @@ from fastapi.testclient import TestClient
 from codemesh.api import MissionNotFoundError, create_app
 from codemesh.api.app import _build_sse_messages, _stream_sse_messages
 from codemesh.gates import GateAction, GateDecision, GateName
-from codemesh.missions import MissionEvent, MissionEventStore
+from codemesh.missions import MissionControlError, MissionEvent, MissionEventStore
+from codemesh.planning import PlanTemplate
 
 
 class FakeMissionService:
     def __init__(self) -> None:
+        self.last_create_request: dict[str, Any] | None = None
         self._missions = {
             "mission-001": {
                 "mission_id": "mission-001",
@@ -75,6 +80,52 @@ class FakeMissionService:
                 ],
             }
         }
+        self._workspace_entries: dict[str, list[dict[str, Any]]] = {
+            "mission-001": [
+                self._build_workspace_entry(
+                    mission_id="mission-001",
+                    task_id="T-1",
+                    lifecycle_status="active",
+                    workspace_exists=True,
+                    recovery_action="open",
+                    recommended_action="open_workspace",
+                    recovery_hint="workspace is active and can be opened directly",
+                ),
+                self._build_workspace_entry(
+                    mission_id="mission-001",
+                    task_id="T-2",
+                    lifecycle_status="cleaned",
+                    workspace_exists=False,
+                    recovery_action="none",
+                    recommended_action="retry_to_recreate",
+                    recovery_hint="workspace has already been cleaned",
+                    finalized_reason="cleanup_completed",
+                    terminal=True,
+                ),
+                self._build_workspace_entry(
+                    mission_id="mission-001",
+                    task_id="T-3",
+                    lifecycle_status="retained",
+                    workspace_exists=True,
+                    recovery_action="retry",
+                    recommended_action="retry",
+                    recovery_hint="workspace was retained after a blocked execution",
+                    retry_safe=True,
+                    recovery_state="retryable",
+                ),
+                self._build_workspace_entry(
+                    mission_id="mission-001",
+                    task_id="T-4",
+                    lifecycle_status="merged",
+                    workspace_exists=True,
+                    recovery_action="cleanup",
+                    recommended_action="cleanup",
+                    recovery_hint="workspace changes were merged back and can be cleaned",
+                    cleanup_safe=True,
+                    recovery_state="cleanup_ready",
+                ),
+            ]
+        }
         self._event_store = MissionEventStore()
         for mission_id, events in self._events.items():
             self._event_store.restore(mission_id, tuple(events))
@@ -84,8 +135,15 @@ class FakeMissionService:
         requirement: str,
         module: str | None = None,
         modules: tuple[str, ...] | None = None,
+        plan_template: PlanTemplate | None = None,
     ) -> dict[str, Any]:
         planning_modules = modules or ((module,) if module is not None else ())
+        self.last_create_request = {
+            "requirement": requirement,
+            "module": module,
+            "modules": planning_modules,
+            "plan_template": plan_template,
+        }
         mission = {
             "mission_id": "mission-002",
             "status": "active",
@@ -99,6 +157,7 @@ class FakeMissionService:
             "requirement": requirement,
             "module": module,
             "planning_modules": planning_modules,
+            "planning_template": plan_template.value if plan_template is not None else None,
         }
         self._missions["mission-002"] = mission
         self._events["mission-002"] = [
@@ -110,6 +169,9 @@ class FakeMissionService:
                     "requirement": requirement,
                     "module": module,
                     "modules": list(planning_modules),
+                    "plan_template": (
+                        plan_template.value if plan_template is not None else None
+                    ),
                 },
             ),
             MissionEvent(
@@ -130,6 +192,7 @@ class FakeMissionService:
             requirement=requirement,
             module=module,
             planning_modules=planning_modules,
+            planning_template=plan_template.value if plan_template is not None else None,
         )
 
     def decide_gate(
@@ -223,6 +286,15 @@ class FakeMissionService:
         if mission is None:
             raise MissionNotFoundError(f"mission {mission_id!r} not found")
         return self._record_payload(mission_id)
+
+    def delete_mission(self, mission_id: str) -> dict[str, Any]:
+        self._ensure_exists(mission_id)
+        self._missions.pop(mission_id, None)
+        self._events.pop(mission_id, None)
+        self._governance_summaries.pop(mission_id, None)
+        self._workspace_entries.pop(mission_id, None)
+        self._event_store.clear_mission(mission_id)
+        return {"mission_id": mission_id, "deleted": True}
 
     def get_gate_packet(self, mission_id: str, gate_name: GateName) -> dict[str, Any]:
         self._ensure_exists(mission_id)
@@ -354,29 +426,13 @@ class FakeMissionService:
             },
         }
 
+    def get_task_interventions(self, mission_id: str) -> list[dict[str, Any]]:
+        self._ensure_exists(mission_id)
+        return []
+
     def list_task_workspaces(self, mission_id: str) -> list[dict[str, Any]]:
         self._ensure_exists(mission_id)
-        return [
-            {
-                "task_id": "T-1",
-                "workspace_path": f"/tmp/{mission_id}/workspaces/T-1",
-                "metadata": {
-                    "lifecycle_status": "active",
-                    "workspace_exists": True,
-                    "workspace_mode": "copy",
-                },
-            },
-            {
-                "task_id": "T-2",
-                "workspace_path": f"/tmp/{mission_id}/workspaces/T-2",
-                "metadata": {
-                    "lifecycle_status": "cleaned",
-                    "workspace_exists": False,
-                    "workspace_mode": "copy",
-                    "finalized_reason": "cleanup_completed",
-                },
-            },
-        ]
+        return deepcopy(self._workspace_entries[mission_id])
 
     def get_task_workspace(self, mission_id: str, task_id: str) -> dict[str, Any]:
         self._ensure_exists(mission_id)
@@ -385,8 +441,95 @@ class FakeMissionService:
                 return workspace
         raise MissionNotFoundError(f"workspace {task_id!r} not found")
 
+    def recover_task_workspace(
+        self,
+        mission_id: str,
+        task_id: str,
+        *,
+        action: str,
+        comments: str | None = None,
+        decided_by: str = "human_founder",
+    ) -> dict[str, Any]:
+        self._ensure_exists(mission_id)
+        workspaces = self._workspace_entries[mission_id]
+        for index, workspace in enumerate(workspaces):
+            if workspace["task_id"] != task_id:
+                continue
+            if action == "retry":
+                if workspace["metadata"].get("retry_safe") is not True:
+                    raise MissionControlError(
+                        f"workspace {task_id!r} is not recoverable via retry"
+                    )
+                updated = self._build_workspace_entry(
+                    mission_id=mission_id,
+                    task_id=task_id,
+                    lifecycle_status="active",
+                    workspace_exists=True,
+                    recovery_action="open",
+                    recommended_action="open_workspace",
+                    recovery_hint=(
+                        "workspace was reopened for retry from preserved context"
+                    ),
+                    comments=comments,
+                    decided_by=decided_by,
+                )
+                workspaces[index] = updated
+                return deepcopy(updated)
+            if action == "cleanup":
+                if workspace["metadata"].get("cleanup_safe") is not True:
+                    raise MissionControlError(
+                        f"workspace {task_id!r} is not recoverable via cleanup"
+                    )
+                updated = self._build_workspace_entry(
+                    mission_id=mission_id,
+                    task_id=task_id,
+                    lifecycle_status="cleaned",
+                    workspace_exists=False,
+                    recovery_action="none",
+                    recommended_action="retry_to_recreate",
+                    recovery_hint="workspace has been cleaned after review",
+                    comments=comments,
+                    decided_by=decided_by,
+                    finalized_reason="cleanup_completed",
+                    terminal=True,
+                )
+                workspaces[index] = updated
+                return deepcopy(updated)
+            raise MissionControlError(f"unsupported workspace recovery action {action!r}")
+        raise MissionNotFoundError(f"workspace {task_id!r} not found")
+
+    def record_task_intervention(
+        self,
+        mission_id: str,
+        task_id: str,
+        *,
+        action: str,
+        guidance: str | None = None,
+        decided_by: str = "human_founder",
+    ) -> dict[str, Any]:
+        self._ensure_exists(mission_id)
+        branch_task_id = "B-1" if action == "abort_branch" else None
+        waived_task_ids = (task_id,)
+        blocked_task_ids = ("T-5",) if action == "abort_branch" else ()
+        return {
+            "task_id": task_id,
+            "action": action,
+            "branch_task_id": branch_task_id,
+            "waived_task_ids": waived_task_ids,
+            "blocked_task_ids": blocked_task_ids,
+            "guidance": guidance,
+            "decided_by": decided_by,
+            "ready_for_gate_b": False,
+            "gate_b_opened": False,
+            "intervention_count": 1,
+            "current_phase": "executing",
+            "current_gate": None,
+        }
+
     def get_patch(self, mission_id: str, task_id: str) -> dict[str, Any]:
         self._ensure_exists(mission_id)
+        if task_id != "T-1":
+            raise MissionNotFoundError(f"patch {task_id!r} not found")
         return {
             "task_id": task_id,
             "patch_path": f"/tmp/{mission_id}/{task_id}.patch",
@@ -511,6 +654,14 @@ class FakeMissionService:
                 },
             )
             module_bucket[operation["status"]] += 1
+        latest_failure = next(
+            (
+                operation
+                for operation in reversed(operations)
+                if operation["status"] in {"failed", "blocked"}
+            ),
+            None,
+        )
         return {
             "mission_id": mission_id,
             "total_count": len(operations),
@@ -550,6 +701,86 @@ class FakeMissionService:
                 for module_name, bucket in sorted(module_counts.items())
             ],
             "trace_id": trace_id,
+            "diagnosis": {
+                "mission_id": mission_id,
+                "severity": "critical" if latest_failure is not None else "healthy",
+                "recommended_surface": (
+                    "operation_trace_tree" if latest_failure is not None else "timeline"
+                ),
+                "reason": (
+                    "latest blocked operation should be inspected through trace tree"
+                    if latest_failure is not None
+                    else "no failed or blocked operation detected in current summary scope"
+                ),
+                "latest_failure_event": (
+                    latest_failure["event"] if latest_failure is not None else None
+                ),
+                "latest_trace_id": (
+                    latest_failure["trace_id"] if latest_failure is not None else None
+                ),
+                "latest_task_id": (
+                    latest_failure["task_id"] if latest_failure is not None else None
+                ),
+                "suggested_queries": [
+                    "inspect operations-summary",
+                    "inspect operations-traces",
+                    "inspect operation-trace-tree --trace-id trace-1",
+                ],
+            },
+        }
+
+    def get_operations_diagnosis(
+        self,
+        mission_id: str,
+        *,
+        task_id: str | None = None,
+        module: str | None = None,
+        trace_id: str | None = None,
+    ) -> dict[str, Any]:
+        summary = self.get_operations_summary(
+            mission_id,
+            task_id=task_id,
+            module=module,
+            trace_id=trace_id,
+        )
+        diagnosis = summary.get("diagnosis")
+        if isinstance(diagnosis, dict):
+            recommended_surface = diagnosis.get("recommended_surface")
+            selector_map = {
+                "timeline": ("timeline", ("timeline", "operations-summary")),
+                "repository_qa_report": (
+                    "repository-qa-report",
+                    ("repository-qa-report", "operations-diagnosis", "operations-summary"),
+                ),
+                "execution_reports": (
+                    "execution-reports",
+                    ("execution-reports", "qa-reports", "operations-summary"),
+                ),
+                "operation_trace_tree": (
+                    "operations-traces",
+                    ("operations-traces", "operation-trace-tree", "operations-summary"),
+                ),
+                "governance": ("governance", ("governance", "proposals", "operations-summary")),
+            }
+            primary, suggested = selector_map.get(
+                str(recommended_surface),
+                ("timeline", ("timeline", "operations-summary")),
+            )
+            return {
+                **diagnosis,
+                "primary_inspect_selector": primary,
+                "suggested_inspect_selectors": list(suggested),
+            }
+        return {
+            "mission_id": mission_id,
+            "severity": "info",
+            "recommended_surface": "timeline",
+            "reason": "diagnosis payload is not available",
+            "latest_failure_event": None,
+            "latest_trace_id": None,
+            "latest_task_id": None,
+            "primary_inspect_selector": "timeline",
+            "suggested_inspect_selectors": ["timeline", "operations-summary"],
         }
 
     def get_operation_traces(
@@ -701,18 +932,21 @@ class FakeMissionService:
         requirement: str | None = None,
         module: str | None = None,
         planning_modules: tuple[str, ...] | None = None,
+        planning_template: str | None = None,
     ) -> dict[str, Any]:
         mission = self._missions[mission_id]
         return {
             "mission_snapshot": mission,
             "raw_request": requirement or "Build a user service",
             "planning_modules": list(planning_modules or mission.get("planning_modules", ())),
+            "planning_template": planning_template or mission.get("planning_template"),
             "acceptance_summary": {
                 "accepted": mission["status"] == "completed",
                 "criteria": ["qa pass"],
             },
             "governance_summary": self._governance_summaries[mission_id],
             "artifact_refs": self.get_artifact_refs(mission_id),
+            "task_interventions": self.get_task_interventions(mission_id),
             "module": module,
         }
 
@@ -720,10 +954,62 @@ class FakeMissionService:
         if mission_id not in self._missions:
             raise MissionNotFoundError(f"mission {mission_id!r} not found")
 
+    def _build_workspace_entry(
+        self,
+        *,
+        mission_id: str,
+        task_id: str,
+        lifecycle_status: str,
+        workspace_exists: bool,
+        recovery_action: str,
+        recommended_action: str,
+        recovery_hint: str,
+        comments: str | None = None,
+        decided_by: str | None = None,
+        retry_safe: bool = False,
+        cleanup_safe: bool = False,
+        recovery_state: str | None = None,
+        finalized_reason: str | None = None,
+        terminal: bool = False,
+    ) -> dict[str, Any]:
+        metadata = {
+            "lifecycle_status": lifecycle_status,
+            "workspace_exists": workspace_exists,
+            "workspace_mode": "copy",
+            "recovery_action": recovery_action,
+            "recovery_state": recovery_state or "live",
+            "retry_safe": retry_safe,
+            "cleanup_safe": cleanup_safe,
+            "manual_resolution_required": False,
+            "terminal": terminal,
+            "finalized_reason": finalized_reason,
+        }
+        if comments is not None:
+            metadata["recovery_comments"] = comments
+        if decided_by is not None:
+            metadata["recovered_by"] = decided_by
+        return {
+            "task_id": task_id,
+            "workspace_path": f"/tmp/{mission_id}/workspaces/{task_id}",
+            "lifecycle_status": lifecycle_status,
+            "recovery_action": recovery_action,
+            "recommended_action": recommended_action,
+            "recovery_hint": recovery_hint,
+            "retry_safe": retry_safe,
+            "cleanup_safe": cleanup_safe,
+            "metadata": metadata,
+        }
+
 
 class FakeRuntime:
-    def __init__(self, mission_control_service: FakeMissionService | None = None) -> None:
+    def __init__(
+        self,
+        mission_control_service: FakeMissionService | None = None,
+        *,
+        project_root: str | Path | None = None,
+    ) -> None:
         self.mission_control_service = mission_control_service
+        self.project_root = Path(project_root or ".").resolve()
 
 
 def test_health_endpoint_returns_ok() -> None:
@@ -748,11 +1034,16 @@ def test_public_api_endpoint_lists_exports() -> None:
 
 
 def test_create_mission_endpoint_runs_with_injected_service() -> None:
-    client = TestClient(create_app(runtime=FakeRuntime(FakeMissionService())))
+    service = FakeMissionService()
+    client = TestClient(create_app(runtime=FakeRuntime(service)))
 
     response = client.post(
         "/api/v1/missions",
-        json={"requirement": "Build a user service", "module": "api"},
+        json={
+            "requirement": "Build a user service",
+            "module": "api",
+            "plan_template": "cli_tool",
+        },
     )
 
     assert response.status_code == 201
@@ -760,6 +1051,8 @@ def test_create_mission_endpoint_runs_with_injected_service() -> None:
     assert payload["mission_id"] == "mission-002"
     assert payload["phase"] == "gate_a_pending"
     assert payload["current_gate"] == "gate_a"
+    assert service.last_create_request is not None
+    assert service.last_create_request["plan_template"] == PlanTemplate.CLI_TOOL
 
 
 def test_create_mission_endpoint_accepts_modules_list() -> None:
@@ -774,6 +1067,17 @@ def test_create_mission_endpoint_accepts_modules_list() -> None:
     payload = response.json()
     assert payload["mission_id"] == "mission-002"
     assert payload["phase"] == "gate_a_pending"
+
+
+def test_create_mission_endpoint_rejects_invalid_plan_template() -> None:
+    client = TestClient(create_app(runtime=FakeRuntime(FakeMissionService())))
+
+    response = client.post(
+        "/api/v1/missions",
+        json={"requirement": "Build a user service", "plan_template": "desktop_app"},
+    )
+
+    assert response.status_code == 422
 
 
 def test_create_mission_endpoint_rejects_module_and_modules_together() -> None:
@@ -799,6 +1103,17 @@ def test_list_and_get_mission_endpoints_return_snapshots() -> None:
     assert mission_response.json()["status"] == "completed"
 
 
+def test_delete_mission_endpoint_removes_mission_snapshot() -> None:
+    client = TestClient(create_app(runtime=FakeRuntime(FakeMissionService())))
+
+    delete_response = client.delete("/api/v1/missions/mission-001")
+    mission_response = client.get("/api/v1/missions/mission-001")
+
+    assert delete_response.status_code == 200
+    assert delete_response.json()["payload"]["deleted"] is True
+    assert mission_response.status_code == 404
+
+
 def test_gate_packet_endpoint_returns_serialized_review_package() -> None:
     client = TestClient(create_app(runtime=FakeRuntime(FakeMissionService())))
 
@@ -809,6 +1124,17 @@ def test_gate_packet_endpoint_returns_serialized_review_package() -> None:
     assert payload["gate"] == "gate_a"
     assert payload["review_package"]["brief"]["artifact_type"] == "mission_brief"
     assert payload["review_package"]["cards"][0]["role"] == "scout"
+
+
+def test_gate_packets_endpoint_returns_all_gate_packets() -> None:
+    client = TestClient(create_app(runtime=FakeRuntime(FakeMissionService())))
+
+    response = client.get("/api/v1/missions/mission-001/gates")
+
+    assert response.status_code == 200
+    payload = response.json()["payload"]
+    assert isinstance(payload, list)
+    assert [item["gate"] for item in payload] == ["gate_a", "gate_b", "gate_c"]
 
 
 def test_gate_decision_endpoint_returns_updated_snapshot() -> None:
@@ -840,8 +1166,12 @@ def test_artifact_endpoints_return_serialized_payloads() -> None:
         "/api/v1/missions/mission-001/branch-acceptance-reports"
     )
     repository_qa_response = client.get("/api/v1/missions/mission-001/repository-qa-report")
+    task_interventions_response = client.get("/api/v1/missions/mission-001/task-interventions")
     operations_response = client.get("/api/v1/missions/mission-001/operations")
     operations_summary_response = client.get("/api/v1/missions/mission-001/operations/summary")
+    operations_diagnosis_response = client.get(
+        "/api/v1/missions/mission-001/operations/diagnosis"
+    )
     operation_traces_response = client.get("/api/v1/missions/mission-001/operations/traces")
     operation_trace_tree_response = client.get(
         "/api/v1/missions/mission-001/operations/traces/trace-1"
@@ -879,6 +1209,8 @@ def test_artifact_endpoints_return_serialized_payloads() -> None:
     assert branch_acceptance_response.json()["payload"][0]["branch_task_id"] == "B-1"
     assert repository_qa_response.status_code == 200
     assert repository_qa_response.json()["payload"]["status"] == "pass"
+    assert task_interventions_response.status_code == 200
+    assert task_interventions_response.json()["payload"] == []
     assert operations_response.status_code == 200
     assert operations_response.json()["payload"][0]["event"] == "missions.mission.create"
     assert operations_summary_response.status_code == 200
@@ -888,6 +1220,16 @@ def test_artifact_endpoints_return_serialized_payloads() -> None:
     assert operation_traces_response.json()["payload"][0]["trace_id"] == "trace-1"
     assert operation_trace_tree_response.status_code == 200
     assert operation_trace_tree_response.json()["payload"]["root_span_id"] == "span-1"
+    assert operations_diagnosis_response.status_code == 200
+    assert operations_diagnosis_response.json()["payload"]["recommended_surface"] == (
+        "operation_trace_tree"
+    )
+    assert operations_diagnosis_response.json()["payload"]["latest_failure_event"] == (
+        "execution.task.run"
+    )
+    assert operations_diagnosis_response.json()["payload"]["primary_inspect_selector"] == (
+        "operations-traces"
+    )
     assert filtered_operations_response.status_code == 200
     assert filtered_operations_response.json()["payload"][0]["status"] == "blocked"
     assert operations_summary_response.status_code == 200
@@ -896,6 +1238,31 @@ def test_artifact_endpoints_return_serialized_payloads() -> None:
     assert workspaces_response.json()["payload"][1]["metadata"]["workspace_exists"] is False
     assert workspace_response.status_code == 200
     assert workspace_response.json()["payload"]["task_id"] == "T-1"
+
+
+def test_task_details_endpoint_returns_aggregated_task_payload() -> None:
+    client = TestClient(create_app(runtime=FakeRuntime(FakeMissionService())))
+
+    response = client.get("/api/v1/missions/mission-001/tasks/T-1")
+
+    assert response.status_code == 200
+    payload = response.json()["payload"]
+    assert payload["task_id"] == "T-1"
+    assert payload["node"]["task_id"] == "T-1"
+    assert payload["task_contract"]["title"] == "bootstrap slice"
+    assert payload["execution_report"]["status"] == "succeeded"
+    assert payload["qa_report"]["status"] == "pass"
+    assert payload["task_interventions"] == []
+    assert payload["workspace"]["task_id"] == "T-1"
+    assert payload["patch"]["task_id"] == "T-1"
+
+
+def test_task_details_endpoint_returns_404_for_unknown_task() -> None:
+    client = TestClient(create_app(runtime=FakeRuntime(FakeMissionService())))
+
+    response = client.get("/api/v1/missions/mission-001/tasks/T-99")
+
+    assert response.status_code == 404
 
 
 def test_patch_endpoint_returns_serialized_patch_payload() -> None:
@@ -910,6 +1277,267 @@ def test_patch_endpoint_returns_serialized_patch_payload() -> None:
     assert payload["patch_changed_files"] == ["src/app.py"]
     assert "-print('before')" in payload["content"]
     assert "+print('after')" in payload["content"]
+
+
+def test_codebase_endpoint_returns_directory_and_file_views(tmp_path) -> None:
+    project_root = tmp_path / "project"
+    source_dir = project_root / "src"
+    source_dir.mkdir(parents=True)
+    entry_file = source_dir / "app.py"
+    entry_file.write_text("print('hello')\n", encoding="utf-8")
+    client = TestClient(
+        create_app(runtime=FakeRuntime(FakeMissionService(), project_root=project_root))
+    )
+
+    directory_response = client.get(
+        "/api/v1/missions/mission-001/codebase",
+        params={"path": "src"},
+    )
+    file_response = client.get(
+        "/api/v1/missions/mission-001/codebase",
+        params={"path": "src/app.py"},
+    )
+
+    assert directory_response.status_code == 200
+    directory_payload = directory_response.json()["payload"]
+    assert directory_payload["kind"] == "directory"
+    assert directory_payload["path"] == "src"
+    assert directory_payload["entries"][0]["name"] == "app.py"
+    assert file_response.status_code == 200
+    file_payload = file_response.json()["payload"]
+    assert file_payload["kind"] == "file"
+    assert file_payload["path"] == "src/app.py"
+    assert file_payload["content"] == "print('hello')\n"
+
+
+def test_codebase_endpoint_rejects_path_escape(tmp_path) -> None:
+    project_root = tmp_path / "project"
+    project_root.mkdir(parents=True)
+    outside_file = tmp_path / "outside.txt"
+    outside_file.write_text("secret\n", encoding="utf-8")
+    client = TestClient(
+        create_app(runtime=FakeRuntime(FakeMissionService(), project_root=project_root))
+    )
+
+    response = client.get(
+        "/api/v1/missions/mission-001/codebase",
+        params={"path": "../outside.txt"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "requested path escapes project_root"
+
+
+def test_diff_endpoint_returns_task_patch_or_unavailable_git_diff(tmp_path) -> None:
+    project_root = tmp_path / "project"
+    project_root.mkdir(parents=True)
+    client = TestClient(
+        create_app(runtime=FakeRuntime(FakeMissionService(), project_root=project_root))
+    )
+
+    patch_response = client.get(
+        "/api/v1/missions/mission-001/diff",
+        params={"task_id": "T-1"},
+    )
+    unavailable_response = client.get("/api/v1/missions/mission-001/diff")
+
+    assert patch_response.status_code == 200
+    patch_payload = patch_response.json()["payload"]
+    assert patch_payload["task_id"] == "T-1"
+    assert patch_payload["patch_path"].endswith("mission-001/T-1.patch")
+    assert unavailable_response.status_code == 200
+    unavailable_payload = unavailable_response.json()["payload"]
+    assert unavailable_payload["kind"] == "unavailable"
+    assert unavailable_payload["reason"] == "project_root is not a git repository"
+
+
+def test_workspace_recover_endpoint_returns_recovered_workspace_payload() -> None:
+    client = TestClient(create_app(runtime=FakeRuntime(FakeMissionService())))
+
+    response = client.post(
+        "/api/v1/missions/mission-001/workspaces/T-3/recover",
+        json={
+            "action": "retry",
+            "comments": "retry after fixing scope drift",
+            "decided_by": "human_reviewer",
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()["payload"]
+    assert payload["task_id"] == "T-3"
+    assert payload["lifecycle_status"] == "active"
+    assert payload["recommended_action"] == "open_workspace"
+    assert payload["recovery_hint"] == "workspace was reopened for retry from preserved context"
+    assert payload["metadata"]["recovery_comments"] == "retry after fixing scope drift"
+    assert payload["metadata"]["recovered_by"] == "human_reviewer"
+
+
+def test_task_intervene_endpoint_supports_retry_with_guidance() -> None:
+    client = TestClient(create_app(runtime=FakeRuntime(FakeMissionService())))
+
+    response = client.post(
+        "/api/v1/missions/mission-001/tasks/T-3/intervene",
+        json={
+            "action": "retry_with_guidance",
+            "guidance": "retry after tightening owned_paths",
+            "decided_by": "human_reviewer",
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()["payload"]
+    assert payload["task_id"] == "T-3"
+    assert payload["action"] == "retry_with_guidance"
+    assert payload["guidance"] == "retry after tightening owned_paths"
+    assert payload["workspace"]["lifecycle_status"] == "active"
+    assert payload["workspace"]["metadata"]["recovery_comments"] == (
+        "retry after tightening owned_paths"
+    )
+
+
+def test_task_intervene_endpoint_rejects_manual_fix_for_now() -> None:
+    client = TestClient(create_app(runtime=FakeRuntime(FakeMissionService())))
+
+    response = client.post(
+        "/api/v1/missions/mission-001/tasks/T-3/intervene",
+        json={"action": "manual_fix"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "manual_fix requires non-empty patch_content"
+
+
+def test_task_intervene_endpoint_applies_manual_fix_patch_in_git_project(tmp_path) -> None:
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    target_file = project_root / "hello.txt"
+    target_file.write_text("before\n", encoding="utf-8")
+    subprocess.run(("git", "init"), cwd=project_root, check=True, capture_output=True)
+    patch_content = (
+        "--- a/hello.txt\n"
+        "+++ b/hello.txt\n"
+        "@@ -1 +1 @@\n"
+        "-before\n"
+        "+after\n"
+    )
+    client = TestClient(
+        create_app(runtime=FakeRuntime(FakeMissionService(), project_root=project_root))
+    )
+
+    response = client.post(
+        "/api/v1/missions/mission-001/tasks/T-3/intervene",
+        json={"action": "manual_fix", "patch_content": patch_content},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()["payload"]
+    assert payload["result"] == "patch_applied"
+    assert payload["task_id"] == "T-3"
+    assert target_file.read_text(encoding="utf-8") == "after\n"
+
+
+def test_task_intervene_endpoint_supports_skip_with_cleanup_recovery() -> None:
+    client = TestClient(create_app(runtime=FakeRuntime(FakeMissionService())))
+
+    response = client.post(
+        "/api/v1/missions/mission-001/tasks/T-4/intervene",
+        json={
+            "action": "skip",
+            "guidance": "skip this task and continue",
+            "decided_by": "human_reviewer",
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()["payload"]
+    assert payload["task_id"] == "T-4"
+    assert payload["action"] == "skip"
+    assert payload["result"] == "task_skipped"
+    assert payload["workspace"]["lifecycle_status"] == "cleaned"
+    assert payload["workspace"]["metadata"]["recovery_comments"] == "skip this task and continue"
+    assert payload["workspace"]["metadata"]["recovered_by"] == "human_reviewer"
+    assert payload["intervention"]["action"] == "skip"
+    assert payload["intervention"]["waived_task_ids"] == ["T-4"]
+    assert payload["intervention"]["blocked_task_ids"] == []
+
+
+def test_task_intervene_endpoint_supports_abort_branch_with_cleanup_recovery() -> None:
+    client = TestClient(create_app(runtime=FakeRuntime(FakeMissionService())))
+
+    response = client.post(
+        "/api/v1/missions/mission-001/tasks/T-4/intervene",
+        json={
+            "action": "abort_branch",
+            "guidance": "abort this branch after review",
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()["payload"]
+    assert payload["task_id"] == "T-4"
+    assert payload["action"] == "abort_branch"
+    assert payload["result"] == "branch_abort_recorded"
+    assert payload["workspace"]["lifecycle_status"] == "cleaned"
+    assert payload["workspace"]["metadata"]["recovery_comments"] == "abort this branch after review"
+    assert payload["intervention"]["action"] == "abort_branch"
+    assert payload["intervention"]["branch_task_id"] == "B-1"
+    assert payload["intervention"]["blocked_task_ids"] == ["T-5"]
+
+
+def test_workspace_recover_endpoint_supports_cleanup_action() -> None:
+    client = TestClient(create_app(runtime=FakeRuntime(FakeMissionService())))
+
+    response = client.post(
+        "/api/v1/missions/mission-001/workspaces/T-4/recover",
+        json={"action": "cleanup"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()["payload"]
+    assert payload["task_id"] == "T-4"
+    assert payload["lifecycle_status"] == "cleaned"
+    assert payload["recommended_action"] == "retry_to_recreate"
+    assert payload["recovery_hint"] == "workspace has been cleaned after review"
+
+
+def test_workspace_recover_endpoint_rejects_invalid_action() -> None:
+    client = TestClient(create_app(runtime=FakeRuntime(FakeMissionService())))
+
+    response = client.post(
+        "/api/v1/missions/mission-001/workspaces/T-3/recover",
+        json={"action": "rebuild"},
+    )
+
+    assert response.status_code == 422
+    assert (
+        "workspace recovery action must be one of: retry, cleanup"
+        in response.json()["detail"][0]["msg"]
+    )
+
+
+def test_workspace_recover_endpoint_returns_conflict_for_unrecoverable_state() -> None:
+    client = TestClient(create_app(runtime=FakeRuntime(FakeMissionService())))
+
+    response = client.post(
+        "/api/v1/missions/mission-001/workspaces/T-2/recover",
+        json={"action": "retry"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "workspace 'T-2' is not recoverable via retry"
+
+
+def test_workspace_recover_endpoint_returns_not_found_for_unknown_task() -> None:
+    client = TestClient(create_app(runtime=FakeRuntime(FakeMissionService())))
+
+    response = client.post(
+        "/api/v1/missions/mission-001/workspaces/T-99/recover",
+        json={"action": "cleanup"},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "workspace 'T-99' not found"
 
 
 def test_operations_endpoint_supports_filters() -> None:
@@ -953,6 +1581,22 @@ def test_operations_summary_endpoint_supports_filters() -> None:
     assert payload["total_count"] == 1
     assert payload["succeeded_count"] == 1
     assert payload["module_summaries"][0]["module"] == "qa"
+
+
+def test_operations_diagnosis_endpoint_supports_filters() -> None:
+    client = TestClient(create_app(runtime=FakeRuntime(FakeMissionService())))
+
+    response = client.get(
+        "/api/v1/missions/mission-001/operations/diagnosis",
+        params={"module": "qa"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()["payload"]
+    assert payload["severity"] == "healthy"
+    assert payload["recommended_surface"] == "timeline"
+    assert payload["latest_failure_event"] is None
+    assert payload["primary_inspect_selector"] == "timeline"
 
 
 def test_operation_traces_endpoint_supports_module_filter() -> None:

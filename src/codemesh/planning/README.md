@@ -21,8 +21,12 @@
 - `MergePolicy`
 - `MergeStrategy`
 - `ModelTier`
+- `PlanTemplate`
+- `PlanTemplateSelection`
+- `PlanTemplateSelector`
 - `PlanningError`
 - `PlanningService`
+- `DeterministicPlanTemplateSelector`
 - `SharedModulePolicy`
 - `TaskContract`
 - `TaskNode`
@@ -33,6 +37,7 @@
 当前已落地：
 - 强类型任务树模型
 - 强类型任务合同模型
+- `TaskContract.plan_template / template_reason` 可追溯字段
 - merge policy 与 model tier
 - branch acceptance 校验
 - task tree 建树与拓扑排序
@@ -40,6 +45,8 @@
 - 每模块 `bootstrap -> verify -> branch acceptance` 的固定首批切片
 - foundation planner 已支持按模块列表生成多模块任务树与多份 TaskContract
 - 显式 `module=` 仍保留单模块保守路径，默认则按 `option_memo.modules` 展开首批切片
+- foundation planner 已支持混合模板：`library_package`（保守默认）、`backend_crud`、`cli_tool`
+- planner 选择器已抽象为 `PlanTemplateSelector` 协议，当前默认实现是 `DeterministicPlanTemplateSelector`（规则法），可后续替换为 LLM selector
 
 校验语义：
 - 构造期字段/结构错误通过 Pydantic `ValidationError` 暴露

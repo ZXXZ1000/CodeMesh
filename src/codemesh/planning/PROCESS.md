@@ -1,5 +1,29 @@
 # PROCESS
 
+## 本轮推进：混合规划模板与选择器接缝（2026-03-29）
+
+### 本轮完成内容
+
+- `PlanningService` 从“固定模板”升级到“模板库 + 选择器 + 填参”的混合规划：
+  - 模板：`library_package`、`backend_crud`、`cli_tool`
+  - 选择器：`PlanTemplateSelector` 协议 + 默认 `DeterministicPlanTemplateSelector`
+  - 执行：`build_foundation_plan(..., plan_template=...)` 支持显式强制模板，不传时走确定性选择
+- `TaskContract` 新增 `plan_template` 与 `template_reason`，每个任务合同都能追溯“为什么是这个模板”。
+- 模板实现被拆到 `planning/templates.py`，不再把所有路径硬编码在 `PlanningService` 一个函数里。
+
+### 测试结果
+
+- `uv run ruff check src/codemesh/planning tests/planning`
+- 结果：`All checks passed!`
+- `uv run mypy src/codemesh/planning`
+- 结果：`Success: no issues found in 5 source files`
+- `PYTHONPATH=src uv run pytest -q tests/planning`
+- 结果：`12 passed`
+
+### 阶段性判断
+
+- planning 模块已经从“单路径首批切片”迈到“可约束选择的多模板规划”，同时保留了向后兼容默认行为。
+
 ## 本轮推进：foundation 默认 branch verify 改为轻量 smoke contract（2026-03-28）
 
 ### 本轮完成内容

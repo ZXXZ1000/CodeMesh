@@ -31,6 +31,7 @@ from codemesh.observability import ObservabilityStore, OperationStatus
 from codemesh.planning import (
     MergeConflictPolicy,
     PlanningService,
+    PlanTemplate,
     TaskContract,
     TaskNode,
     TaskNodeType,
@@ -122,6 +123,10 @@ class MissionWorkflowService:
         )
         self._repository_check_config = repository_check_config
 
+    @property
+    def codebase_root(self) -> Path:
+        return self._codebase_root
+
     def plan_foundation(
         self,
         mission: Mission,
@@ -130,6 +135,7 @@ class MissionWorkflowService:
         modules: tuple[str, ...] | None = None,
         goal: str,
         acceptance_criteria: tuple[str, ...],
+        plan_template: PlanTemplate | str | None = None,
     ) -> MissionWorkflowSummary:
         if mission.phase.value != "planning":
             raise MissionTransitionError(
@@ -142,6 +148,7 @@ class MissionWorkflowService:
             modules=modules,
             goal=goal,
             acceptance_criteria=acceptance_criteria,
+            plan_template=plan_template,
         )
         task_tree_artifact_id = f"{mission.mission_id}:task_tree"
         self._put_artifact(task_tree_artifact_id, "task_tree", tree.model_dump(), "planner")
@@ -478,6 +485,21 @@ class MissionWorkflowService:
         prepared = worker_outcome.prepared
         contract = prepared.contract
         report = worker_outcome.report
+        report_payload = report.model_dump(mode="python")
+        adapter_detail_keys = (
+            "executor_failure_kind",
+            "retry_directive",
+            "blocked_reason",
+            "adapter_failure_category",
+            "adapter_retry_count",
+            "adapter_attempt_count",
+            "adapter_timeout_seconds",
+        )
+        adapter_details = {
+            key: self._normalize_observability_detail(report_payload.get(key))
+            for key in adapter_detail_keys
+            if key in report_payload
+        }
         self._record_operation(
             mission_id=mission_id,
             module="execution",
@@ -486,19 +508,7 @@ class MissionWorkflowService:
             status=self._operation_status_for_execution(report.status),
             task_id=contract.task_id,
             trace_id=self._task_trace_id(mission_id, contract.task_id),
-            details={
-                "retry_directive": (
-                    report.retry_directive.value
-                    if report.retry_directive is not None
-                    else None
-                ),
-                "blocked_reason": report.blocked_reason,
-                "executor_failure_kind": (
-                    report.executor_failure_kind.value
-                    if report.executor_failure_kind is not None
-                    else None
-                ),
-            },
+            details=adapter_details,
         )
         report = self._finalize_workspace_merge(
             mission_id=mission_id,
@@ -1175,6 +1185,12 @@ class MissionWorkflowService:
         payload = report.model_dump(mode="python")
         payload.update(updates)
         return ExecutionReport.model_validate(payload)
+
+    @staticmethod
+    def _normalize_observability_detail(value: object) -> object:
+        if hasattr(value, "value"):
+            return value.value
+        return value
 
     def _build_executor_failure_report(
         self,

@@ -13,6 +13,7 @@ from codemesh.missions.models import (
     MissionRecord,
     MissionSnapshot,
     MissionStatus,
+    TaskInterventionRecord,
 )
 from codemesh.missions.orchestrator import (
     MissionOrchestrationError,
@@ -68,6 +69,7 @@ __all__ = [
     "MissionTransitionError",
     "MissionWorkflowService",
     "MissionWorkflowSummary",
+    "TaskInterventionRecord",
     "MissingTaskDependencyError",
     "PersistedMissionState",
     "CircularTaskDependencyError",

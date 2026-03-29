@@ -27,6 +27,7 @@
 - `GatePacket`
 - `GateAReviewPackage`
 - `GateBReviewPackage`
+- `GateBReviewPackage.gate_b_checklist`
 - `GateCReviewPackage`
 - `GateName`
 - `GateStatus`
@@ -39,3 +40,4 @@
 - `gates.models` 负责 Gate 领域模型与统一审批包结构。
 - `gates.service` 负责 Gate 生命周期变迁，以及从 Mission 读模型已准备好的内容构造成 `GatePacket`。
 - `gates` 自己不直接读取 artifact store；审批包内容由上层 Mission 控制面准备，本模块只负责 Gate 语义和封装。
+- Gate B 的结构化验收清单已落地为 `gate_b_checklist`，固定包含 `requirement_coverage / risk_assessment / documentation_check` 三块。

@@ -2,6 +2,9 @@ from codemesh.decision.models import (
     DecisionBundle,
     MissionBrief,
     OptionMemo,
+    PromptContract,
+    PromptContractRole,
+    PromptOutputField,
     ViewpointCard,
     ViewpointRole,
 )
@@ -13,6 +16,9 @@ __all__ = [
     "DecisionService",
     "MissionBrief",
     "OptionMemo",
+    "PromptContract",
+    "PromptContractRole",
+    "PromptOutputField",
     "ViewpointCard",
     "ViewpointRole",
 ]

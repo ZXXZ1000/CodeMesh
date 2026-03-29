@@ -277,16 +277,16 @@ Actions
 - CLI mission payload 会回显 `runtime.workspace_root`
 - CLI mission payload 会回显 `runtime.patch_root`
 - patch 工件现在可直接通过 MissionControl / HTTP / CLI 读取，不需要用户手工翻目录
+- 长期交互壳：`codemesh start / codemesh resume`
+- 正式 Textual 工作台：`codemesh tui start / codemesh tui resume`
 
 当前还没有落地：
-
-- 长期交互式 TUI
 - 真实 Codex executor 的 patch 回传与文件围栏映射
 
 所以这份设计的定位是：
 
 - **当前实现的上位约束**
-- **下一步做真实执行器与交互式 CLI 的路径协议**
+- **下一步做真实执行器与 workspace/patch 围栏协议收口的路径约束**
 
 ---
 
@@ -294,7 +294,7 @@ Actions
 
 1. 让 `CommandCodexExecutor` 真正消费 patch 回传，并与 `ExecutionReport.patch_*` 对齐
 2. 再引入 task workspace / worktree 的更强隔离模式
-3. 再做交互式 CLI/TUI
+3. 再持续完善交互式 CLI/TUI 的信息密度和稳定性
 
 不要反过来。  
 先把 TUI 做漂亮，再回头补路径协议，只会把状态和工作区搞成一团糟。

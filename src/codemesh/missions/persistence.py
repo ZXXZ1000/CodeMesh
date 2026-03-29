@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 from codemesh.artifacts import ArtifactRecord
@@ -51,6 +52,11 @@ class MissionStateRepository:
                 ) from exc
             states.append(PersistedMissionState.model_validate(payload))
         return tuple(states)
+
+    def delete(self, mission_id: str) -> None:
+        mission_dir = self._missions_dir / mission_id
+        if mission_dir.exists():
+            shutil.rmtree(mission_dir)
 
 
 __all__ = [

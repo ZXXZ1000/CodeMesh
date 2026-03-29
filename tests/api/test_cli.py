@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import sys
+from copy import deepcopy
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,9 +15,203 @@ from codemesh.api.cli import (
     _run_drive,
     main,
 )
+from codemesh.missions import MissionControlError, MissionNotFoundError
 
 
-def test_cli_auto_command_surfaces_executing_payload_when_branch_verify_fails(
+class _RecoveryService:
+    def __init__(self) -> None:
+        self._workspaces = {
+            "T-3": self._workspace_payload(
+                "T-3",
+                lifecycle_status="retained",
+                recovery_action="retry",
+                recommended_action="retry_from_workspace",
+                recovery_hint="workspace was retained after a blocked execution",
+                retry_safe=True,
+            ),
+            "T-4": self._workspace_payload(
+                "T-4",
+                lifecycle_status="merged",
+                recovery_action="cleanup",
+                recommended_action="cleanup",
+                recovery_hint="workspace changes were merged and can now be cleaned",
+                cleanup_safe=True,
+            ),
+            "T-2": self._workspace_payload(
+                "T-2",
+                lifecycle_status="cleaned",
+                recovery_action="none",
+                recommended_action="inspect_workspaces",
+                recovery_hint="workspace is already cleaned and cannot be retried",
+                terminal=True,
+            ),
+        }
+
+    def get_mission(self, mission_id: str) -> dict[str, object]:
+        del mission_id
+        return {
+            "mission_snapshot": {
+                "mission_id": "mission-001",
+                "phase": "executing",
+                "status": "active",
+                "current_gate": None,
+            }
+        }
+
+    def get_task_workspace(self, mission_id: str, task_id: str) -> dict[str, object]:
+        del mission_id
+        if task_id not in self._workspaces:
+            raise MissionNotFoundError(f"workspace {task_id!r} not found")
+        return deepcopy(self._workspaces[task_id])
+
+    def recover_task_workspace(
+        self,
+        mission_id: str,
+        task_id: str,
+        *,
+        action: str,
+        comments: str | None = None,
+        decided_by: str = "human_founder",
+    ) -> dict[str, object]:
+        del mission_id
+        workspace = self.get_task_workspace("mission-001", task_id)
+        if action == "retry":
+            if workspace.get("retry_safe") is not True:
+                raise MissionControlError(
+                    f"workspace {task_id!r} is not recoverable via retry"
+                )
+            self._workspaces[task_id] = self._workspace_payload(
+                task_id,
+                lifecycle_status="active",
+                recovery_action="open",
+                recommended_action="open_workspace",
+                recovery_hint="workspace was reopened for retry",
+                comments=comments,
+                decided_by=decided_by,
+            )
+        elif action == "cleanup":
+            if workspace.get("cleanup_safe") is not True:
+                raise MissionControlError(
+                    f"workspace {task_id!r} is not recoverable via cleanup"
+                )
+            self._workspaces[task_id] = self._workspace_payload(
+                task_id,
+                lifecycle_status="cleaned",
+                recovery_action="none",
+                recommended_action="inspect_workspaces",
+                recovery_hint="workspace has been cleaned after review",
+                terminal=True,
+                comments=comments,
+                decided_by=decided_by,
+            )
+        else:
+            raise MissionControlError(
+                "workspace recovery action must be one of: retry, cleanup"
+            )
+        return {"task_id": task_id, "result": "applied"}
+
+    def get_task_interventions(self, mission_id: str) -> list[dict[str, object]]:
+        del mission_id
+        return []
+
+    def record_task_intervention(
+        self,
+        mission_id: str,
+        task_id: str,
+        *,
+        action: str,
+        guidance: str | None = None,
+        decided_by: str = "human_founder",
+    ) -> dict[str, object]:
+        del mission_id
+        return {
+            "task_id": task_id,
+            "action": action,
+            "branch_task_id": "B-1" if action == "abort_branch" else None,
+            "waived_task_ids": (task_id,),
+            "blocked_task_ids": ("T-9",) if action == "abort_branch" else (),
+            "guidance": guidance,
+            "decided_by": decided_by,
+            "ready_for_gate_b": False,
+            "gate_b_opened": False,
+            "intervention_count": 1,
+            "current_phase": "executing",
+            "current_gate": None,
+        }
+
+    @staticmethod
+    def _workspace_payload(
+        task_id: str,
+        *,
+        lifecycle_status: str,
+        recovery_action: str,
+        recommended_action: str,
+        recovery_hint: str,
+        retry_safe: bool = False,
+        cleanup_safe: bool = False,
+        terminal: bool = False,
+        comments: str | None = None,
+        decided_by: str | None = None,
+    ) -> dict[str, object]:
+        metadata: dict[str, object] = {
+            "lifecycle_status": lifecycle_status,
+            "recovery_action": recovery_action,
+            "retry_safe": retry_safe,
+            "cleanup_safe": cleanup_safe,
+            "terminal": terminal,
+        }
+        if comments is not None:
+            metadata["recovery_comments"] = comments
+        if decided_by is not None:
+            metadata["recovered_by"] = decided_by
+        return {
+            "task_id": task_id,
+            "workspace_path": f"/tmp/mission-001/workspaces/{task_id}",
+            "lifecycle_status": lifecycle_status,
+            "recovery_action": recovery_action,
+            "recommended_action": recommended_action,
+            "recovery_hint": recovery_hint,
+            "retry_safe": retry_safe,
+            "cleanup_safe": cleanup_safe,
+            "terminal": terminal,
+            "metadata": metadata,
+        }
+
+
+class _RecoveryRuntime:
+    def __init__(self) -> None:
+        self.mission_control_service = _RecoveryService()
+        self.project_root = Path("/tmp/project")
+        self.state_root = Path("/tmp/project/.codemesh")
+
+
+class _PlanTemplateCaptureService:
+    def __init__(self) -> None:
+        self.last_create_call: dict[str, object] | None = None
+
+    def create_mission(
+        self,
+        requirement: str,
+        *,
+        module: str | None = None,
+        modules: tuple[str, ...] | None = None,
+        plan_template: str | None = None,
+    ) -> dict[str, object]:
+        self.last_create_call = {
+            "requirement": requirement,
+            "module": module,
+            "modules": modules,
+            "plan_template": plan_template,
+        }
+        return SimpleNamespace(mission_snapshot=SimpleNamespace(mission_id="mission-pt-001"))
+
+
+class _PlanTemplateRuntime:
+    def __init__(self, service: _PlanTemplateCaptureService) -> None:
+        self.mission_control_service = service
+
+
+def test_cli_auto_command_surfaces_completed_payload_for_default_happy_path(
     tmp_path,
     capsys,
 ) -> None:
@@ -42,12 +238,13 @@ def test_cli_auto_command_surfaces_executing_payload_when_branch_verify_fails(
     assert payload["runtime"]["project_root"] == str(project_root.resolve())
     assert payload["runtime"]["state_root"] == str(Path(state_root).resolve())
     assert payload["runtime"]["workspace_root"] == str((Path(state_root) / "workspaces").resolve())
-    assert payload["mission"]["mission_snapshot"]["phase"] == "executing"
-    assert payload["mission"]["mission_snapshot"]["status"] == "active"
+    assert payload["mission"]["mission_snapshot"]["phase"] == "completed"
+    assert payload["mission"]["mission_snapshot"]["status"] == "completed"
     assert payload["mission"]["mission_snapshot"]["current_gate"] is None
-    assert payload["acceptance"]["accepted"] is False
-    assert any(
-        report["status"] == "fail" for report in payload["branch_acceptance_reports"]
+    assert payload["acceptance"]["accepted"] is True
+    assert payload["governance"]["proposals"] == []
+    assert all(
+        report["status"] == "pass" for report in payload["branch_acceptance_reports"]
     )
     mission_id = payload["mission"]["mission_snapshot"]["mission_id"]
     task_id = payload["execution_reports"][0]["task_id"]
@@ -60,7 +257,198 @@ def test_cli_auto_command_surfaces_executing_payload_when_branch_verify_fails(
     assert payload["execution_reports"][0]["patch_empty"] is True
 
 
-def test_cli_drive_command_stops_after_gate_a_when_foundation_is_not_gate_b_ready(
+def test_cli_start_command_parses_and_forwards_plan_template(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    service = _PlanTemplateCaptureService()
+    runtime = _PlanTemplateRuntime(service)
+
+    class _FakeShell:
+        def __init__(self, **_: object) -> None:
+            pass
+
+        def run(self) -> int:
+            return 0
+
+    monkeypatch.setattr("codemesh.api.cli._build_runtime", lambda **_kwargs: runtime)
+    monkeypatch.setattr("codemesh.api.cli.InteractiveMissionShell", _FakeShell)
+
+    exit_code = main(
+        [
+            "start",
+            "Build a user service",
+            "--plan-template",
+            "cli_tool",
+            "--project-root",
+            str(tmp_path / "project"),
+            "--state-root",
+            str(tmp_path / "state"),
+        ]
+    )
+
+    assert exit_code == 0
+    assert service.last_create_call == {
+        "requirement": "Build a user service",
+        "module": None,
+        "modules": None,
+        "plan_template": "cli_tool",
+    }
+
+
+def test_cli_workspace_recover_command_returns_canonical_workspace_payload(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    runtime = _RecoveryRuntime()
+    monkeypatch.setattr(
+        "codemesh.api.cli._build_runtime",
+        lambda **_kwargs: runtime,
+    )
+
+    exit_code = main(
+        [
+            "mission",
+            "workspace-recover",
+            "mission-001",
+            "T-3",
+            "retry",
+            "--comments",
+            "retry after fixing scope drift",
+            "--decided-by",
+            "shell-user",
+            "--json",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["task_id"] == "T-3"
+    assert payload["lifecycle_status"] == "active"
+    assert payload["recommended_action"] == "open_workspace"
+    assert payload["recovery_hint"] == "workspace was reopened for retry"
+    assert payload["metadata"]["recovery_comments"] == "retry after fixing scope drift"
+    assert payload["metadata"]["recovered_by"] == "shell-user"
+
+
+def test_cli_workspace_recover_command_reports_unrecoverable_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = _RecoveryRuntime()
+    monkeypatch.setattr(
+        "codemesh.api.cli._build_runtime",
+        lambda **_kwargs: runtime,
+    )
+
+    with pytest.raises(SystemExit, match="workspace 'T-2' is not recoverable via retry"):
+        main(
+            [
+                "mission",
+                "workspace-recover",
+                "mission-001",
+                "T-2",
+                "retry",
+                "--json",
+            ]
+        )
+
+
+def test_cli_workspace_recover_command_reports_missing_workspace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = _RecoveryRuntime()
+    monkeypatch.setattr(
+        "codemesh.api.cli._build_runtime",
+        lambda **_kwargs: runtime,
+    )
+
+    with pytest.raises(SystemExit, match="workspace 'T-99' not found"):
+        main(
+            [
+                "mission",
+                "workspace-recover",
+                "mission-001",
+                "T-99",
+                "cleanup",
+                "--json",
+            ]
+        )
+
+
+def test_cli_workspace_recover_command_rejects_invalid_action() -> None:
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "mission",
+                "workspace-recover",
+                "mission-001",
+                "T-3",
+                "rebuild",
+                "--json",
+            ]
+        )
+
+
+def test_cli_intervene_skip_command_returns_structured_payload(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    runtime = _RecoveryRuntime()
+    monkeypatch.setattr(
+        "codemesh.api.cli._build_runtime",
+        lambda **_kwargs: runtime,
+    )
+
+    exit_code = main(
+        [
+            "mission",
+            "intervene",
+            "mission-001",
+            "T-4",
+            "skip",
+            "--guidance",
+            "skip for now",
+            "--decided-by",
+            "shell-user",
+            "--json",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["task_id"] == "T-4"
+    assert payload["action"] == "skip"
+    assert payload["result"] == "task_skipped"
+    assert payload["workspace"]["lifecycle_status"] == "cleaned"
+    assert payload["workspace"]["metadata"]["recovery_comments"] == "skip for now"
+    assert payload["workspace"]["metadata"]["recovered_by"] == "shell-user"
+    assert payload["intervention"]["action"] == "skip"
+    assert payload["intervention"]["waived_task_ids"] == ["T-4"]
+
+
+def test_cli_intervene_manual_fix_requires_patch_content(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = _RecoveryRuntime()
+    monkeypatch.setattr(
+        "codemesh.api.cli._build_runtime",
+        lambda **_kwargs: runtime,
+    )
+
+    with pytest.raises(SystemExit, match="manual_fix requires non-empty patch_content"):
+        main(
+            [
+                "mission",
+                "intervene",
+                "mission-001",
+                "T-4",
+                "manual_fix",
+                "--json",
+            ]
+        )
+
+
+def test_cli_drive_command_completes_when_gate_a_and_gate_b_are_approved(
     tmp_path,
     capsys,
 ) -> None:
@@ -87,18 +475,19 @@ def test_cli_drive_command_stops_after_gate_a_when_foundation_is_not_gate_b_read
 
     assert exit_code == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["mission"]["mission_snapshot"]["phase"] == "executing"
-    assert payload["mission"]["mission_snapshot"]["status"] == "active"
+    assert payload["mission"]["mission_snapshot"]["phase"] == "completed"
+    assert payload["mission"]["mission_snapshot"]["status"] == "completed"
     assert payload["mission"]["mission_snapshot"]["current_gate"] is None
-    assert payload["acceptance"]["accepted"] is False
+    assert payload["acceptance"]["accepted"] is True
+    assert payload["governance"]["proposals"] == []
     assert len(payload["branch_acceptance_reports"]) == len(payload["option_memo"]["modules"])
 
 
-def test_cli_drive_command_prompts_until_execution_when_gate_b_is_not_reached(
+def test_cli_drive_command_prompts_through_gate_b_and_finishes_happy_path(
     tmp_path,
 ) -> None:
     stdout = StringIO()
-    responses = iter(["approve"])
+    responses = iter(["approve", "approve"])
     project_root = tmp_path / "project"
     project_root.mkdir()
 
@@ -119,8 +508,8 @@ def test_cli_drive_command_prompts_until_execution_when_gate_b_is_not_reached(
 
     assert exit_code == 0
     payload = json.loads(stdout.getvalue())
-    assert payload["mission"]["mission_snapshot"]["status"] == "active"
-    assert payload["mission"]["mission_snapshot"]["phase"] == "executing"
+    assert payload["mission"]["mission_snapshot"]["status"] == "completed"
+    assert payload["mission"]["mission_snapshot"]["phase"] == "completed"
     assert payload["mission"]["mission_snapshot"]["current_gate"] is None
     assert payload["task_tree"]["nodes"][0]["task_id"].endswith("-T1")
 
@@ -219,8 +608,26 @@ def test_cli_create_and_gate_commands_resume_persisted_mission(tmp_path, capsys)
     assert create_exit_code == 0
     assert gate_a_exit_code == 0
     assert created_payload["mission"]["mission_snapshot"]["current_gate"] == "gate_a"
-    assert gate_a_payload["mission"]["mission_snapshot"]["current_gate"] is None
-    assert gate_a_payload["mission"]["mission_snapshot"]["phase"] == "executing"
+    assert gate_a_payload["mission"]["mission_snapshot"]["current_gate"] == "gate_b"
+    assert gate_a_payload["mission"]["mission_snapshot"]["phase"] == "gate_b_pending"
+    gate_b_exit_code = main(
+        [
+            "mission",
+            "gate",
+            mission_id,
+            "gate_b",
+            "approve",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    gate_b_payload = json.loads(capsys.readouterr().out)
+    assert gate_b_exit_code == 0
+    assert gate_b_payload["mission"]["mission_snapshot"]["phase"] == "completed"
+    assert gate_b_payload["mission"]["mission_snapshot"]["status"] == "completed"
     with pytest.raises(SystemExit, match="mission is not waiting on a gate"):
         main(
             [
@@ -462,6 +869,46 @@ def test_cli_inspect_command_reads_named_artifact_payload(tmp_path, capsys) -> N
     assert inspect_payload["goal"] == "Build a user service"
 
 
+def test_cli_inspect_command_reads_task_interventions_payload(tmp_path, capsys) -> None:
+    state_root = str(tmp_path / "codemesh-state")
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+
+    create_exit_code = main(
+        [
+            "mission",
+            "create",
+            "Build a user service",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    created_payload = json.loads(capsys.readouterr().out)
+    mission_id = created_payload["mission"]["mission_snapshot"]["mission_id"]
+
+    inspect_exit_code = main(
+        [
+            "mission",
+            "inspect",
+            mission_id,
+            "task-interventions",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    inspect_payload = json.loads(capsys.readouterr().out)
+
+    assert create_exit_code == 0
+    assert inspect_exit_code == 0
+    assert inspect_payload == []
+
+
 def test_cli_inspect_command_reads_workspace_lifecycle_payloads(tmp_path, capsys) -> None:
     state_root = tmp_path / "codemesh-state"
     project_root = tmp_path / "project"
@@ -603,6 +1050,53 @@ def test_cli_inspect_command_reads_operations_summary_payloads(tmp_path, capsys)
     assert inspect_exit_code == 0
     assert inspect_payload["total_count"] >= 1
     assert inspect_payload["succeeded_count"] >= 1
+
+
+def test_cli_inspect_command_reads_operations_diagnosis_payloads(tmp_path, capsys) -> None:
+    state_root = tmp_path / "codemesh-state"
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+
+    create_exit_code = main(
+        [
+            "mission",
+            "auto",
+            "Build a user service",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            str(state_root),
+        ]
+    )
+    created_payload = json.loads(capsys.readouterr().out)
+    mission_id = created_payload["mission"]["mission_snapshot"]["mission_id"]
+
+    inspect_exit_code = main(
+        [
+            "mission",
+            "inspect",
+            mission_id,
+            "operations-diagnosis",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            str(state_root),
+        ]
+    )
+    inspect_payload = json.loads(capsys.readouterr().out)
+
+    assert create_exit_code == 0
+    assert inspect_exit_code == 0
+    assert inspect_payload["recommended_surface"] in {
+        "timeline",
+        "operation_trace_tree",
+        "repository_qa_report",
+        "execution_reports",
+        "governance",
+    }
+    assert "reason" in inspect_payload
 
 
 def test_cli_inspect_command_reads_operation_traces_payloads(tmp_path, capsys) -> None:
