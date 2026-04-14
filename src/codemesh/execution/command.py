@@ -38,6 +38,8 @@ class CommandCodexExecutor:
                 self._command,
                 input=json.dumps(payload, ensure_ascii=False),
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 capture_output=True,
                 cwd=request.codebase_root,
                 check=False,
