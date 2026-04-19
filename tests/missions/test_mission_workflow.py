@@ -46,6 +46,11 @@ def _approved_planning_mission() -> tuple[MissionService, object]:
         mission,
         GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
     )
+    mission = mission_service.open_gate(mission, GateName.GATE_B)
+    mission = mission_service.apply_gate_decision(
+        mission,
+        GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
+    )
     return mission_service, mission
 
 
@@ -67,6 +72,7 @@ def _manual_contract(
     *,
     module: str,
     depends_on: tuple[str, ...] = (),
+    inputs: tuple[str, ...] | None = None,
     owned_paths: tuple[str, ...] | None = None,
 ) -> TaskContract:
     process_doc_path = f"src/codemesh/{module}/PROCESS.md"
@@ -78,6 +84,7 @@ def _manual_contract(
         module=module,
         scope_description=f"Implement {task_id} within module {module}.",
         depends_on=depends_on,
+        inputs=depends_on if inputs is None else inputs,
         tests=(f"tests/{module}/",),
         docs=(process_doc_path, readme_path),
         acceptance=(f"{task_id} passes",),
@@ -147,9 +154,11 @@ def test_execute_foundation_marks_delivery_ready_when_all_pass() -> None:
     )
 
     assert executed.ready_for_gate_b is True
-    assert executed.mission.phase == MissionPhase.GATE_B_PENDING
+    assert executed.mission.phase == MissionPhase.GOVERNING
+    assert executed.mission.current_gate == GateName.GATE_C
     assert len(executed.execution_report_ids) == 2
     assert len(executed.qa_report_ids) == 2
+    assert len(executed.module_delivery_bundle_ids) == 1
 
 
 def test_execute_foundation_marks_delivery_ready_for_multiple_modules() -> None:
@@ -169,10 +178,12 @@ def test_execute_foundation_marks_delivery_ready_for_multiple_modules() -> None:
     )
 
     assert executed.ready_for_gate_b is True
-    assert executed.mission.phase == MissionPhase.GATE_B_PENDING
+    assert executed.mission.phase == MissionPhase.GOVERNING
+    assert executed.mission.current_gate == GateName.GATE_C
     assert len(executed.execution_report_ids) == 4
     assert len(executed.qa_report_ids) == 4
     assert len(executed.branch_acceptance_report_ids) == 2
+    assert len(executed.module_delivery_bundle_ids) == 2
 
 
 def test_execute_foundation_fails_repository_command_checks_when_configured(tmp_path) -> None:
@@ -249,6 +260,7 @@ def test_execute_foundation_keeps_mission_executing_when_blocked() -> None:
 
     assert executed.ready_for_gate_b is False
     assert executed.mission.phase == MissionPhase.EXECUTING
+    assert len(executed.module_delivery_bundle_ids) == 1
 
 
 def test_execute_foundation_translates_executor_protocol_failure_into_blocked_report() -> None:
@@ -296,6 +308,7 @@ def test_execute_foundation_passes_codebase_root_to_executor(tmp_path) -> None:
                 changed_files=request.contract.filesystem_scope.owned_paths,
                 tests_run=request.contract.tests,
                 decisions=("captured project root",),
+                docs_updated=(request.contract.execution_protocol.process_doc_path,),
             )
 
     workflow = MissionWorkflowService(
@@ -347,6 +360,7 @@ def test_execute_foundation_materializes_task_workspaces_when_configured(tmp_pat
                 changed_files=request.contract.filesystem_scope.owned_paths,
                 tests_run=request.contract.tests,
                 decisions=("captured workspace root",),
+                docs_updated=(request.contract.execution_protocol.process_doc_path,),
             )
 
     workflow = MissionWorkflowService(
@@ -387,8 +401,35 @@ def test_execute_foundation_marks_retained_workspace_when_executor_blocks(tmp_pa
     project_root = tmp_path / "project"
     workspace_root = tmp_path / ".codemesh" / "workspaces"
     patch_root = tmp_path / ".codemesh" / "patches"
-    (project_root / "src").mkdir(parents=True)
-    (project_root / "src" / "service.py").write_text("print('hello')\n", encoding="utf-8")
+    (project_root / "src" / "codemesh" / "app").mkdir(parents=True)
+    (project_root / "src" / "codemesh" / "shared").mkdir(parents=True)
+    (project_root / "src" / "codemesh" / "other").mkdir(parents=True)
+    (project_root / "tests" / "app").mkdir(parents=True)
+    (project_root / "src" / "codemesh" / "app" / "__init__.py").write_text(
+        "__all__ = []\n",
+        encoding="utf-8",
+    )
+    (project_root / "src" / "codemesh" / "shared" / "__init__.py").write_text(
+        "__all__ = []\n",
+        encoding="utf-8",
+    )
+    (project_root / "src" / "codemesh" / "other" / "__init__.py").write_text(
+        "__all__ = []\n",
+        encoding="utf-8",
+    )
+    (project_root / "src" / "codemesh" / "app" / "PROCESS.md").write_text(
+        "# PROCESS\n",
+        encoding="utf-8",
+    )
+    (project_root / "src" / "codemesh" / "app" / "README.md").write_text(
+        "# app\n",
+        encoding="utf-8",
+    )
+    (project_root / "tests" / "app" / "test_app.py").write_text(
+        "def test_app():\n    assert True\n",
+        encoding="utf-8",
+    )
+    (project_root / "pyproject.toml").write_text("[project]\nname='demo'\n", encoding="utf-8")
     workflow = MissionWorkflowService(
         artifact_store=ArtifactStore(),
         mission_service=mission_service,
@@ -421,6 +462,15 @@ def test_execute_foundation_marks_retained_workspace_when_executor_blocks(tmp_pa
     assert workspace_path.exists()
     assert metadata["lifecycle_status"] == WorkspaceLifecycleStatus.RETAINED.value
     assert metadata["finalized_reason"] == "execution_blocked"
+    assert (workspace_path / "src" / "codemesh" / "app" / "__init__.py").exists()
+    assert (workspace_path / "src" / "codemesh" / "shared" / "__init__.py").exists()
+    assert (workspace_path / "tests" / "app" / "test_app.py").exists()
+    assert (workspace_path / "src" / "codemesh" / "app" / "PROCESS.md").exists()
+    assert (workspace_path / "pyproject.toml").exists()
+    assert not (workspace_path / "src" / "codemesh" / "other" / "__init__.py").exists()
+    assert "src/codemesh/shared/" in metadata["visible_paths"]
+    assert "tests/app/" in metadata["visible_paths"]
+    assert "src/codemesh/app/PROCESS.md" in metadata["managed_paths"]
 
 
 def test_execute_foundation_preserves_merge_blocked_workspace_state(
@@ -455,9 +505,16 @@ def test_execute_foundation_preserves_merge_blocked_workspace_state(
                 changed_files=request.contract.filesystem_scope.owned_paths,
                 tests_run=request.contract.tests,
                 decisions=("mutated workspace file",),
+                docs_updated=(request.contract.execution_protocol.process_doc_path,),
             )
 
-    def fake_merge_task_workspace(*, project_root, workspace_root, owned_paths):
+    def fake_merge_task_workspace(
+        *,
+        project_root,
+        workspace_root,
+        owned_paths,
+        managed_paths=None,
+    ):
         mark_task_workspace_merge_blocked(
             workspace_root=workspace_root,
             reason=WorkspaceMergeBlockReason.GIT_MERGE_FAILED,
@@ -533,6 +590,7 @@ def test_execute_foundation_merges_owned_paths_back_to_project_root(tmp_path) ->
                 changed_files=request.contract.filesystem_scope.owned_paths,
                 tests_run=request.contract.tests,
                 decisions=("mutated workspace file",),
+                docs_updated=(request.contract.execution_protocol.process_doc_path,),
             )
 
     workflow = MissionWorkflowService(
@@ -592,6 +650,7 @@ def test_execute_foundation_cleans_successful_task_workspace_after_merge(tmp_pat
                 changed_files=request.contract.filesystem_scope.owned_paths,
                 tests_run=request.contract.tests,
                 decisions=("mutated workspace file",),
+                docs_updated=(request.contract.execution_protocol.process_doc_path,),
             )
 
     workflow = MissionWorkflowService(
@@ -650,6 +709,7 @@ def test_execute_foundation_handles_workspace_merge_conflict_without_crashing(tm
                 changed_files=request.contract.filesystem_scope.owned_paths,
                 tests_run=request.contract.tests,
                 decisions=("workspace mutated before merge",),
+                docs_updated=(request.contract.execution_protocol.process_doc_path,),
             )
 
     workflow = MissionWorkflowService(
@@ -723,6 +783,7 @@ def test_execute_foundation_aborts_when_workspace_merge_conflict_policy_is_abort
                 changed_files=request.contract.filesystem_scope.owned_paths,
                 tests_run=request.contract.tests,
                 decisions=("workspace mutated before merge",),
+                docs_updated=(request.contract.execution_protocol.process_doc_path,),
             )
 
     workflow = MissionWorkflowService(
@@ -789,6 +850,7 @@ def test_execute_foundation_can_skip_workspace_when_merge_policy_disables_it(tmp
                 changed_files=request.contract.filesystem_scope.owned_paths,
                 tests_run=request.contract.tests,
                 decisions=("captured project root without isolated workspace",),
+                docs_updated=(request.contract.execution_protocol.process_doc_path,),
             )
 
     workflow = MissionWorkflowService(
@@ -919,6 +981,7 @@ def test_execute_foundation_blocks_branch_dependents_until_composed_pass() -> No
                 changed_files=request.contract.filesystem_scope.owned_paths,
                 tests_run=request.contract.tests,
                 decisions=("executor completed task",),
+                docs_updated=(request.contract.execution_protocol.process_doc_path,),
             )
 
     summary = workflow.execute_foundation(
@@ -995,6 +1058,7 @@ def test_execute_foundation_runs_branch_verify_commands_before_gate_b(tmp_path) 
                 changed_files=request.contract.filesystem_scope.owned_paths,
                 tests_run=request.contract.tests,
                 decisions=("executor completed task",),
+                docs_updated=(request.contract.execution_protocol.process_doc_path,),
             )
 
     summary = workflow.execute_foundation(
@@ -1093,6 +1157,7 @@ def test_execute_foundation_runs_branch_acceptance_in_codebase_root(
                 changed_files=request.contract.filesystem_scope.owned_paths,
                 tests_run=request.contract.tests,
                 decisions=("executor completed task",),
+                docs_updated=(request.contract.execution_protocol.process_doc_path,),
             )
 
     summary = workflow.execute_foundation(
@@ -1153,6 +1218,7 @@ def test_execute_foundation_runs_independent_workspace_tasks_in_parallel(tmp_pat
                     changed_files=request.contract.filesystem_scope.owned_paths,
                     tests_run=request.contract.tests,
                     decisions=("executor completed task",),
+                    docs_updated=(request.contract.execution_protocol.process_doc_path,),
                 )
             finally:
                 with lock:

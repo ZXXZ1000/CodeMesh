@@ -25,6 +25,18 @@ IGNORED_WORKSPACE_NAMES = (
     "node_modules",
 )
 
+ROOT_RUNTIME_FILES = (
+    "pyproject.toml",
+    "uv.lock",
+    ".python-version",
+    "pytest.ini",
+    "mypy.ini",
+    "ruff.toml",
+    ".ruff.toml",
+    ".coveragerc",
+    "setup.cfg",
+)
+
 
 class WorkspaceMergeConflictError(RuntimeError):
     pass
@@ -91,6 +103,10 @@ def prepare_task_workspace(
     mission_id: str,
     task_id: str,
     owned_paths: tuple[str, ...] = (),
+    managed_paths: tuple[str, ...] | None = None,
+    readable_paths: tuple[str, ...] = (),
+    docs: tuple[str, ...] = (),
+    tests: tuple[str, ...] = (),
     merge_strategy: str | None = None,
     target_branch: str | None = None,
     branch_name: str | None = None,
@@ -108,6 +124,14 @@ def prepare_task_workspace(
         )
 
     task_workspace.parent.mkdir(parents=True, exist_ok=True)
+    resolved_managed_paths = _normalize_workspace_paths(managed_paths or owned_paths)
+    visible_paths = _build_workspace_visible_paths(
+        project_root=resolved_project_root,
+        owned_paths=owned_paths,
+        readable_paths=readable_paths,
+        docs=docs,
+        tests=tests,
+    )
     workspace_mode = WorkspaceMode.COPY
     git_ref = None
     if merge_strategy == "task_branch" and is_git_repository(resolved_project_root):
@@ -116,12 +140,13 @@ def prepare_task_workspace(
             workspace_path=task_workspace,
             target_branch=target_branch,
             branch_name=branch_name,
+            visible_paths=visible_paths,
         )
     if workspace_mode == WorkspaceMode.COPY:
-        shutil.copytree(
-            resolved_project_root,
-            task_workspace,
-            ignore=shutil.ignore_patterns(*IGNORED_WORKSPACE_NAMES),
+        _copy_workspace_scope(
+            project_root=resolved_project_root,
+            workspace_root=task_workspace,
+            visible_paths=visible_paths,
         )
     _write_workspace_metadata(
         workspace_path=task_workspace,
@@ -129,6 +154,11 @@ def prepare_task_workspace(
         mission_id=mission_id,
         task_id=task_id,
         owned_paths=owned_paths,
+        managed_paths=resolved_managed_paths,
+        readable_paths=readable_paths,
+        docs=docs,
+        tests=tests,
+        visible_paths=visible_paths,
         merge_strategy=merge_strategy,
         target_branch=target_branch,
         branch_name=branch_name,
@@ -143,27 +173,29 @@ def merge_task_workspace(
     project_root: str | Path,
     workspace_root: str | Path,
     owned_paths: tuple[str, ...],
+    managed_paths: tuple[str, ...] | None = None,
 ) -> tuple[str, ...]:
     resolved_project_root = Path(project_root).expanduser().resolve()
     resolved_workspace_root = Path(workspace_root).expanduser().resolve()
     metadata = _load_workspace_metadata(resolved_workspace_root)
+    resolved_managed_paths = _normalize_workspace_paths(managed_paths or owned_paths)
     _assert_workspace_is_mergeable(
         project_root=resolved_project_root,
         workspace_root=resolved_workspace_root,
-        owned_paths=owned_paths,
+        managed_paths=resolved_managed_paths,
     )
     if metadata.get("workspace_mode") == WorkspaceMode.GIT_WORKTREE.value:
         merged_paths = _merge_git_worktree_workspace(
             project_root=resolved_project_root,
             workspace_root=resolved_workspace_root,
-            owned_paths=owned_paths,
+            managed_paths=resolved_managed_paths,
             metadata=metadata,
         )
     else:
         merged_paths = _merge_copy_workspace(
             project_root=resolved_project_root,
             workspace_root=resolved_workspace_root,
-            owned_paths=owned_paths,
+            managed_paths=resolved_managed_paths,
         )
     mark_task_workspace(
         workspace_root=resolved_workspace_root,
@@ -286,6 +318,7 @@ def execute_workspace_recovery_action(
     project_root: str | Path,
     workspace_root: str | Path,
     owned_paths: tuple[str, ...],
+    managed_paths: tuple[str, ...] | None = None,
     action: WorkspaceRecoveryCommand | str,
 ) -> dict[str, object]:
     resolved_project_root = Path(project_root).expanduser().resolve()
@@ -298,7 +331,7 @@ def execute_workspace_recovery_action(
         return _retry_workspace_merge(
             project_root=resolved_project_root,
             workspace_root=resolved_workspace_root,
-            owned_paths=owned_paths,
+            managed_paths=_normalize_workspace_paths(managed_paths or owned_paths),
             metadata=metadata,
         )
     return _cleanup_workspace_recovery(
@@ -312,12 +345,12 @@ def _merge_copy_workspace(
     *,
     project_root: Path,
     workspace_root: Path,
-    owned_paths: tuple[str, ...],
+    managed_paths: tuple[str, ...],
 ) -> tuple[str, ...]:
     merged_paths: list[str] = []
 
-    for owned_path in owned_paths:
-        normalized_path = owned_path.rstrip("/")
+    for managed_path in managed_paths:
+        normalized_path = managed_path.rstrip("/")
         if not normalized_path:
             continue
         source_path = workspace_root / normalized_path
@@ -345,7 +378,7 @@ def _retry_workspace_merge(
     *,
     project_root: Path,
     workspace_root: Path,
-    owned_paths: tuple[str, ...],
+    managed_paths: tuple[str, ...],
     metadata: dict[str, object],
 ) -> dict[str, object]:
     lifecycle_status = metadata.get("lifecycle_status")
@@ -367,14 +400,15 @@ def _retry_workspace_merge(
     _prepare_workspace_for_retry(
         project_root=project_root,
         workspace_root=workspace_root,
-        owned_paths=owned_paths,
+        managed_paths=managed_paths,
         merge_block_reason=merge_block_reason,
     )
     try:
         merge_task_workspace(
             project_root=project_root,
             workspace_root=workspace_root,
-            owned_paths=owned_paths,
+            owned_paths=managed_paths,
+            managed_paths=managed_paths,
         )
     except WorkspaceMergeConflictError as exc:
         raise WorkspaceRecoveryError(f"workspace retry failed: {exc}") from exc
@@ -405,7 +439,7 @@ def _merge_git_worktree_workspace(
     *,
     project_root: Path,
     workspace_root: Path,
-    owned_paths: tuple[str, ...],
+    managed_paths: tuple[str, ...],
     metadata: dict[str, object],
 ) -> tuple[str, ...]:
     branch_name = metadata.get("branch_name")
@@ -432,7 +466,7 @@ def _merge_git_worktree_workspace(
         path for path in changed_paths if not _is_ignored_path(Path(path))
     )
     out_of_scope = tuple(
-        path for path in changed_paths if not _path_is_within_owned_scope(path, owned_paths)
+        path for path in changed_paths if not _path_is_within_owned_scope(path, managed_paths)
     )
     if out_of_scope:
         detail = "workspace changed files outside owned_paths: " + ", ".join(out_of_scope)
@@ -444,7 +478,7 @@ def _merge_git_worktree_workspace(
         raise WorkspaceMergeConflictError(detail)
 
     if changed_paths:
-        _run_git_command(workspace_root, "add", "-A", "--", *owned_paths)
+        _run_git_command(workspace_root, "add", "-A", "--", *managed_paths)
         staged_paths = _git_name_only(workspace_root, "diff", "--cached", "--name-only")
         if staged_paths:
             _run_git_command(
@@ -510,6 +544,11 @@ def _write_workspace_metadata(
     mission_id: str,
     task_id: str,
     owned_paths: tuple[str, ...],
+    managed_paths: tuple[str, ...],
+    readable_paths: tuple[str, ...],
+    docs: tuple[str, ...],
+    tests: tuple[str, ...],
+    visible_paths: tuple[str, ...],
     merge_strategy: str | None,
     target_branch: str | None,
     branch_name: str | None,
@@ -523,7 +562,12 @@ def _write_workspace_metadata(
         "task_id": task_id,
         "workspace_root": str(workspace_path),
         "owned_paths": list(owned_paths),
-        "base_snapshot": _snapshot_owned_paths(project_root, owned_paths),
+        "managed_paths": list(managed_paths),
+        "readable_paths": list(readable_paths),
+        "docs": list(docs),
+        "tests": list(tests),
+        "visible_paths": list(visible_paths),
+        "base_snapshot": _snapshot_owned_paths(project_root, managed_paths),
         "merge_strategy": merge_strategy,
         "target_branch": target_branch,
         "branch_name": branch_name,
@@ -562,14 +606,14 @@ def _prepare_workspace_for_retry(
     *,
     project_root: Path,
     workspace_root: Path,
-    owned_paths: tuple[str, ...],
+    managed_paths: tuple[str, ...],
     merge_block_reason: WorkspaceMergeBlockReason,
 ) -> None:
     metadata = _load_workspace_metadata(workspace_root)
     if not metadata:
         raise WorkspaceRecoveryError("workspace metadata is not available for retry")
     if merge_block_reason == WorkspaceMergeBlockReason.PROJECT_ROOT_DRIFTED:
-        metadata["base_snapshot"] = _snapshot_owned_paths(project_root, owned_paths)
+        metadata["base_snapshot"] = _snapshot_owned_paths(project_root, managed_paths)
     metadata.update(
         {
             "lifecycle_status": WorkspaceLifecycleStatus.ACTIVE.value,
@@ -589,7 +633,7 @@ def _assert_workspace_is_mergeable(
     *,
     project_root: Path,
     workspace_root: Path,
-    owned_paths: tuple[str, ...],
+    managed_paths: tuple[str, ...],
 ) -> None:
     metadata = _load_workspace_metadata(workspace_root)
     if not metadata:
@@ -603,7 +647,7 @@ def _assert_workspace_is_mergeable(
     if not isinstance(stored_snapshot, dict):
         return
 
-    current_snapshot = _snapshot_owned_paths(project_root, owned_paths)
+    current_snapshot = _snapshot_owned_paths(project_root, managed_paths)
     if current_snapshot != stored_snapshot:
         detail = (
             "project root drifted since workspace creation; refusing to merge stale workspace"
@@ -618,11 +662,11 @@ def _assert_workspace_is_mergeable(
 
 def _snapshot_owned_paths(
     root: Path,
-    owned_paths: tuple[str, ...],
+    managed_paths: tuple[str, ...],
 ) -> dict[str, str]:
     snapshot: dict[str, str] = {}
-    for owned_path in owned_paths:
-        normalized_path = owned_path.rstrip("/")
+    for managed_path in managed_paths:
+        normalized_path = managed_path.rstrip("/")
         if not normalized_path:
             continue
         source_path = root / normalized_path
@@ -769,6 +813,66 @@ def _string_tuple(value: object) -> tuple[str, ...]:
     return tuple(item for item in value if isinstance(item, str))
 
 
+def _normalize_workspace_paths(paths: tuple[str, ...]) -> tuple[str, ...]:
+    normalized: list[str] = []
+    for raw_path in paths:
+        stripped = raw_path.strip()
+        if not stripped:
+            continue
+        normalized.append(stripped)
+    return tuple(dict.fromkeys(normalized))
+
+
+def _build_workspace_visible_paths(
+    *,
+    project_root: Path,
+    owned_paths: tuple[str, ...],
+    readable_paths: tuple[str, ...],
+    docs: tuple[str, ...],
+    tests: tuple[str, ...],
+) -> tuple[str, ...]:
+    visible = _normalize_workspace_paths(
+        (
+            *owned_paths,
+            *readable_paths,
+            *docs,
+            *tests,
+        )
+    )
+    runtime_files = tuple(
+        filename for filename in ROOT_RUNTIME_FILES if (project_root / filename).is_file()
+    )
+    return _normalize_workspace_paths((*visible, *runtime_files))
+
+
+def _copy_workspace_scope(
+    *,
+    project_root: Path,
+    workspace_root: Path,
+    visible_paths: tuple[str, ...],
+) -> None:
+    workspace_root.mkdir(parents=True, exist_ok=True)
+    for visible_path in visible_paths:
+        normalized_path = visible_path.rstrip("/")
+        if not normalized_path:
+            continue
+        source_path = project_root / normalized_path
+        target_path = workspace_root / normalized_path
+        if not source_path.exists():
+            continue
+        if source_path.is_dir():
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(
+                source_path,
+                target_path,
+                dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns(*IGNORED_WORKSPACE_NAMES),
+            )
+            continue
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source_path, target_path)
+
+
 def is_git_repository(project_root: str | Path) -> bool:
     try:
         completed = _run_git_command(
@@ -824,21 +928,49 @@ def _prepare_git_worktree(
     workspace_path: Path,
     target_branch: str | None,
     branch_name: str | None,
+    visible_paths: tuple[str, ...],
 ) -> tuple[WorkspaceMode, str | None]:
     git_ref = target_branch or "HEAD"
     try:
         _run_git_command(project_root, "worktree", "add", "--detach", str(workspace_path), git_ref)
         if branch_name:
             _run_git_command(workspace_path, "switch", "-c", branch_name)
+        _apply_sparse_checkout(
+            workspace_root=workspace_path,
+            visible_paths=visible_paths,
+        )
     except (OSError, subprocess.CalledProcessError):
-        if workspace_path.exists():
-            cleanup_task_workspace(
+        _remove_git_worktree(
+            project_root=project_root,
+            workspace_root=workspace_path,
+        )
+        if branch_name:
+            _delete_git_branch(
                 project_root=project_root,
-                workspace_root=workspace_path,
-                drop_branch=True,
+                branch_name=branch_name,
             )
+        if workspace_path.exists():
+            shutil.rmtree(workspace_path)
         return WorkspaceMode.COPY, None
     return WorkspaceMode.GIT_WORKTREE, git_ref
+
+
+def _apply_sparse_checkout(
+    *,
+    workspace_root: Path,
+    visible_paths: tuple[str, ...],
+) -> None:
+    normalized_paths = _normalize_workspace_paths(visible_paths)
+    if not normalized_paths:
+        return
+    _run_git_command(workspace_root, "sparse-checkout", "init", "--no-cone")
+    _run_git_command(
+        workspace_root,
+        "sparse-checkout",
+        "set",
+        "--no-cone",
+        *normalized_paths,
+    )
 
 
 def _remove_git_worktree(*, project_root: Path, workspace_root: Path) -> None:

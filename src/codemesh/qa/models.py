@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import Field, model_validator
 
+from codemesh.execution.models import ExecutionStatus
 from codemesh.shared import StrictModel, utc_now
 
 
@@ -106,6 +108,39 @@ class BranchAcceptanceReport(StrictModel):
     def validate_report(self) -> BranchAcceptanceReport:
         if self.status == QAStatus.BLOCKED and not self.blocked_reason:
             raise ValueError("blocked branch acceptance reports must include a blocked reason")
+        return self
+
+
+class ModuleTaskDelivery(StrictModel):
+    task_id: str
+    contract_id: str | None = None
+    execution_report_id: str | None = None
+    qa_report_id: str | None = None
+    execution_status: ExecutionStatus | None = None
+    qa_status: QAStatus | None = None
+    execution_summary: str | None = None
+    qa_summary: str | None = None
+
+
+class ModuleDeliveryBundle(StrictModel):
+    artifact_type: Literal["module_delivery_bundle"] = "module_delivery_bundle"
+    version: int = 1
+    module: str
+    branch_task_id: str
+    status: QAStatus
+    summary: str
+    child_deliveries: tuple[ModuleTaskDelivery, ...] = Field(min_length=1)
+    branch_acceptance_report_id: str | None = None
+    branch_acceptance_status: QAStatus | None = None
+    branch_acceptance_summary: str | None = None
+    review_findings: tuple[str, ...] = ()
+    send_back_guidance: tuple[str, ...] = ()
+    blocked_reason: str | None = None
+
+    @model_validator(mode="after")
+    def validate_bundle(self) -> ModuleDeliveryBundle:
+        if self.status == QAStatus.BLOCKED and not self.blocked_reason:
+            raise ValueError("blocked module delivery bundles must include a blocked reason")
         return self
 
 

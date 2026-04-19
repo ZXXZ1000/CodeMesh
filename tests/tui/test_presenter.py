@@ -6,7 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from codemesh.app import build_runtime
-from codemesh.gates import GateName
+from codemesh.execution import StubExecutor
+from codemesh.gates import GateAction, GateDecision, GateName
 from codemesh.missions import MissionControlError, MissionNotFoundError
 from codemesh.tui import CodeMeshTuiPresenter
 
@@ -102,7 +103,52 @@ class _TuiWorkspaceService:
 
     def get_task_tree(self, mission_id: str) -> dict[str, object]:
         del mission_id
-        return {"task_id": "T-1", "title": "Investigate recovery path"}
+        return {
+            "nodes": [
+                {
+                    "task_id": "B-1",
+                    "name": "workspace branch",
+                    "node_type": "branch",
+                    "children": ["T-1", "T-3"],
+                    "branch_acceptance": {"scope": ["src/codemesh/tui/"]},
+                },
+                {
+                    "task_id": "T-1",
+                    "name": "Investigate recovery path",
+                    "node_type": "leaf",
+                },
+                {
+                    "task_id": "T-3",
+                    "name": "Inspect retained workspace",
+                    "node_type": "leaf",
+                    "depends_on": ["T-1"],
+                },
+            ]
+        }
+
+    def get_task_contracts(self, mission_id: str) -> list[dict[str, object]]:
+        del mission_id
+        return [
+            {
+                "task_id": "T-1",
+                "filesystem_scope": {"owned_paths": ["src/codemesh/tui/"]},
+            },
+            {
+                "task_id": "T-3",
+                "filesystem_scope": {"owned_paths": ["src/codemesh/execution/"]},
+            },
+        ]
+
+    def get_execution_reports(self, mission_id: str) -> list[dict[str, object]]:
+        del mission_id
+        return [
+            {"task_id": "T-1", "status": "succeeded"},
+            {"task_id": "T-3", "status": "failed"},
+        ]
+
+    def get_branch_acceptance_reports(self, mission_id: str) -> list[dict[str, object]]:
+        del mission_id
+        return [{"branch_task_id": "B-1", "status": "pass"}]
 
     def get_timeline(self, mission_id: str) -> list[SimpleNamespace]:
         del mission_id
@@ -214,6 +260,28 @@ class _TuiWorkspaceService:
         del mission_id
         return deepcopy(self._task_interventions)
 
+    def get_upward_review_chain(self, mission_id: str) -> dict[str, object]:
+        del mission_id
+        return {
+            "artifact_type": "upward_review_chain",
+            "overall_status": "blocked",
+            "layers": [{"layer_id": "L4", "status": "blocked"}],
+        }
+
+    def get_module_delivery_bundles(self, mission_id: str) -> list[dict[str, object]]:
+        del mission_id
+        return [
+            {
+                "artifact_type": "module_delivery_bundle",
+                "version": 1,
+                "module": "app",
+                "branch_task_id": "B-1",
+                "status": "pass",
+                "summary": "module app integrated cleanly",
+                "child_deliveries": [],
+            }
+        ]
+
     def record_task_intervention(
         self,
         mission_id: str,
@@ -297,6 +365,25 @@ class _TuiWorkspaceService:
             raise MissionNotFoundError(f"trace {trace_id!r} not found")
         return deepcopy(self._trace_trees[trace_id])
 
+    def get_brainstorm_markdown(self, mission_id: str) -> str:
+        del mission_id
+        return (
+            "# Brainstorm Review\n\n"
+            "## Product Strategist\n"
+            "- Start from bounded contracts and explicit acceptance.\n\n"
+            "## UX-Flow Designer\n"
+            "- Leave room for future adapters without widening the first slice."
+        )
+
+    def get_gate_markdown(self, mission_id: str, gate_name: GateName) -> str:
+        del mission_id
+        return (
+            "# Gate Review\n\n"
+            f"Current gate: {gate_name.value}\n\n"
+            "## Approval focus\n"
+            "- Check whether the human-readable evidence is sufficient."
+        )
+
     @staticmethod
     def _workspace_payload(
         task_id: str,
@@ -369,7 +456,11 @@ def test_tui_presenter_supports_status_inspect_and_approve_flow(tmp_path) -> Non
     project_root = tmp_path / "project"
     state_root = tmp_path / "state"
     project_root.mkdir()
-    runtime = build_runtime(project_root=str(project_root), state_root=str(state_root))
+    runtime = build_runtime(
+        project_root=str(project_root),
+        state_root=str(state_root),
+        executor=StubExecutor(),
+    )
     record = runtime.mission_control_service.create_mission("Build a user service")
     presenter = CodeMeshTuiPresenter(
         runtime=runtime,
@@ -389,6 +480,74 @@ def test_tui_presenter_supports_status_inspect_and_approve_flow(tmp_path) -> Non
     assert gate_a_result.view.status in {"active", "completed"}
     assert "phase:" in status_result.output
     assert "Status" in status_result.view.sidebar_text
+
+
+def test_tui_presenter_can_focus_product_document(tmp_path) -> None:
+    project_root = tmp_path / "project"
+    state_root = tmp_path / "state"
+    project_root.mkdir()
+    runtime = build_runtime(
+        project_root=str(project_root),
+        state_root=str(state_root),
+        executor=StubExecutor(),
+    )
+    record = runtime.mission_control_service.create_mission("Build a user service")
+    presenter = CodeMeshTuiPresenter(
+        runtime=runtime,
+        mission_id=record.mission_snapshot.mission_id,
+    )
+
+    result = presenter.run_command("inspect product-document")
+
+    assert result.view.main_title == "Product Document"
+    assert '"artifact_type": "product_document"' in result.output
+    assert '"recommended_option"' in result.output
+
+
+def test_tui_presenter_can_focus_organization_blueprint(tmp_path) -> None:
+    project_root = tmp_path / "project"
+    state_root = tmp_path / "state"
+    project_root.mkdir()
+    runtime = build_runtime(
+        project_root=str(project_root),
+        state_root=str(state_root),
+        executor=StubExecutor(),
+    )
+    record = runtime.mission_control_service.create_mission("Build a user service")
+    presenter = CodeMeshTuiPresenter(
+        runtime=runtime,
+        mission_id=record.mission_snapshot.mission_id,
+    )
+
+    result = presenter.run_command("inspect organization-blueprint")
+
+    assert result.view.main_title == "Organization Blueprint"
+    assert '"artifact_type": "organization_blueprint"' in result.output
+    assert '"layer_id": "H0"' in result.output
+
+
+def test_tui_presenter_can_focus_architecture_document(tmp_path) -> None:
+    project_root = tmp_path / "project"
+    state_root = tmp_path / "state"
+    project_root.mkdir()
+    runtime = build_runtime(
+        project_root=str(project_root),
+        state_root=str(state_root),
+        executor=StubExecutor(),
+    )
+    record = runtime.mission_control_service.create_mission("Build a user service")
+    mission_id = record.mission_snapshot.mission_id
+    runtime.mission_control_service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
+    )
+    presenter = CodeMeshTuiPresenter(runtime=runtime, mission_id=mission_id)
+
+    result = presenter.run_command("inspect architecture-document")
+
+    assert result.view.main_title == "Architecture Document"
+    assert '"artifact_type": "architecture_document"' in result.output
+    assert f'"product_document_ref": "product_document:{mission_id}"' in result.output
 
 
 def test_tui_presenter_watch_switches_main_panel_to_timeline_mode(tmp_path) -> None:
@@ -600,6 +759,7 @@ def test_tui_presenter_inspect_targets_lists_supported_selectors() -> None:
 
     assert result.view.main_title == "Inspect Targets"
     assert '"selectors"' in result.output
+    assert '"module-delivery-bundles"' in result.output
     assert '"operations-diagnosis"' in result.output
     assert '"task-interventions"' in result.output
     assert '"runtime-health"' in result.output
@@ -638,6 +798,45 @@ def test_tui_presenter_can_focus_runtime_layout() -> None:
     assert '"source_of_truth_keys"' in result.view.main_text
 
 
+def test_tui_presenter_can_focus_brainstorm_markdown() -> None:
+    presenter = _build_workspace_presenter()
+
+    result = presenter.run_command("inspect brainstorm-markdown")
+
+    assert result.view.main_title == "Brainstorm Markdown"
+    assert "Brainstorm Review" in result.view.main_text
+    assert "Product Strategist" in result.view.main_text
+    assert "Start from bounded contracts and explicit acceptance." in result.view.main_text
+
+
+def test_tui_presenter_renders_task_tree_as_tree_text() -> None:
+    presenter = _build_workspace_presenter()
+
+    result = presenter.run_command("inspect task_tree")
+
+    assert result.view.main_title == "Task Tree"
+    assert "Task Tree" in result.view.main_text
+    assert "workspace branch [PASS]" in result.view.main_text
+    assert "Investigate recovery path [PASS]" in result.view.main_text
+    assert "Inspect retained workspace [FAIL]" in result.view.main_text
+    assert "owned: tui/" in result.view.main_text
+    assert "depends: T-1" in result.view.main_text
+
+
+def test_tui_presenter_can_focus_gate_markdown() -> None:
+    presenter = _build_workspace_presenter(
+        phase="gate_a_pending",
+        current_gate=GateName.GATE_A,
+    )
+
+    result = presenter.run_command("inspect gate-markdown")
+
+    assert result.view.main_title == "Gate Markdown"
+    assert "Gate Review" in result.view.main_text
+    assert "Current gate: gate_a" in result.view.main_text
+    assert "Check whether the human-readable evidence is sufficient." in result.view.main_text
+
+
 def test_tui_presenter_intervene_skip_outputs_structured_payload() -> None:
     presenter = _build_workspace_presenter()
 
@@ -672,3 +871,12 @@ def test_tui_presenter_unknown_inspect_selector_suggests_closest_match() -> None
 
     assert "did you mean 'operations'" in result.output
     assert "inspect targets" in result.output
+
+
+def test_tui_presenter_inspect_targets_lists_markdown_selectors() -> None:
+    presenter = _build_workspace_presenter()
+
+    result = presenter.run_command("inspect targets")
+
+    assert '"brainstorm-markdown"' in result.output
+    assert '"gate-markdown"' in result.output

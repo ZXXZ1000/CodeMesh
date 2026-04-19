@@ -14,7 +14,7 @@ def test_create_mission_starts_in_understanding_phase() -> None:
     assert mission.status == MissionStatus.ACTIVE
 
 
-def test_gate_a_approve_moves_mission_into_planning() -> None:
+def test_gate_a_approve_moves_mission_into_architecting() -> None:
     service = MissionService()
     mission = service.create_mission("Build a user service")
     mission = service.open_gate(service.start_deciding(mission), GateName.GATE_A)
@@ -24,18 +24,19 @@ def test_gate_a_approve_moves_mission_into_planning() -> None:
         GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
     )
 
-    assert updated.phase == MissionPhase.PLANNING
+    assert updated.phase == MissionPhase.ARCHITECTING
     assert updated.current_gate is None
     assert len(updated.gate_history) == 1
 
 
-def test_gate_b_revise_sends_mission_back_to_execution() -> None:
+def test_gate_b_revise_sends_mission_back_to_architecting() -> None:
     service = MissionService()
     mission = service.create_mission("Build a user service")
-    mission = service.start_execution(
-        service.start_planning(service.open_gate(service.start_deciding(mission), GateName.GATE_A))
+    mission = service.apply_gate_decision(
+        service.open_gate(service.start_deciding(mission), GateName.GATE_A),
+        GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
     )
-    mission = service.mark_delivery_ready(mission)
+    mission = service.open_gate(mission, GateName.GATE_B)
 
     revised = service.apply_gate_decision(
         mission,
@@ -46,7 +47,7 @@ def test_gate_b_revise_sends_mission_back_to_execution() -> None:
         ),
     )
 
-    assert revised.phase == MissionPhase.EXECUTING
+    assert revised.phase == MissionPhase.ARCHITECTING
     assert revised.status == MissionStatus.ACTIVE
 
 

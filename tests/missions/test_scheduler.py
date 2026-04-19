@@ -20,6 +20,7 @@ def build_contract(
     task_id: str,
     *,
     depends_on: tuple[str, ...] = (),
+    inputs: tuple[str, ...] | None = None,
     module: str = "missions",
 ) -> TaskContract:
     return TaskContract(
@@ -29,6 +30,7 @@ def build_contract(
         module=module,
         scope_description=f"Implement task {task_id} within the {module} module boundary.",
         depends_on=depends_on,
+        inputs=depends_on if inputs is None else inputs,
         tests=(f"tests/{module}/test_{task_id.lower()}.py",),
         docs=(f"src/codemesh/{module}/PROCESS.md", f"src/codemesh/{module}/README.md"),
         acceptance=(f"{task_id} passes declared checks",),

@@ -12,7 +12,7 @@ from codemesh.execution import (
     ExecutionService,
     ExecutionStatus,
     RetryDirective,
-    StubExecutor,
+    UnavailableExecutor,
     WorkspaceLifecycleStatus,
     WorkspaceMergeConflictError,
     build_execution_request,
@@ -53,6 +53,12 @@ from codemesh.shared import StrictModel
 
 from .models import Mission
 from .service import MissionService
+
+
+def _coerce_workspace_metadata_paths(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(item for item in value if isinstance(item, str) and item)
 
 
 class MissionRunResult(StrictModel):
@@ -101,7 +107,12 @@ class MissionPipelineService:
             if patch_root is not None
             else None
         )
-        self._executor = executor or StubExecutor()
+        self._executor = executor or UnavailableExecutor(
+            reason=(
+                "no real executor configured for mission pipeline; pass executor "
+                "or executor_command explicitly"
+            )
+        )
         self._repository_check_config = repository_check_config
 
     def run_demo(self, raw_request: str) -> MissionRunResult:
@@ -112,13 +123,19 @@ class MissionPipelineService:
         mission = self._store_artifact(
             mission,
             "mission_brief",
-            "strategist",
+            "product_strategist",
             decision_bundle.mission_brief,
         )
         mission = self._store_artifact(
             mission,
+            "product_document",
+            "product_integrator",
+            decision_bundle.product_document,
+        )
+        mission = self._store_artifact(
+            mission,
             "option_memo",
-            "decider",
+            "product_integrator",
             decision_bundle.option_memo,
         )
 
@@ -127,8 +144,39 @@ class MissionPipelineService:
             mission,
             GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
         )
+        architecture_document = self._planning_service.build_architecture_document(
+            product_document=decision_bundle.product_document,
+            mission_brief=decision_bundle.mission_brief,
+            option_memo=decision_bundle.option_memo,
+            modules=decision_bundle.option_memo.modules,
+            product_document_ref=f"product_document:{mission.mission_id}",
+        )
+        mission = self._store_artifact(
+            mission,
+            "architecture_document",
+            "architecture_integrator",
+            architecture_document,
+        )
+        goal_brief = decision_bundle.mission_brief.as_goal_brief()
+        mission = self._store_artifact(
+            mission,
+            "goal_brief",
+            "goal_brief_compiler",
+            goal_brief,
+        )
+        mission = self._mission_service.open_gate(mission, GateName.GATE_B)
+        mission = self._mission_service.apply_gate_decision(
+            mission,
+            GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
+        )
 
-        task_tree, task_contract = self._build_demo_plan(decision_bundle)
+        task_tree, task_contract = self._build_demo_plan(
+            mission_id=mission.mission_id,
+            bundle=decision_bundle,
+            product_document_ref=f"product_document:{mission.mission_id}",
+            goal_brief_ref=f"goal_brief:{mission.mission_id}",
+            architecture_document_ref=f"architecture_document:{mission.mission_id}",
+        )
         mission = self._store_raw_artifact(mission, "task_tree", "planner", task_tree)
         mission = self._store_raw_artifact(mission, "task_contract", "planner", task_contract)
 
@@ -231,10 +279,6 @@ class MissionPipelineService:
             and repository_report.status == QAStatus.PASS
         ):
             mission = self._mission_service.mark_delivery_ready(mission)
-            mission = self._mission_service.apply_gate_decision(
-                mission,
-                GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
-            )
             decision_log = self._governance_service.record_decision(
                 mission.mission_id,
                 summary="demo pipeline executed end-to-end",
@@ -245,7 +289,7 @@ class MissionPipelineService:
                 failures=failures,
             )
             if governance_summary.proposals:
-                mission = self._mission_service.open_gate(mission, GateName.GATE_C)
+                pass
             else:
                 mission = self._mission_service.close_governance(mission)
         return MissionRunResult(
@@ -368,6 +412,9 @@ class MissionPipelineService:
             patch_root=self._patch_root,
             mission_id=mission_id,
             task_id=report.task_id,
+            tracked_paths=_coerce_workspace_metadata_paths(
+                read_task_workspace_record(workspace_path).get("visible_paths")
+            ),
         )
         return report.model_copy(
             update={
@@ -516,8 +563,18 @@ class MissionPipelineService:
             blocked_reason=reason,
         )
 
-    def _build_demo_plan(self, bundle: DecisionBundle) -> tuple[TaskTree, TaskContract]:
+    def _build_demo_plan(
+        self,
+        *,
+        mission_id: str,
+        bundle: DecisionBundle,
+        product_document_ref: str,
+        goal_brief_ref: str,
+        architecture_document_ref: str,
+    ) -> tuple[TaskTree, TaskContract]:
         module_name = bundle.option_memo.modules[0]
+        process_doc_path = f"src/codemesh/{module_name}/PROCESS.md"
+        readme_path = f"src/codemesh/{module_name}/README.md"
         task_tree = self._planning_service.build_task_tree(
             [
                 TaskNode(
@@ -546,23 +603,33 @@ class MissionPipelineService:
                     "Build the first bounded backend slice and avoid modifying "
                     "unrelated modules."
                 ),
-                inputs=("mission_brief", "option_memo"),
+                inputs=(
+                    f"option_memo:{mission_id}",
+                    f"mission_brief:{mission_id}",
+                    product_document_ref,
+                    goal_brief_ref,
+                    architecture_document_ref,
+                ),
                 outputs=("task_tree", "execution_report", "qa_report"),
                 tests=("tests/app/test_bootstrap.py",),
-                docs=("src/codemesh/app/PROCESS.md", "src/codemesh/app/README.md"),
+                docs=(process_doc_path, readme_path),
                 acceptance=("execution report and qa report are produced",),
                 filesystem_scope=FilesystemScope(
-                    owned_paths=("src/codemesh/app/",),
+                    owned_paths=(f"src/codemesh/{module_name}/",),
                     readable_paths=("src/codemesh/shared/",),
                 ),
                 import_policy=ImportPolicy(),
                 traceability=Traceability(
-                    option_memo_ref="option_memo:latest",
+                    option_memo_ref=f"option_memo:{mission_id}",
+                    mission_brief_ref=f"mission_brief:{mission_id}",
+                    product_document_ref=product_document_ref,
+                    goal_brief_ref=goal_brief_ref,
+                    architecture_document_ref=architecture_document_ref,
                     architecture_module=module_name,
                     acceptance_criteria_refs=bundle.mission_brief.acceptance_criteria,
                     decision_rationale=bundle.option_memo.rationale,
                 ),
-                execution_protocol=ExecutionProtocol(process_doc_path="src/codemesh/app/PROCESS.md"),
+                execution_protocol=ExecutionProtocol(process_doc_path=process_doc_path),
             )
         )
         return task_tree, contract

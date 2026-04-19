@@ -9,7 +9,12 @@ from codemesh.shared import MutableStrictModel, StrictModel, utc_now
 
 ArtifactType = Literal[
     "generic",
+    "strategic_intent",
     "mission_brief",
+    "goal_brief",
+    "product_document",
+    "architecture_document",
+    "oss_leverage_memo",
     "option_memo",
     "task_tree",
     "task_contract",
@@ -17,6 +22,7 @@ ArtifactType = Literal[
     "qa_report",
     "repository_qa_report",
     "branch_acceptance_report",
+    "module_delivery_bundle",
     "acceptance_note",
     "skill_proposal",
 ]
@@ -38,6 +44,9 @@ class MissionBriefArtifact(StrictModel):
     artifact_type: Literal["mission_brief"] = "mission_brief"
     version: int = 1
     goal: str
+    in_scope: list[str] = Field(default_factory=list)
+    out_of_scope: list[str] = Field(default_factory=list)
+    risk_boundaries: list[str] = Field(default_factory=list)
     constraints: list[str] = Field(default_factory=list)
     deliverables: list[str] = Field(default_factory=list)
     acceptance_criteria: list[str] = Field(default_factory=list)

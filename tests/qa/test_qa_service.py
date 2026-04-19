@@ -62,6 +62,8 @@ def test_qa_service_accepts_successful_execution() -> None:
     acceptance = QAService().summarize_acceptance(qa_report)
 
     assert qa_report.status == QAStatus.PASS
+    assert qa_report.checks[1].name == "process_doc_updated"
+    assert qa_report.checks[1].status == CheckStatus.PASS
     assert acceptance.accepted is True
 
 
@@ -123,8 +125,14 @@ def test_qa_service_allows_declared_docs_outside_owned_paths() -> None:
         mode=ExecutorMode.BUILD,
         status=ExecutionStatus.SUCCEEDED,
         summary="executor updated module docs",
-        patch_changed_files=("src/codemesh/app/README.md",),
-        docs_updated=("src/codemesh/app/README.md",),
+        patch_changed_files=(
+            "src/codemesh/app/PROCESS.md",
+            "src/codemesh/app/README.md",
+        ),
+        docs_updated=(
+            "src/codemesh/app/PROCESS.md",
+            "src/codemesh/app/README.md",
+        ),
         tests_run=contract.tests,
         decisions=("updated public module docs",),
     )
@@ -134,6 +142,25 @@ def test_qa_service_allows_declared_docs_outside_owned_paths() -> None:
     assert qa_report.status == QAStatus.PASS
     assert qa_report.checks[0].name == "filesystem_scope_compliance"
     assert qa_report.checks[0].status.value == "pass"
+
+
+def test_qa_service_rejects_success_without_process_doc_update() -> None:
+    contract = build_contract()
+    report = ExecutionReport(
+        task_id=contract.task_id,
+        mode=ExecutorMode.BUILD,
+        status=ExecutionStatus.SUCCEEDED,
+        summary="executor changed code without documenting the cycle",
+        changed_files=("src/codemesh/app/__init__.py",),
+        tests_run=contract.tests,
+        decisions=("updated package surface only",),
+    )
+
+    qa_report = QAService().evaluate_execution(contract, report)
+
+    assert qa_report.status == QAStatus.FAIL
+    assert qa_report.checks[1].name == "process_doc_updated"
+    assert qa_report.checks[1].status == CheckStatus.FAIL
 
 
 def test_qa_service_evaluates_branch_acceptance_from_child_reports() -> None:
@@ -278,6 +305,83 @@ def test_qa_service_branch_acceptance_short_circuits_on_child_blocked() -> None:
     assert branch_report.status == QAStatus.BLOCKED
     assert branch_report.checks == ()
     assert branch_report.blocked_reason == "one or more child tasks are blocked"
+
+
+def test_qa_service_composes_pass_module_delivery_bundle() -> None:
+    qa_service = QAService()
+    branch_node = TaskNode(
+        task_id="B-1",
+        name="foundation branch",
+        node_type=TaskNodeType.BRANCH,
+        children=("T-1",),
+        branch_acceptance=BranchAcceptance(
+            acceptance_checks=(f"{sys.executable} -c \"print('branch ok')\"",),
+        ),
+    )
+    child_contract = build_contract()
+    child_report = ExecutionService().run(StubExecutor(), build_execution_request(child_contract))
+    child_qa_report = qa_service.evaluate_execution(child_contract, child_report)
+    branch_report = qa_service.evaluate_branch_acceptance(
+        branch_node,
+        (child_qa_report,),
+        working_directory=Path.cwd(),
+    )
+
+    bundle = qa_service.compose_module_delivery_bundle(
+        branch_node=branch_node,
+        contracts_by_task_id={"T-1": child_contract},
+        execution_reports_by_task_id={"T-1": child_report},
+        qa_reports_by_task_id={"T-1": child_qa_report},
+        branch_report=branch_report,
+        contract_ids_by_task_id={"T-1": "mission-001:task_contract:T-1"},
+        execution_report_ids_by_task_id={"T-1": "mission-001:execution_report:T-1"},
+        qa_report_ids_by_task_id={"T-1": "mission-001:qa_report:T-1"},
+        branch_acceptance_report_id="mission-001:branch_acceptance_report:B-1",
+    )
+
+    assert bundle.status == QAStatus.PASS
+    assert bundle.module == "app"
+    assert bundle.branch_acceptance_status == QAStatus.PASS
+    assert bundle.child_deliveries[0].task_id == "T-1"
+    assert bundle.child_deliveries[0].execution_status == ExecutionStatus.SUCCEEDED
+    assert bundle.send_back_guidance == ()
+
+
+def test_qa_service_composes_blocked_module_delivery_bundle_with_send_back_guidance() -> None:
+    qa_service = QAService()
+    branch_node = TaskNode(
+        task_id="B-1",
+        name="foundation branch",
+        node_type=TaskNodeType.BRANCH,
+        children=("T-1",),
+        branch_acceptance=BranchAcceptance(
+            acceptance_checks=("definitely-not-a-real-command",),
+        ),
+    )
+    child_contract = build_contract()
+    child_report = ExecutionService().run(
+        StubExecutor(
+            forced_status=ExecutionStatus.BLOCKED,
+            retry_directive=RetryDirective.ESCALATE,
+            blocked_reason="need human input",
+        ),
+        build_execution_request(child_contract),
+    )
+    child_qa_report = qa_service.evaluate_execution(child_contract, child_report)
+    branch_report = qa_service.evaluate_branch_acceptance(branch_node, (child_qa_report,))
+
+    bundle = qa_service.compose_module_delivery_bundle(
+        branch_node=branch_node,
+        contracts_by_task_id={"T-1": child_contract},
+        execution_reports_by_task_id={"T-1": child_report},
+        qa_reports_by_task_id={"T-1": child_qa_report},
+        branch_report=branch_report,
+    )
+
+    assert bundle.status == QAStatus.BLOCKED
+    assert bundle.blocked_reason is not None
+    assert bundle.send_back_guidance
+    assert any("unblock child tasks" in item for item in bundle.send_back_guidance)
 
 
 def test_qa_service_evaluate_repository_returns_structured_report(tmp_path: Path) -> None:

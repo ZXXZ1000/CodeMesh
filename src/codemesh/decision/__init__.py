@@ -1,24 +1,43 @@
+from codemesh.decision.llm_strategy import LlmDecisionStrategy
 from codemesh.decision.models import (
     DecisionBundle,
+    GoalBrief,
     MissionBrief,
     OptionMemo,
+    ProductDocument,
+    ProductViewpoint,
     PromptContract,
     PromptContractRole,
     PromptOutputField,
+    StrategicIntent,
+    StrategicPromptContract,
+    StrategicPromptContractRole,
+    StrategicRole,
+    StrategicViewpointCard,
     ViewpointCard,
     ViewpointRole,
 )
-from codemesh.decision.service import DecisionError, DecisionService
+from codemesh.decision.service import DecisionError, DecisionService, DecisionStrategy
 
 __all__ = [
     "DecisionBundle",
     "DecisionError",
     "DecisionService",
+    "DecisionStrategy",
+    "GoalBrief",
+    "LlmDecisionStrategy",
     "MissionBrief",
     "OptionMemo",
+    "ProductDocument",
+    "ProductViewpoint",
     "PromptContract",
     "PromptContractRole",
     "PromptOutputField",
+    "StrategicIntent",
+    "StrategicPromptContract",
+    "StrategicPromptContractRole",
+    "StrategicRole",
+    "StrategicViewpointCard",
     "ViewpointCard",
     "ViewpointRole",
 ]

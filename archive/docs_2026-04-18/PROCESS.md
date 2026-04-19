@@ -2,6 +2,162 @@
 
 > 当前口径以顶部最新记录为准。下文出现的 `Phase 1 完成，Phase 2 入口` 等表述，都是对应日期下的历史快照，不代表今天的阶段判断。
 
+## 本轮推进：收敛产品真相源并补齐 v1 完成判定（2026-04-18）
+
+### 完成项
+
+- 重写根 `README.md` 顶部口径：
+  - 明确日常只看 `README + docs/产品文档.md + TODO.md`
+  - 单独补 `docs/v1完成判定.md` 回答“今天离 v1 完成还差多少”
+  - 把“目标故事”和“当前现实”强行拆开，不再默认把理想故事写成今天已经成立的现实
+- 补齐默认运行时边界说明：
+  - 默认决策链仍是规则策略，只有 `CODEMESH_USE_LLM_DECISION=true` 才走 LLM
+  - 默认执行器仍是 `StubExecutor`，只有显式接入 `--executor-command` 才会产出真实外部执行结果
+- 给 `docs/产品文档.md` 增加顶层说明：
+  - 它只定义 v1 产品合同，不负责描述当前完成度
+- 新增 `docs/v1完成判定.md`：
+  - 明确目标
+  - 列出当前现实
+  - 列出 v1 完成判定和当前最该做的 5 件事
+- 收口 `SDK使用说明.md` 与 `开发者API说明文档.md` 顶部口径：
+  - 明确它们是接口文档，不是产品真相源
+  - 去掉旧 `Phase/P0/P1/P2/P3` 口径，改回当前 `M0-M6` 完成主线
+
+### 测试结果
+
+- 本轮只调整文档，不涉及运行时代码逻辑。
+- 已用真实 CLI 入口做文档校验：
+  - `UV_CACHE_DIR=/tmp/codemesh-uv-cache uv run codemesh --help`
+  - `UV_CACHE_DIR=/tmp/codemesh-uv-cache uv run codemesh mission --help`
+
+### 阶段性判断
+
+- CodeMesh 现在终于把“目标故事”和“当前现实”拆开了：不再默认把规则决策 + stub 执行器包装成已经完成的产品。
+- 后续推进可以直接围绕 `docs/v1完成判定.md + TODO.md` 去做，不需要再从一堆草案和历史文档里猜当前主线。
+
+## 本轮推进：Goal Brief 运行时协议与 Gate B 防偏航检查落地（2026-04-16）
+
+### 完成项
+
+- 把 `Goal Brief` 从文档概念落实到运行时主链：
+  - `MissionBrief` 新增 `in_scope / out_of_scope / risk_boundaries`
+  - 新增 `GoalBrief` 只读投影视图
+  - `MissionControlService` 新增 `get_goal_brief(mission_id)`
+- 把 `Goal Brief` 接进审批包：
+  - `GateAReviewPackage` 现在显式带 `goal_brief`
+  - `GateBReviewPackage` 现在显式带 `goal_brief`
+  - Gate A / Gate B Markdown 都会直接展示目标文档、边界和风险护栏
+- 把“逐层向上负责”接进 Gate B：
+  - `GateBChecklist` 新增 `goal_alignment`
+  - 当前会检查三类问题：执行 scope 是否仍在批准模块内、task contract 是否回指同一 `mission_brief`、最终交付证据是否回到目标文档验收
+- 把任务追踪线补齐：
+  - `Traceability` 新增 `mission_brief_ref`
+  - foundation planner 生成的 task contract 现在都会回指 `mission_brief:{mission_id}`
+- 把读面与外部接口补齐：
+  - HTTP 新增 `GET /api/v1/missions/{mission_id}/goal-brief`
+  - batch CLI 新增 `codemesh mission inspect <mission_id> goal-brief`
+  - shell / TUI 都新增 `inspect goal-brief`
+  - TUI 在未进入 gate 前会默认聚焦 `goal-brief`
+- 同步更新对外文档：
+  - `SDK使用说明.md`
+  - `开发者API说明文档.md`
+
+### 测试结果
+
+- `uv run pytest -q` 通过（`648 passed`）
+- `uv run ruff check src tests` 通过
+- `uv run mypy src` 通过
+
+### 阶段性判断
+
+- 这轮完成后，CodeMesh 不再只是“有 Gate 的 mission 编排器”，而是第一次具备了真正的目标文档防偏航主链：
+  - 目标文档可直接读取
+  - Gate A 基于目标文档审批
+  - task contract 能回指目标文档
+  - Gate B 会显式回答“最终交付是否仍忠于最初批准的目标”
+
+## 本轮推进：根 TODO 重构为“直到完工”的主线清单（2026-04-16）
+
+### 完成项
+
+- 重写根 `TODO.md`，不再按松散的 `P2/P3/P4` 状态描述推进，而是按当前唯一目标重排为 6 个收口里程碑：
+  - `M1` 收稳真实 happy path
+  - `M2` 收死失败与恢复闭环
+  - `M3` 收口审批与证据面
+  - `M4` 收稳终端工作台体验
+  - `M5` 收紧发布前工程门禁
+  - `M6` 文档收口并宣布 v1 完成
+- 新 TODO 明确写死了当前唯一主线：
+  - 单用户
+  - 本地优先
+  - CLI/TUI 工作台
+  - human-in-loop mission 闭环
+- 新 TODO 同时把“明确不做”的项单独列出，避免多用户、SaaS、网页、长期 memory、更多 agent 等研究项继续污染当前交付目标。
+
+### 测试结果
+
+- 本轮仅调整根文档，不涉及代码逻辑修改。
+- 未新增测试；现有代码校验结果沿用本轮前的最新实际状态。
+
+### 阶段性判断
+
+- CodeMesh 现在的核心问题已经不是“目标不清楚”，而是“主干很强，但收口路线还不够硬”。这次重排之后，后续推进可以直接围绕完工条件逐项收口，不需要再重复讨论阶段命名。
+
+## 本轮推进：把“目标文档驱动 + 逐层向上验收”升格为主线协议（2026-04-16）
+
+### 完成项
+
+- 更新根 `TODO.md`：
+  - 新增 `分层审批骨架`，明确 `Goal Brief -> option_memo -> task_tree/task_contract -> execution/qa evidence -> final acceptance` 五层结构。
+  - 新增 `M0. 固化目标文档与逐层上卷验收协议`，把“防止战略偏移”前移成当前主线的前置里程碑，而不是继续埋在后续交互优化里。
+  - 明确规定每一层都必须向上负责，不能只证明“我自己做完了”。
+- 更新 `docs/产品文档.md`：
+  - 把 CodeMesh v1 的一句话定义收紧为“围绕目标文档逐层拆解、逐层审批、逐层上卷验收，防止工程战略偏移的本地工作台”。
+  - 新增“目标文档与分层审批链”章节，明确目标文档最小结构、分层产物与打回机制。
+  - 把端到端产品故事改成从 `Goal Brief` 起步，并在 Gate B 明确回看“是否仍然忠于 Goal Brief”。
+
+### 测试结果
+
+- 本轮仅调整文档，不涉及运行时代码逻辑。
+- 未新增测试；代码门禁状态沿用本轮前的最新实际结果。
+
+### 阶段性判断
+
+- CodeMesh 现在的主线不应再被理解为“有 Gate 的编排器”，而应被理解为“围绕目标文档防偏航的分层审批系统”。
+- 后续如果某项工作无法说明它如何加强“目标对齐 -> 分层验收 -> 向上追溯”，就不该进入当前主线。
+
+## 本轮推进：脑暴与审批中间态 Markdown 一等化（2026-03-29）
+
+### 完成项
+
+- 决策层输出协议升级：
+  - `ViewpointCard` 在兼容 `summary/recommendation` 的基础上，新增完整论证字段：
+    `position / proposal / implementation_path / critical_analysis / convergence_advice / response_markdown`
+  - `PromptContract` 新增 `system_prompt_template`
+  - `DecisionService` 新增 `get_system_prompt(role)`，可直接读取角色系统提示词
+- Mission 中间态可读性升级：
+  - 新增 Gate A / Gate B Markdown 工件引用：
+    `artifact_refs.gate_a_markdown_id`、`artifact_refs.gate_b_markdown_id`
+  - `create_mission`、`gate_a revise`、`gate_a approve` 会生成/更新对应 Markdown
+  - Gate A revise 采用版本化工件 id（`...:rev:n`），历史保留、最新前移
+  - Markdown 工件在有 `state_root` 时会落盘到 `missions/<mission_id>/docs/*.md`
+- 交互读面升级：
+  - shell/TUI 新增 `inspect brainstorm-markdown`、`inspect gate-markdown`
+  - batch CLI 新增 `mission inspect <mission_id> brainstorm-markdown|gate-markdown`
+  - Markdown 读面默认原样输出，不再强制 JSON 化
+- 文档同步：
+  - 已同步 README、`SDK使用说明.md`、`开发者API说明文档.md`
+
+### 测试结果
+
+- `uv run ruff check` 通过
+- `uv run mypy src` 通过
+- `uv run pytest -q` 通过（`373 passed`）
+
+### 阶段性判断
+
+- “human-in-loop 看不懂中间态”的核心阻塞已解除：脑暴层和 Gate 审批层都已有人类可直接阅读的 Markdown 主视图，并可通过 CLI/TUI 直接查看。
+
 ## 本轮推进：真实 Codex E2E 测试路径落地（2026-03-29）
 
 ### 完成项

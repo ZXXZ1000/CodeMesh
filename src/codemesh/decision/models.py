@@ -11,47 +11,296 @@ from codemesh.shared import StrictModel
 NormalizedText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
+def _normalize_role_token(value: str) -> str:
+    return value.strip().lower().replace("-", "_").replace(" ", "_")
+
+
 class ViewpointRole(StrEnum):
-    STRATEGIST = "strategist"
-    SCOUT = "scout"
-    EXPLORER = "explorer"
-    CRITIC = "critic"
+    PRODUCT_STRATEGIST = "product_strategist"
+    JTBD_ANALYST = "jtbd_analyst"
+    UX_FLOW_DESIGNER = "ux_flow_designer"
+    BUSINESS_RISK_ANALYST = "business_risk_analyst"
+
+    @property
+    def display_name(self) -> str:
+        return {
+            ViewpointRole.PRODUCT_STRATEGIST: "Product Strategist",
+            ViewpointRole.JTBD_ANALYST: "JTBD Analyst",
+            ViewpointRole.UX_FLOW_DESIGNER: "UX-Flow Designer",
+            ViewpointRole.BUSINESS_RISK_ANALYST: "Business-Risk Analyst",
+        }[self]
+
+
+class StrategicRole(StrEnum):
+    STRATEGIC_OWNER = "strategic_owner"
+    USER_VALUE_INTERPRETER = "user_value_interpreter"
+    CONSTRAINT_ANALYST = "constraint_analyst"
+    STRATEGY_SYNTHESIZER = "strategy_synthesizer"
+
+    @property
+    def display_name(self) -> str:
+        return {
+            StrategicRole.STRATEGIC_OWNER: "Strategic Owner",
+            StrategicRole.USER_VALUE_INTERPRETER: "User-Value Interpreter",
+            StrategicRole.CONSTRAINT_ANALYST: "Constraint Analyst",
+            StrategicRole.STRATEGY_SYNTHESIZER: "Strategy Synthesizer",
+        }[self]
 
 
 class PromptContractRole(StrEnum):
-    STRATEGIST = "strategist"
-    SCOUT = "scout"
-    EXPLORER = "explorer"
-    CRITIC = "critic"
-    DECIDER = "decider"
+    PRODUCT_STRATEGIST = "product_strategist"
+    JTBD_ANALYST = "jtbd_analyst"
+    UX_FLOW_DESIGNER = "ux_flow_designer"
+    BUSINESS_RISK_ANALYST = "business_risk_analyst"
+    PRODUCT_INTEGRATOR = "product_integrator"
+
+    @property
+    def display_name(self) -> str:
+        return {
+            PromptContractRole.PRODUCT_STRATEGIST: "Product Strategist",
+            PromptContractRole.JTBD_ANALYST: "JTBD Analyst",
+            PromptContractRole.UX_FLOW_DESIGNER: "UX-Flow Designer",
+            PromptContractRole.BUSINESS_RISK_ANALYST: "Business-Risk Analyst",
+            PromptContractRole.PRODUCT_INTEGRATOR: "Product Integrator",
+        }[self]
+
+
+class StrategicPromptContractRole(StrEnum):
+    STRATEGIC_OWNER = "strategic_owner"
+    USER_VALUE_INTERPRETER = "user_value_interpreter"
+    CONSTRAINT_ANALYST = "constraint_analyst"
+    STRATEGY_SYNTHESIZER = "strategy_synthesizer"
+
+    @property
+    def display_name(self) -> str:
+        return {
+            StrategicPromptContractRole.STRATEGIC_OWNER: "Strategic Owner",
+            StrategicPromptContractRole.USER_VALUE_INTERPRETER: "User-Value Interpreter",
+            StrategicPromptContractRole.CONSTRAINT_ANALYST: "Constraint Analyst",
+            StrategicPromptContractRole.STRATEGY_SYNTHESIZER: "Strategy Synthesizer",
+        }[self]
+
+
+LEGACY_VIEWPOINT_ROLE_ALIASES: dict[str, ViewpointRole] = {
+    "strategist": ViewpointRole.PRODUCT_STRATEGIST,
+    "product_strategist": ViewpointRole.PRODUCT_STRATEGIST,
+    "scout": ViewpointRole.JTBD_ANALYST,
+    "jtbd_analyst": ViewpointRole.JTBD_ANALYST,
+    "explorer": ViewpointRole.UX_FLOW_DESIGNER,
+    "ux_flow_designer": ViewpointRole.UX_FLOW_DESIGNER,
+    "critic": ViewpointRole.BUSINESS_RISK_ANALYST,
+    "business_risk_analyst": ViewpointRole.BUSINESS_RISK_ANALYST,
+}
+
+LEGACY_STRATEGIC_ROLE_ALIASES: dict[str, StrategicRole] = {
+    "strategic_owner": StrategicRole.STRATEGIC_OWNER,
+    "user_value_interpreter": StrategicRole.USER_VALUE_INTERPRETER,
+    "constraint_analyst": StrategicRole.CONSTRAINT_ANALYST,
+    "strategy_synthesizer": StrategicRole.STRATEGY_SYNTHESIZER,
+}
+
+LEGACY_PROMPT_ROLE_ALIASES: dict[str, PromptContractRole] = {
+    "strategist": PromptContractRole.PRODUCT_STRATEGIST,
+    "product_strategist": PromptContractRole.PRODUCT_STRATEGIST,
+    "scout": PromptContractRole.JTBD_ANALYST,
+    "jtbd_analyst": PromptContractRole.JTBD_ANALYST,
+    "explorer": PromptContractRole.UX_FLOW_DESIGNER,
+    "ux_flow_designer": PromptContractRole.UX_FLOW_DESIGNER,
+    "critic": PromptContractRole.BUSINESS_RISK_ANALYST,
+    "business_risk_analyst": PromptContractRole.BUSINESS_RISK_ANALYST,
+    "decider": PromptContractRole.PRODUCT_INTEGRATOR,
+    "product_integrator": PromptContractRole.PRODUCT_INTEGRATOR,
+}
+
+LEGACY_STRATEGIC_PROMPT_ROLE_ALIASES: dict[str, StrategicPromptContractRole] = {
+    "strategic_owner": StrategicPromptContractRole.STRATEGIC_OWNER,
+    "user_value_interpreter": StrategicPromptContractRole.USER_VALUE_INTERPRETER,
+    "constraint_analyst": StrategicPromptContractRole.CONSTRAINT_ANALYST,
+    "strategy_synthesizer": StrategicPromptContractRole.STRATEGY_SYNTHESIZER,
+}
+
+
+def coerce_viewpoint_role(value: object) -> object:
+    if isinstance(value, ViewpointRole):
+        return value
+    if isinstance(value, str):
+        normalized = _normalize_role_token(value)
+        if normalized in LEGACY_VIEWPOINT_ROLE_ALIASES:
+            return LEGACY_VIEWPOINT_ROLE_ALIASES[normalized]
+    return value
+
+
+def coerce_strategic_role(value: object) -> object:
+    if isinstance(value, StrategicRole):
+        return value
+    if isinstance(value, str):
+        normalized = _normalize_role_token(value)
+        if normalized in LEGACY_STRATEGIC_ROLE_ALIASES:
+            return LEGACY_STRATEGIC_ROLE_ALIASES[normalized]
+    return value
+
+
+def coerce_prompt_contract_role(value: object) -> object:
+    if isinstance(value, PromptContractRole):
+        return value
+    if isinstance(value, str):
+        normalized = _normalize_role_token(value)
+        if normalized in LEGACY_PROMPT_ROLE_ALIASES:
+            return LEGACY_PROMPT_ROLE_ALIASES[normalized]
+    return value
+
+
+def coerce_strategic_prompt_contract_role(value: object) -> object:
+    if isinstance(value, StrategicPromptContractRole):
+        return value
+    if isinstance(value, str):
+        normalized = _normalize_role_token(value)
+        if normalized in LEGACY_STRATEGIC_PROMPT_ROLE_ALIASES:
+            return LEGACY_STRATEGIC_PROMPT_ROLE_ALIASES[normalized]
+    return value
+
+
+class StrategicIntent(StrictModel):
+    artifact_type: Literal["strategic_intent"] = "strategic_intent"
+    version: int = 1
+    goal: NormalizedText
+    mission_intent: NormalizedText
+    target_users: tuple[str, ...] = ()
+    user_value: NormalizedText
+    success_criteria: tuple[str, ...] = ()
+    risk_budget: tuple[str, ...] = ()
+    non_goals: tuple[str, ...] = ()
+    hard_constraints: tuple[str, ...] = ()
+    revision_comments: tuple[str, ...] = ()
+
+    @field_validator(
+        "target_users",
+        "success_criteria",
+        "risk_budget",
+        "non_goals",
+        "hard_constraints",
+        "revision_comments",
+    )
+    @classmethod
+    def _normalize_strategy_sequences(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(item.strip() for item in value if item.strip())
 
 
 class MissionBrief(StrictModel):
     artifact_type: Literal["mission_brief"] = "mission_brief"
     version: int = 1
     goal: NormalizedText
+    in_scope: tuple[str, ...] = ()
+    out_of_scope: tuple[str, ...] = ()
+    risk_boundaries: tuple[str, ...] = ()
     constraints: tuple[str, ...] = ()
     deliverables: tuple[str, ...] = ()
     acceptance_criteria: tuple[str, ...] = ()
     coding_profile: CodingProfile
 
-    @field_validator("constraints", "deliverables", "acceptance_criteria")
+    @field_validator(
+        "in_scope",
+        "out_of_scope",
+        "risk_boundaries",
+        "constraints",
+        "deliverables",
+        "acceptance_criteria",
+    )
     @classmethod
     def _normalize_text_sequences(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(item.strip() for item in value if item.strip())
 
+    def as_goal_brief(self) -> GoalBrief:
+        return GoalBrief(
+            goal=self.goal,
+            in_scope=self.in_scope,
+            out_of_scope=self.out_of_scope,
+            acceptance_criteria=self.acceptance_criteria,
+            risk_boundaries=self.risk_boundaries,
+            coding_profile=self.coding_profile,
+        )
 
-class ViewpointCard(StrictModel):
+
+class GoalBrief(StrictModel):
+    artifact_type: Literal["goal_brief"] = "goal_brief"
+    version: int = 1
+    goal: NormalizedText
+    in_scope: tuple[str, ...] = ()
+    out_of_scope: tuple[str, ...] = ()
+    acceptance_criteria: tuple[str, ...] = ()
+    risk_boundaries: tuple[str, ...] = ()
+    coding_profile: CodingProfile
+
+    @field_validator("in_scope", "out_of_scope", "acceptance_criteria", "risk_boundaries")
+    @classmethod
+    def _normalize_goal_text_sequences(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(item.strip() for item in value if item.strip())
+
+
+class ProductViewpoint(StrictModel):
     role: ViewpointRole
-    summary: NormalizedText
+    stance: NormalizedText
     recommendation: NormalizedText
     evidence: tuple[str, ...] = ()
     risks: tuple[str, ...] = ()
 
     @field_validator("evidence", "risks")
     @classmethod
+    def _normalize_supporting_sequences(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(item.strip() for item in value if item.strip())
+
+    @field_validator("role", mode="before")
+    @classmethod
+    def _coerce_role(cls, value: object) -> object:
+        return coerce_viewpoint_role(value)
+
+
+class StrategicViewpointCard(StrictModel):
+    role: StrategicRole
+    summary: NormalizedText
+    recommendation: NormalizedText
+    position: str | None = None
+    proposal: str | None = None
+    implementation_path: tuple[str, ...] = ()
+    critical_analysis: str | None = None
+    convergence_advice: str | None = None
+    response_markdown: str | None = None
+    evidence: tuple[str, ...] = ()
+    risks: tuple[str, ...] = ()
+
+    @field_validator("implementation_path", "evidence", "risks")
+    @classmethod
     def _normalize_supporting_details(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(item.strip() for item in value if item.strip())
+
+    @field_validator("role", mode="before")
+    @classmethod
+    def _coerce_role(cls, value: object) -> object:
+        return coerce_strategic_role(value)
+
+
+class ViewpointCard(StrictModel):
+    role: ViewpointRole
+    summary: NormalizedText
+    recommendation: NormalizedText
+    position: str | None = None
+    proposal: str | None = None
+    implementation_path: tuple[str, ...] = ()
+    critical_analysis: str | None = None
+    convergence_advice: str | None = None
+    response_markdown: str | None = None
+    evidence: tuple[str, ...] = ()
+    risks: tuple[str, ...] = ()
+
+    @field_validator("implementation_path", "evidence", "risks")
+    @classmethod
+    def _normalize_supporting_details(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(item.strip() for item in value if item.strip())
+
+    @field_validator("role", mode="before")
+    @classmethod
+    def _coerce_role(cls, value: object) -> object:
+        return coerce_viewpoint_role(value)
 
 
 class PromptOutputField(StrictModel):
@@ -65,12 +314,38 @@ class PromptContract(StrictModel):
     allowed_inputs: tuple[str, ...] = Field(min_length=1)
     forbidden_behaviors: tuple[str, ...] = Field(min_length=1)
     required_output_schema: tuple[PromptOutputField, ...] = Field(min_length=1)
+    system_prompt_template: NormalizedText
     negative_example: tuple[str, ...] = Field(min_length=1)
 
     @field_validator("allowed_inputs", "forbidden_behaviors", "negative_example")
     @classmethod
     def _normalize_contract_lists(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(item.strip() for item in value if item.strip())
+
+    @field_validator("role", mode="before")
+    @classmethod
+    def _coerce_role(cls, value: object) -> object:
+        return coerce_prompt_contract_role(value)
+
+
+class StrategicPromptContract(StrictModel):
+    role: StrategicPromptContractRole
+    objective: NormalizedText
+    allowed_inputs: tuple[str, ...] = Field(min_length=1)
+    forbidden_behaviors: tuple[str, ...] = Field(min_length=1)
+    required_output_schema: tuple[PromptOutputField, ...] = Field(min_length=1)
+    system_prompt_template: NormalizedText
+    negative_example: tuple[str, ...] = Field(min_length=1)
+
+    @field_validator("allowed_inputs", "forbidden_behaviors", "negative_example")
+    @classmethod
+    def _normalize_contract_lists(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(item.strip() for item in value if item.strip())
+
+    @field_validator("role", mode="before")
+    @classmethod
+    def _coerce_role(cls, value: object) -> object:
+        return coerce_strategic_prompt_contract_role(value)
 
 
 class OptionMemo(StrictModel):
@@ -88,7 +363,121 @@ class OptionMemo(StrictModel):
         return tuple(item.strip() for item in value if item.strip())
 
 
+class ProductDocument(StrictModel):
+    artifact_type: Literal["product_document"] = "product_document"
+    version: int = 1
+    title: NormalizedText
+    goal: NormalizedText
+    problem_statement: NormalizedText
+    target_outcome: NormalizedText
+    user_value: NormalizedText
+    in_scope: tuple[str, ...] = ()
+    out_of_scope: tuple[str, ...] = ()
+    constraints: tuple[str, ...] = ()
+    deliverables: tuple[str, ...] = ()
+    acceptance_criteria: tuple[str, ...] = ()
+    key_risks: tuple[str, ...] = ()
+    recommended_option: NormalizedText
+    recommended_modules: tuple[str, ...] = ()
+    decision_rationale: NormalizedText
+    revision_comments: tuple[str, ...] = ()
+    viewpoints: tuple[ProductViewpoint, ...] = ()
+
+    @field_validator(
+        "in_scope",
+        "out_of_scope",
+        "constraints",
+        "deliverables",
+        "acceptance_criteria",
+        "key_risks",
+        "recommended_modules",
+        "revision_comments",
+    )
+    @classmethod
+    def _normalize_document_sequences(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(item.strip() for item in value if item.strip())
+
+    @classmethod
+    def from_decision(
+        cls,
+        brief: MissionBrief,
+        cards: tuple[ViewpointCard, ...],
+        option_memo: OptionMemo,
+        *,
+        revision_comments: tuple[str, ...] = (),
+    ) -> ProductDocument:
+        product_strategist_card = next(
+            (card for card in cards if card.role is ViewpointRole.PRODUCT_STRATEGIST),
+            None,
+        )
+        jtbd_card = next(
+            (card for card in cards if card.role is ViewpointRole.JTBD_ANALYST),
+            None,
+        )
+        risk_card = next(
+            (card for card in cards if card.role is ViewpointRole.BUSINESS_RISK_ANALYST),
+            None,
+        )
+        problem_statement = (
+            jtbd_card.summary
+            if jtbd_card is not None
+            else product_strategist_card.summary
+            if product_strategist_card is not None
+            else f"Converge the first approved slice for: {brief.goal}"
+        )
+        target_outcome = (
+            product_strategist_card.proposal
+            if product_strategist_card is not None and product_strategist_card.proposal
+            else option_memo.rationale
+        )
+        user_value = (
+            jtbd_card.recommendation
+            if jtbd_card is not None
+            else product_strategist_card.recommendation
+            if product_strategist_card is not None
+            else "Produce an approved, bounded first slice before execution starts."
+        )
+        viewpoints = tuple(
+            ProductViewpoint(
+                role=card.role,
+                stance=card.position or card.summary,
+                recommendation=card.recommendation,
+                evidence=card.evidence,
+                risks=card.risks,
+            )
+            for card in cards
+        )
+        key_risks = option_memo.risks or tuple(
+            dict.fromkeys(
+                risk
+                for card in ((risk_card,) if risk_card is not None else cards)
+                for risk in card.risks
+            )
+        )
+        return cls(
+            title=brief.goal,
+            goal=brief.goal,
+            problem_statement=problem_statement,
+            target_outcome=target_outcome,
+            user_value=user_value,
+            in_scope=brief.in_scope,
+            out_of_scope=brief.out_of_scope,
+            constraints=brief.constraints,
+            deliverables=brief.deliverables,
+            acceptance_criteria=brief.acceptance_criteria,
+            key_risks=key_risks,
+            recommended_option=option_memo.recommended_option,
+            recommended_modules=option_memo.modules,
+            decision_rationale=option_memo.rationale,
+            revision_comments=revision_comments,
+            viewpoints=viewpoints,
+        )
+
+
 class DecisionBundle(StrictModel):
+    strategic_intent: StrategicIntent
+    strategic_cards: tuple[StrategicViewpointCard, ...] = Field(min_length=1)
     mission_brief: MissionBrief
     cards: tuple[ViewpointCard, ...] = Field(min_length=1)
     option_memo: OptionMemo
+    product_document: ProductDocument

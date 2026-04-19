@@ -1,5 +1,115 @@
 # PROCESS
 
+## 本轮推进：LLM 文本归一化补强，拦住字符串化列表污染（2026-04-19）
+
+### 本轮完成内容
+
+- `LlmDecisionStrategy` 现在会把 `"['a', 'b']"` 这类字符串化列表识别为真实序列。
+- `summary / recommendation / implementation_path / evidence / risks` 都会先做归一化，再进入 `ViewpointCard` 与后续 `ProductDocument` 合成。
+- 这次修复直接拦住了 Gate A / Gate B 文档中把列表字符串原样写进去的污染路径。
+
+### 测试结果
+
+- `uv run pytest tests/decision/test_llm_strategy.py`
+- `uv run ruff check src/codemesh/decision/llm_strategy.py tests/decision/test_llm_strategy.py`
+- 结果：通过
+
+## 本轮推进：L1 Strategic Intent 接入 decision 与 Gate A 主链（2026-04-19）
+
+### 本轮完成内容
+
+- `DecisionBundle` 现在固定带 `strategic_intent + strategic_cards`，不再只从 `MissionBrief` 起步。
+- `StrategicIntent / StrategicViewpointCards` 已接入 mission artifact 主链；`create_mission()` 与 Gate A `REVISE` 重跑都会持久化这组工件。
+- Gate A Markdown 现在新增 `Strategic Anchor`，并直接展示 `L1` 角色的 system prompt 与响应证据。
+- `LlmDecisionStrategy.build_bundle_stream()` 已先完成 `L1 -> L2` 顺序收敛，再继续产出原有流式 `L2` 角色事件。
+
+### 测试结果
+
+- `uv run pytest tests/decision/test_decision_service.py tests/decision/test_llm_strategy.py`
+- `uv run ruff check src/codemesh/decision tests/decision`
+- 结果：通过
+
+## 本轮推进：L2 角色树从旧脑暴角色迁移到目标产品角色（2026-04-19）
+
+### 本轮完成内容
+
+- `decision` 模块已经不再围绕 `strategist / scout / explorer / critic / decider` 组织主语义，而是正式切到：
+  - `product_strategist`
+  - `jtbd_analyst`
+  - `ux_flow_designer`
+  - `business_risk_analyst`
+  - `product_integrator`
+- 规则路径与 LLM 路径都已同步迁移，`ViewpointRole / PromptContractRole / ProductDocument` 合成逻辑也已一起收口。
+- 旧角色名仍保留为兼容别名，避免已有读面、历史状态或人工调用入口直接断裂。
+- Gate A Markdown、shell streaming 和组织蓝图现在都已经直接显示目标 `L2` 角色名。
+
+### 测试结果
+
+- `uv run pytest -q tests/decision/test_decision_service.py tests/decision/test_llm_strategy.py tests/integration/test_e2e_journey.py`
+- `uv run ruff check src/codemesh/decision src/codemesh/shell/streaming.py tests/decision/test_decision_service.py tests/decision/test_llm_strategy.py tests/integration/test_e2e_journey.py`
+- `XDG_CACHE_HOME=/tmp/codemesh-cache uv run mypy src/codemesh/decision`
+- 结果：通过
+
+## 本轮推进：运行时主线默认真实 AI，rule path 降级为显式测试模式（2026-04-19）
+
+### 本轮完成内容
+
+- `DecisionService` 新增 `allow_rule_fallback`，让调用方可以明确选择“LLM 失败时直接报错”还是“允许规则兜底”。
+- 运行时组合根已经默认按真实 AI 装配决策层，并关闭静默 fallback。
+- 这意味着产品主线上的 `strategist / scout / explorer / critic / decider` 现在都会走真实 AI；rule path 只保留给 pytest 和显式开发模式。
+
+### 测试结果
+
+- `uv run pytest -q tests/decision/test_decision_service.py tests/decision/test_llm_strategy.py tests/integration/test_e2e_journey.py`
+- `uv run ruff check src/codemesh/decision/service.py src/codemesh/decision/llm_strategy.py tests/decision/test_decision_service.py tests/decision/test_llm_strategy.py`
+- 结果：通过
+
+## 本轮推进：ProductDocument 正式落入决策主链（2026-04-19）
+
+### 本轮完成内容
+
+- 新增正式 `ProductDocument` 工件与 `ProductViewpoint` 结构，不再让 Gate A 只围绕 `brief + cards + option_memo` 这组散装中间态工作。
+- `DecisionBundle` 现在固定带 `product_document`，规则路径与 LLM 路径都会在 `mission_brief / cards / option_memo` 收敛后生成统一产品文档。
+- `ProductDocument` 当前先由已有决策工件合成，保证主工件先成立，再继续推进“全部真实 AI 调用”的下一步。
+- LLM / rule 两条决策实现都已同步，避免新工件只在单一路径出现。
+
+### 测试结果
+
+- `uv run pytest -q tests/decision/test_decision_service.py tests/decision/test_llm_strategy.py`
+- `uv run ruff check src/codemesh/decision/models.py src/codemesh/decision/service.py src/codemesh/decision/llm_strategy.py tests/decision/test_decision_service.py tests/decision/test_llm_strategy.py`
+- 结果：通过
+
+## 本轮推进：完整方案级角色输出与 system prompt（2026-03-29）
+
+### 本轮完成内容
+
+- `ViewpointCard` 从“短摘要卡片”升级为“完整方案级卡片”，保留旧字段兼容，同时新增：
+  - `position`
+  - `proposal`
+  - `implementation_path`
+  - `critical_analysis`
+  - `convergence_advice`
+  - `response_markdown`
+- `PromptContract` 新增 `system_prompt_template`，不再只是 schema 契约，也能直接作为角色 system prompt 读面。
+- `DecisionService` 新增 `get_system_prompt(role)`，支持按角色读取可复用 prompt。
+- `collect_viewpoints()` 已改成完整论证输出：
+  - 每个角色都会产出立场
+  - 完整方案
+  - 有序实现路径
+  - 风险批判
+  - 收束建议
+  - Markdown 版本的人类可读回复
+- revise 仍然保持“最新意见最高优先级，历史 revise 继续保留”的增量语义。
+
+### 测试结果
+
+- `uv run pytest tests/decision/test_decision_service.py -q`
+- 结果：通过。
+
+### 阶段性判断
+
+- `decision` 模块现在不再只是给机器看的薄卡片，它已经具备“可给模型复用的角色 prompt + 可给人直接审阅的完整角色结论”两层能力。
+
 ## 本轮推进：角色 Prompt Contract 协议层（2026-03-29）
 
 ### 本轮完成内容

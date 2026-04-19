@@ -1,16 +1,51 @@
 from __future__ import annotations
 
 import json
+import shlex
 from copy import deepcopy
 from dataclasses import dataclass
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from codemesh.api.cli import _run_resume, _run_start, main
 from codemesh.api.shell import InteractiveMissionShell
 from codemesh.app import build_runtime
+from codemesh.execution import StubExecutor
 from codemesh.missions import MissionControlError, MissionNotFoundError
+
+
+@pytest.fixture(autouse=True)
+def _patch_cli_runtime_builder_for_shell_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _build_runtime_with_stub(
+        *,
+        project_root: str,
+        state_root: str | None,
+        executor_command: str | None = None,
+        executor_protocol: str = "raw_request",
+    ):
+        resolved_project_root = Path(project_root).expanduser().resolve()
+        resolved_state_root = (
+            Path(state_root).expanduser().resolve()
+            if state_root is not None
+            else resolved_project_root / ".codemesh"
+        )
+        if executor_command is not None:
+            return build_runtime(
+                project_root=resolved_project_root,
+                state_root=resolved_state_root,
+                executor_command=tuple(shlex.split(executor_command)),
+                executor_protocol=executor_protocol,
+            )
+        return build_runtime(
+            project_root=resolved_project_root,
+            state_root=resolved_state_root,
+            executor=StubExecutor(),
+        )
+
+    monkeypatch.setattr("codemesh.api.cli._build_runtime", _build_runtime_with_stub)
 
 
 class _ShellRecoveryService:
@@ -143,6 +178,18 @@ class _ShellRecoveryService:
         return {"task_id": task_id, "result": "applied"}
 
     def get_task_interventions(self, mission_id: str) -> list[dict[str, object]]:
+        del mission_id
+        return []
+
+    def get_upward_review_chain(self, mission_id: str) -> dict[str, object]:
+        del mission_id
+        return {
+            "artifact_type": "upward_review_chain",
+            "overall_status": "blocked",
+            "layers": [{"layer_id": "L4", "status": "blocked"}],
+        }
+
+    def get_module_delivery_bundles(self, mission_id: str) -> list[dict[str, object]]:
         del mission_id
         return []
 
@@ -383,6 +430,7 @@ def test_interactive_shell_inspect_targets_lists_supported_selectors() -> None:
     output = _run_recovery_shell("inspect targets", "quit")
 
     assert '"selectors"' in output
+    assert '"module-delivery-bundles"' in output
     assert '"operations-diagnosis"' in output
     assert '"runtime-health"' in output
     assert '"runtime-layout"' in output
@@ -471,7 +519,14 @@ def test_interactive_resume_shell_can_inspect_gate_packet_and_brief(tmp_path, ca
     mission_id = json.loads(created_payload)["mission"]["mission_snapshot"]["mission_id"]
     stdout = StringIO()
     commands = iter(
-        ["inspect gate_packet", "inspect brief", "approve", "inspect repository_qa", "quit"]
+        [
+            "inspect gate_packet",
+            "inspect brief",
+            "approve",
+            "approve",
+            "inspect repository_qa",
+            "quit",
+        ]
     )
 
     resume_exit_code = _run_resume(
@@ -488,11 +543,8 @@ def test_interactive_resume_shell_can_inspect_gate_packet_and_brief(tmp_path, ca
     output = stdout.getvalue()
     assert '"gate": "gate_a"' in output
     assert '"artifact_type": "mission_brief"' in output
-    assert (
-        '"summary": "repository checks skipped because scoped paths contain no python files"'
-        in output
-    )
-    assert '"name": "repository_scope"' in output
+    assert '"summary": "repository checks passed (' in output
+    assert '"name": "python_file_line_limit"' in output
 
 
 def test_interactive_resume_shell_can_open_workspace_when_available(tmp_path, capsys) -> None:

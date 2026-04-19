@@ -1,5 +1,108 @@
 # PROCESS
 
+## 2026-04-19（StubExecutor 停止生成垃圾测试文件）
+
+- 这次修的不是测试表现，而是执行层的错误默认值：
+  - 旧 `StubExecutor` 只要合同把 `tests/` 放进 owned scope，就会自动写出 `def test_stub_execution_placeholder(): assert True`
+  - 结果就是仓库里不断长出 `test_*_mission_*` 垃圾文件，既污染 `git status`，也污染 pytest 收集面
+- 处理方式很直接：
+  - `StubExecutor` 现在只补测试目录骨架，不再物化任何占位测试文件
+  - 即使合同显式声明某个测试文件路径，也只创建父目录，不伪造测试内容
+- 这让 stub 重新回到它该有的位置：只为隔离单测提供最小脚手架，不假装“测试已经存在”。
+
+## Verification
+
+- `uv run pytest -q tests/execution/test_execution_service.py`
+- `uv run ruff check src/codemesh/execution/service.py tests/execution/test_execution_service.py`
+
+## 2026-04-19（StubExecutor 成功态默认补齐 PROCESS 交付证据）
+
+- 这轮没有放宽 `StubExecutor`，反而把它的成功语义继续收紧到测试隔离层也必须像真实交付：
+  - 若调用方没有显式传 `docs_updated`
+  - 成功态默认至少会回报 `TaskContract.execution_protocol.process_doc_path`
+- 原因很简单：`qa` 现在把 `PROCESS.md` 当成强制闭环证据，测试夹具也不能继续伪装成“只改代码就算成功”。
+
+## Verification
+
+- `uv run pytest -q tests/execution/test_execution_service.py tests/qa/test_qa_service.py tests/missions/test_mission_workflow.py`
+- 结果：通过
+
+## 2026-04-19（主线默认 fail-closed，不再隐式回退 StubExecutor）
+
+- execution 模块新增 `UnavailableExecutor`：
+  - 没有真实执行器时直接产出结构化 `blocked`
+  - `retry_directive=escalate`
+  - `blocked_reason` 会明确要求调用方配置 `executor` 或 `executor_command`
+- 这次没有再给 `StubExecutor` 扩权限，反而把它的职责压回测试隔离层：
+  - `StubExecutor` 仍然允许在孤立单测里显式使用
+  - 但 `MissionControl / MissionOrchestrator / MissionPipeline` 主链不再偷偷 fallback 到它
+- 这让 `T7` 里“默认不是 stub”第一次变成真实代码语义，而不是文档承诺。
+
+## Verification
+
+- `uv run pytest -q tests/execution/test_execution_service.py tests/missions/test_mission_control.py tests/missions/test_mission_pipeline.py tests/missions/test_persistence.py`
+- `uv run ruff check src/codemesh/execution src/codemesh/missions`
+- `XDG_CACHE_HOME=/tmp/codemesh-cache uv run mypy src/codemesh/execution src/codemesh/missions`
+
+## 2026-04-19（Codex prompt 显式消费结构化上下文合同）
+
+- `codex_adapter.build_codex_prompt()` 现在会把 `TaskContract.context_contract` 明确写进 prompt：
+  - `dependency_task_ids`
+  - `approved_artifact_refs`
+  - `peer chat context is forbidden`
+- 这一步不是改文案，而是把 execution worker 的允许上下文机械化：
+  - 不再默许“上个任务刚才聊过什么”
+  - 不再默许“看到 traceability 就自己猜哪些 artifact 可以读”
+- `parse_execution_envelope()` 维持原有兼容，但执行提示面已经切到显式合同语义。
+
+## Verification
+
+- `uv run pytest -q tests/execution/test_codex_adapter.py tests/execution/test_execution_service.py tests/api/test_contract_baseline.py`
+- `uv run ruff check src/codemesh/execution/codex_adapter.py tests/execution/test_codex_adapter.py tests/execution/test_execution_service.py tests/api/test_contract_baseline.py`
+- `XDG_CACHE_HOME=/tmp/codemesh-cache uv run mypy src/codemesh/execution/codex_adapter.py`
+
+## 2026-04-19（patch 生成收口到合同可见 scope）
+
+- workspace 缩域之后，旧 `write_task_patch()` 仍然按整仓库做 diff，这会把“没复制进 task workspace 的其他文件”误判成删除。
+- 结果不是小问题：
+  - `patch_changed_files` 会冒出越界路径；
+  - QA 会把这些假删除判成 `changed files escaped allowed scope`；
+  - 后续依赖任务被阻断，branch acceptance 也会被连带卡死。
+- 这轮把问题修回 execution 语义，而不是在 QA 里放宽围栏：
+  - `write_task_patch()` 新增 tracked scope 能力；
+  - workflow / pipeline 在生成 patch 时读取 workspace 元数据里的 `visible_paths`；
+  - patch 只覆盖合同可见路径，不再把缩域外文件当作删除。
+- 顺手把真实 git 仓库路径也补齐：
+  - `git worktree` 准备完成后，现在会立刻对 `visible_paths` 应用 sparse-checkout；
+  - 如果 sparse worktree 准备失败，会显式清理 worktree / branch，再回退到 copy 缩域，而不是继续把整仓暴露给原子节点。
+- 顺手收口一条 CLI 回归：
+  - 旧测试靠修改 `src/app.py` 验证 patch 落盘，但这本来就不在默认 contract scope 里；
+  - 现已改成修改 `src/codemesh/app/__init__.py`，让公共读面和真实执行围栏一致。
+
+## Verification
+
+- `uv run pytest -q tests/execution/test_patches.py tests/execution/test_workspace.py tests/missions/test_mission_workflow.py`
+- `uv run pytest -q tests/missions/test_mission_control.py`
+- `uv run pytest --import-mode=importlib -q tests/app/test_bootstrap.py tests/api/test_app.py tests/api/test_cli.py`
+- `uv run ruff check src/codemesh/execution src/codemesh/missions tests/execution/test_patches.py tests/execution/test_workspace.py tests/missions/test_mission_workflow.py tests/api/test_cli.py`
+- `XDG_CACHE_HOME=/tmp/codemesh-cache uv run mypy src/codemesh/execution src/codemesh/missions`
+
+## 2026-04-01（修正 StubExecutor 与 branch acceptance 契约错位）
+
+- 全测里真正挂掉的不是 CLI 命令分发，而是默认 `StubExecutor` 和 branch acceptance import smoke 的契约脱节：
+  - planner 默认会生成 `PYTHONPATH=src python3 -c "import codemesh.<module>"` 的分支烟测；
+  - 但旧 `StubExecutor` 只返回成功报告，不在 `codebase_root` 物化任何包骨架，导致空项目上的默认 happy path 永远卡死在 `executing`。
+- 这次没有在 CLI 层打补丁，也没有回退 branch acceptance 的真实验证，而是把问题修回执行器语义：
+  - 成功态 `StubExecutor` 现在会在 `codebase_root` 最小物化 `src/codemesh/__init__.py`、模块 `__init__.py`、测试占位文件，以及合同声明的 `README.md / PROCESS.md`。
+  - 这样 stub happy path 至少能满足它自己声称完成的最小包面，不再让 Gate B 烟测变成必败局。
+- 补齐回归测试，明确验证 stub 成功执行后会落出最小可导入包面。
+
+## Verification
+
+- `PYTHONPATH=src .venv/bin/pytest -q tests/execution/test_execution_service.py`
+- `PYTHONPATH=src .venv/bin/pytest -q tests/api/test_cli.py::test_cli_auto_command_surfaces_completed_payload_for_default_happy_path tests/api/test_cli.py::test_cli_drive_command_completes_when_gate_a_and_gate_b_are_approved tests/api/test_cli.py::test_cli_drive_command_prompts_through_gate_b_and_finishes_happy_path tests/api/test_cli.py::test_cli_create_and_gate_commands_resume_persisted_mission tests/api/test_shell.py::test_interactive_start_shell_advances_to_gate_b_pending_after_gate_a_approval`
+- `PYTHONPATH=src .venv/bin/pytest -q`
+
 ## 本轮推进：真实 Codex 适配器与 E2E 人工审批脚本（2026-03-29）
 
 ### 本轮完成内容

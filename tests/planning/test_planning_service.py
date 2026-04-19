@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
+from codemesh.decision import MissionBrief, OptionMemo, ProductDocument
 from codemesh.planning import (
     BranchAcceptance,
     ExecutionProtocol,
@@ -138,10 +139,23 @@ def test_build_contract_keeps_strong_typing() -> None:
     contract = service.build_contract(build_contract())
 
     assert contract.filesystem_scope.owned_paths == ("src/codemesh/app/",)
+    assert contract.context_contract.approved_artifact_refs == ("option_memo_v1.md",)
+    assert contract.context_contract.dependency_task_ids == ()
     assert contract.execution_protocol.process_doc_path == "src/codemesh/app/PROCESS.md"
     assert contract.merge_policy.strategy == MergeStrategy.TASK_BRANCH
     assert contract.plan_template is None
     assert contract.scope_description.startswith("Create the app package skeleton")
+
+
+def test_contract_rejects_undeclared_inputs() -> None:
+    with pytest.raises(ValidationError):
+        TaskContract.model_validate(
+            {
+                **build_contract().model_dump(mode="json"),
+                "depends_on": ("T-0",),
+                "inputs": ("ghost-context",),
+            }
+        )
 
 
 def test_select_template_picks_backend_crud_for_backend_requirements() -> None:
@@ -178,6 +192,7 @@ def test_build_foundation_plan_defaults_to_library_package_for_compatibility() -
         module="app",
         goal="bootstrap app module",
         acceptance_criteria=("tests pass",),
+        architecture_document_ref="architecture_document:mission-123",
     )
 
     assert len(tree.nodes) == 3
@@ -185,17 +200,104 @@ def test_build_foundation_plan_defaults_to_library_package_for_compatibility() -
     assert contracts[0].task_id == "mission-123-T1"
     assert contracts[0].plan_template == PlanTemplate.LIBRARY_PACKAGE
     assert contracts[1].depends_on == ("mission-123-T1",)
+    assert contracts[1].inputs == ("mission-123-T1",)
     assert contracts[1].template_reason is not None
+    assert contracts[0].traceability.mission_brief_ref == "mission_brief:mission-123"
+    assert contracts[1].traceability.mission_brief_ref == "mission_brief:mission-123"
+    assert contracts[0].traceability.option_memo_ref == "option_memo:mission-123"
+    assert contracts[1].context_contract.dependency_task_ids == ("mission-123-T1",)
+    assert (
+        contracts[0].traceability.architecture_document_ref
+        == "architecture_document:mission-123"
+    )
+    assert (
+        contracts[1].traceability.architecture_document_ref
+        == "architecture_document:mission-123"
+    )
+
+
+def test_build_architecture_document_returns_approved_blueprint() -> None:
+    service = PlanningService()
+    brief = MissionBrief(
+        goal="Build a user service",
+        in_scope=("app module", "api module"),
+        acceptance_criteria=("service boundary is approved",),
+        coding_profile={"language": "python", "runtime": "3.11"},
+    )
+    memo = OptionMemo(
+        recommended_option="service_first_contract_slice",
+        rationale="Prefer explicit service boundaries first.",
+        modules=("app", "api"),
+    )
+    product_document = ProductDocument(
+        title="Build a user service",
+        goal="Build a user service",
+        problem_statement="Converge the first approved slice.",
+        target_outcome="Approve one bounded service slice before execution.",
+        user_value="Keep the first delivery auditable and small.",
+        acceptance_criteria=("service boundary is approved",),
+        constraints=("no mock runtime mainline",),
+        recommended_option="service_first_contract_slice",
+        recommended_modules=("app", "api"),
+        decision_rationale="Prefer explicit service boundaries first.",
+    )
+
+    architecture_document = service.build_architecture_document(
+        product_document=product_document,
+        mission_brief=brief,
+        option_memo=memo,
+        modules=("app", "api"),
+        product_document_ref="product_document:mission-123",
+    )
+
+    assert architecture_document.artifact_type == "architecture_document"
+    assert architecture_document.goal == "Build a user service"
+    assert architecture_document.product_document_ref == "product_document:mission-123"
+    assert architecture_document.approved_product_modules == ("app", "api")
+    assert architecture_document.recommended_modules == ("app", "api")
+    assert architecture_document.module_responsibilities[0].module == "app"
+    assert architecture_document.interface_contracts[0].name == "product_to_architecture"
+    assert architecture_document.task_decomposition_rules
 
 
 def test_build_foundation_plan_supports_multiple_modules_with_library_template() -> None:
     service = PlanningService()
+    architecture_document = service.build_architecture_document(
+        product_document=ProductDocument(
+            title="Build a user service",
+            goal="Build a user service",
+            problem_statement="Converge the first approved slice.",
+            target_outcome="Approve one bounded service slice before execution.",
+            user_value="Keep the first delivery auditable and small.",
+            acceptance_criteria=("tests pass",),
+            constraints=("no mock runtime mainline",),
+            recommended_option="service_first_contract_slice",
+            recommended_modules=("app", "api"),
+            decision_rationale="Prefer explicit service boundaries first.",
+        ),
+        mission_brief=MissionBrief(
+            goal="Build a user service",
+            in_scope=("app module", "api module"),
+            acceptance_criteria=("tests pass",),
+            coding_profile={"language": "python", "runtime": "3.11"},
+        ),
+        option_memo=OptionMemo(
+            recommended_option="service_first_contract_slice",
+            rationale="Prefer explicit service boundaries first.",
+            modules=("app", "api"),
+        ),
+        modules=("app", "api"),
+        product_document_ref="product_document:mission-123",
+    )
 
     tree, contracts = service.build_foundation_plan(
         mission_id="mission-123",
         modules=("app", "api"),
         goal="bootstrap service modules",
         acceptance_criteria=("tests pass",),
+        product_document_ref="product_document:mission-123",
+        architecture_document=architecture_document,
+        architecture_document_ref="architecture_document:mission-123",
     )
 
     assert len(tree.nodes) == 6
@@ -209,11 +311,60 @@ def test_build_foundation_plan_supports_multiple_modules_with_library_template()
     ]
     assert contracts[2].task_id == "mission-123-T3"
     assert contracts[3].depends_on == ("mission-123-T3",)
+    assert contracts[0].traceability.product_document_ref == "product_document:mission-123"
+    assert "src/codemesh/api/" in contracts[0].filesystem_scope.forbidden_paths
+    assert "tests/api/" in contracts[0].filesystem_scope.forbidden_paths
+    assert contracts[1].filesystem_scope.owned_paths == (
+        "tests/app/",
+        "src/codemesh/app/PROCESS.md",
+        "src/codemesh/app/README.md",
+    )
     branch_nodes = [node for node in tree.nodes if node.node_type == TaskNodeType.BRANCH]
     assert len(branch_nodes) == 2
     assert branch_nodes[1].children == ("mission-123-T3", "mission-123-T4")
     assert branch_nodes[1].branch_acceptance is not None
     assert branch_nodes[1].branch_acceptance.scope == ("src/codemesh/api/", "tests/api/")
+
+
+def test_build_foundation_plan_rejects_modules_outside_approved_architecture() -> None:
+    service = PlanningService()
+    architecture_document = service.build_architecture_document(
+        product_document=ProductDocument(
+            title="Build an app service",
+            goal="Build an app service",
+            problem_statement="Converge the first approved slice.",
+            target_outcome="Approve one bounded app slice before execution.",
+            user_value="Keep the first delivery auditable and small.",
+            acceptance_criteria=("tests pass",),
+            constraints=("no mock runtime mainline",),
+            recommended_option="service_first_contract_slice",
+            recommended_modules=("app",),
+            decision_rationale="Prefer explicit app boundaries first.",
+        ),
+        mission_brief=MissionBrief(
+            goal="Build an app service",
+            in_scope=("app module",),
+            acceptance_criteria=("tests pass",),
+            coding_profile={"language": "python", "runtime": "3.11"},
+        ),
+        option_memo=OptionMemo(
+            recommended_option="service_first_contract_slice",
+            rationale="Prefer explicit app boundaries first.",
+            modules=("app",),
+        ),
+        modules=("app",),
+        product_document_ref="product_document:mission-123",
+    )
+
+    with pytest.raises(PlanningError, match="modules must be approved by architecture document"):
+        service.build_foundation_plan(
+            mission_id="mission-123",
+            module="api",
+            goal="bootstrap api module",
+            acceptance_criteria=("tests pass",),
+            architecture_document=architecture_document,
+            architecture_document_ref="architecture_document:mission-123",
+        )
 
 
 def test_build_foundation_plan_backend_crud_template_returns_three_contracts() -> None:

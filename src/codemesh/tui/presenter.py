@@ -5,27 +5,45 @@ import inspect
 import json
 import shlex
 from dataclasses import dataclass
+from io import StringIO
 from typing import Any, cast
 
-from codemesh.api.services import MissionApiService, invoke_task_intervention
+from rich.console import Console
+from rich.markdown import Markdown
+
+from codemesh.api.services import (
+    MissionApiService,
+    invoke_brainstorm_markdown,
+    invoke_gate_markdown,
+    invoke_task_intervention,
+)
 from codemesh.app import CodeMeshRuntime
 from codemesh.gates import GateAction, GateDecision, GateName
 from codemesh.missions import MissionArtifactError, MissionControlError, MissionControlService
+from codemesh.presentation import render_task_tree
 
 WORKSPACE_RECOVERY_ACTIONS = ("retry", "cleanup")
 INSPECT_SELECTORS = (
+    "organization-blueprint",
     "brief",
+    "goal-brief",
+    "product-document",
+    "architecture-document",
     "memo",
     "option-memo",
     "cards",
+    "brainstorm-markdown",
     "gate_packet",
+    "gate-markdown",
     "task_tree",
     "reports",
     "report <task_id>",
     "qa",
     "qa <task_id>",
     "repository-qa",
+    "module-delivery-bundles",
     "task-interventions",
+    "upward-review-chain",
     "runtime-health",
     "runtime-layout",
     "workspaces",
@@ -54,7 +72,7 @@ class TuiViewModel:
     current_gate: str | None
     sidebar_text: str
     main_title: str
-    main_text: str
+    main_text: object
     actions_text: str
 
 
@@ -311,7 +329,7 @@ class CodeMeshTuiPresenter:
             ]
         )
 
-    def _build_main_panel(self) -> tuple[str, str]:
+    def _build_main_panel(self) -> tuple[str, object]:
         if self.watch_mode:
             return (
                 "Timeline Watch",
@@ -322,7 +340,8 @@ class CodeMeshTuiPresenter:
             )
         inspect_args = self.focused_inspect_args or self._default_inspect_args()
         title, payload = self._resolve_inspect_payload(list(inspect_args))
-        return title, self._serialize(payload)
+        selector = inspect_args[0] if inspect_args else ""
+        return title, self._render_inspect_payload(selector, payload)
 
     def _default_inspect_args(self) -> tuple[str, ...]:
         record = self._service.get_mission(self.mission_id)
@@ -340,14 +359,15 @@ class CodeMeshTuiPresenter:
             return ("task_tree",)
         if mission.phase.value in {"governing", "completed"}:
             return ("proposals",)
-        return ("brief",)
+        return ("goal-brief",)
 
     def _build_actions_text(self) -> str:
         record = self._service.get_mission(self.mission_id)
         actions = [
             "status",
             "next",
-            "inspect brief",
+            "inspect goal-brief",
+            "inspect brainstorm-markdown",
             self._main_panel_command(),
             self._proposal_inspect_command(),
             "inspect repository-qa",
@@ -421,6 +441,7 @@ class CodeMeshTuiPresenter:
                         reason = "执行当前 gate 的允许动作"
                     actions.append((action.value, reason))
                 actions.append(("inspect gate_packet", "先看审批包证据，再做 Gate 决策"))
+                actions.append(("inspect gate-markdown", "直接阅读当前 Gate 的人类审阅文档"))
         else:
             if mission.phase.value in {"executing", "gate_b_pending"}:
                 actions.extend(
@@ -432,7 +453,7 @@ class CodeMeshTuiPresenter:
             elif mission.phase.value in {"governing", "completed"}:
                 actions.append(("inspect proposals", "复核治理提案与最终治理结论"))
             else:
-                actions.append(("inspect brief", "确认目标、边界和验收标准"))
+                actions.append(("inspect goal-brief", "确认目标文档、边界和验收标准"))
         if self._workspace_recovery_command_visible():
             actions.append(
                 (
@@ -462,7 +483,7 @@ class CodeMeshTuiPresenter:
         self.watch_mode = False
         self.watch_resume_inspect_args = None
         self.focused_inspect_args = tuple(args)
-        return self._serialize(payload)
+        return self._render_inspect_payload(args[0], payload)
 
     def _recover_workspace(self, args: list[str]) -> str:
         task_id = self._required_arg(
@@ -529,15 +550,47 @@ class CodeMeshTuiPresenter:
     def _resolve_inspect_payload(self, args: list[str]) -> tuple[str, Any]:
         selector = args[0].lower()
         payload: Any
-        if selector == "brief":
+        if selector in {
+            "organization-blueprint",
+            "organization_blueprint",
+            "organization",
+        }:
+            title = "Organization Blueprint"
+            payload = self._service.get_organization_blueprint()
+        elif selector == "brief":
             title = "Mission Brief"
             payload = self._service.get_brief(self.mission_id)
+        elif selector in {"goal-brief", "goal_brief", "goalbrief"}:
+            title = "Goal Brief"
+            payload = self._service.get_goal_brief(self.mission_id)
+        elif selector in {"product-document", "product_document", "productdocument"}:
+            title = "Product Document"
+            payload = self._service.get_product_document(self.mission_id)
+        elif selector in {
+            "architecture-document",
+            "architecture_document",
+            "architecturedocument",
+        }:
+            title = "Architecture Document"
+            payload = self._service.get_architecture_document(self.mission_id)
         elif selector in {"memo", "option-memo", "option_memo"}:
             title = "Option Memo"
             payload = self._service.get_option_memo(self.mission_id)
         elif selector == "cards":
             title = "Viewpoint Cards"
             payload = self._service.get_cards(self.mission_id)
+        elif selector in {
+            "brainstorm",
+            "brainstorm-markdown",
+            "brainstorm_markdown",
+            "brainstorm-md",
+            "brainstorm_md",
+        }:
+            title = "Brainstorm Markdown"
+            payload = invoke_brainstorm_markdown(
+                cast(MissionApiService, self._service),
+                self.mission_id,
+            )
         elif selector in {"gate", "gate-packet", "gate_packet"}:
             record = self._service.get_mission(self.mission_id)
             if record.mission_snapshot.current_gate is None:
@@ -546,6 +599,25 @@ class CodeMeshTuiPresenter:
             payload = self._service.get_gate_packet(
                 self.mission_id,
                 record.mission_snapshot.current_gate,
+            )
+        elif selector in {
+            "gate-markdown",
+            "gate_markdown",
+            "gate-md",
+            "gate_md",
+        }:
+            record = self._service.get_mission(self.mission_id)
+            current_gate = record.mission_snapshot.current_gate
+            if current_gate is None:
+                raise MissionControlError(
+                    "mission is not waiting on a gate; try 'inspect brainstorm-markdown' "
+                    "or run 'inspect targets' for supported selectors"
+                )
+            title = "Gate Markdown"
+            payload = invoke_gate_markdown(
+                cast(MissionApiService, self._service),
+                self.mission_id,
+                current_gate,
             )
         elif selector == "task_tree":
             title = "Task Tree"
@@ -575,9 +647,19 @@ class CodeMeshTuiPresenter:
         elif selector in {"repository_qa", "repository-qa", "repository_qa_report"}:
             title = "Repository QA"
             payload = self._service.get_repository_qa_report(self.mission_id)
+        elif selector in {
+            "module_delivery_bundles",
+            "module-delivery-bundles",
+            "module-bundles",
+        }:
+            title = "Module Delivery Bundles"
+            payload = self._service.get_module_delivery_bundles(self.mission_id)
         elif selector in {"task-interventions", "task_interventions", "interventions"}:
             title = "Task Interventions"
             payload = self._service.get_task_interventions(self.mission_id)
+        elif selector in {"upward-review-chain", "upward_review_chain", "review-chain"}:
+            title = "Upward Review Chain"
+            payload = self._service.get_upward_review_chain(self.mission_id)
         elif selector in {"runtime-health", "runtime_health"}:
             title = "Runtime Health"
             payload = self._service.get_runtime_health(self.mission_id)
@@ -839,7 +921,7 @@ class CodeMeshTuiPresenter:
         mapping = {
             "action-status": "status",
             "action-next": "next",
-            "action-inspect-brief": "inspect brief",
+            "action-inspect-brief": "inspect goal-brief",
             "action-inspect-gate": self._main_panel_command()
             if self._service.get_mission(self.mission_id).mission_snapshot.current_gate is not None
             else "status",
@@ -1126,7 +1208,57 @@ class CodeMeshTuiPresenter:
         return None
 
     def _serialize(self, value: Any) -> str:
+        if isinstance(value, str):
+            return value
         return json.dumps(self._to_payload(value), ensure_ascii=False, indent=2)
+
+    def _render_inspect_payload(self, selector: str, payload: Any) -> str:
+        normalized_selector = self._normalize_inspect_selector(selector)
+        if normalized_selector == "task-tree":
+            return self._render_task_tree_payload(payload)
+        if self._should_render_markdown(normalized_selector, payload):
+            return self._render_markdown_payload(payload)
+        return self._serialize(payload)
+
+    @staticmethod
+    def _normalize_inspect_selector(selector: str) -> str:
+        return selector.strip().lower().replace("_", "-")
+
+    def _should_render_markdown(self, selector: str, payload: Any) -> bool:
+        if not isinstance(payload, str):
+            return False
+        return selector in {"brainstorm", "brainstorm-markdown", "brainstorm-md"} or (
+            selector.startswith("gate")
+            and selector not in {"gate", "gate-packet"}
+        )
+
+    @staticmethod
+    def _render_markdown_payload(markdown_text: str) -> str:
+        capture = StringIO()
+        console = Console(
+            file=capture,
+            record=True,
+            width=100,
+            force_terminal=False,
+            color_system=None,
+        )
+        console.print(Markdown(markdown_text))
+        return console.export_text(styles=False).rstrip()
+
+    def _render_task_tree_payload(self, task_tree: Any) -> str:
+        return render_task_tree(
+            task_tree,
+            contracts=self._read_optional_payload("get_task_contracts"),
+            execution_reports=self._read_optional_payload("get_execution_reports"),
+            branch_acceptance_reports=self._read_optional_payload("get_branch_acceptance_reports"),
+            color=False,
+        )
+
+    def _read_optional_payload(self, method_name: str) -> Any:
+        reader = getattr(self._service, method_name, None)
+        if not callable(reader):
+            return ()
+        return reader(self.mission_id)
 
     @staticmethod
     def _to_payload(value: Any) -> Any:

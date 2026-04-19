@@ -1,5 +1,18 @@
 # PROCESS
 
+## 本轮推进：automatic send-back 接入标准 failure registry（2026-04-19）
+
+### 本轮完成内容
+
+- `MissionControlService` 现在会把非通过 `ModuleDeliveryBundle` 机械翻译成标准 `FailureRecord`。
+- 这些 failure 会进入 `governance_summary.failures`，并通过现有 `get_governance()/get_failure_registry()` 读面暴露出来。
+- 失败记录会同时挂上 `module_delivery_bundle` 与 `branch_acceptance_report` 的 `artifact_refs`，便于上层从统一失败模型回到具体证据。
+
+### 阶段性判断
+
+- governance 现在开始承接执行期的模块级打回结果，而不再只在最终 Gate C 才看 execution unresolved risks。
+- 但这仍然只是失败模型的上卷，不代表已经完成更高层的自动重排、自动重审或人工审批触发。
+
 ## 本轮推进：proposal_id 稳定化（2026-03-28）
 
 ### 本轮完成内容

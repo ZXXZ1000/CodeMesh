@@ -4,15 +4,18 @@ import os
 import re
 import shlex
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 from codemesh.execution import ExecutionReport, ExecutionStatus
-from codemesh.planning import TaskContract, TaskNode
+from codemesh.planning import TaskContract, TaskNode, TaskNodeType
 from codemesh.qa.models import (
     AcceptanceSummary,
     BranchAcceptanceReport,
     CheckResult,
     CheckStatus,
+    ModuleDeliveryBundle,
+    ModuleTaskDelivery,
     QAReport,
     QAStatus,
     RepositoryCheckConfig,
@@ -61,18 +64,24 @@ class QAService:
             )
 
         scope_check = self._evaluate_scope_compliance(contract, report)
+        process_doc_check = self._evaluate_process_doc_closure(contract, report)
         test_checks = tuple(
             CheckResult(name=test_target, status=CheckStatus.PASS, detail="declared test target")
             for test_target in contract.tests
         )
-        checks = (scope_check, *test_checks)
-        if scope_check.status == CheckStatus.FAIL:
+        checks = (scope_check, process_doc_check, *test_checks)
+        if scope_check.status == CheckStatus.FAIL or process_doc_check.status == CheckStatus.FAIL:
+            failed_check_names = ", ".join(
+                check.name
+                for check in (scope_check, process_doc_check)
+                if check.status == CheckStatus.FAIL
+            )
             return QAReport(
                 task_id=report.task_id,
                 status=QAStatus.FAIL,
                 summary=(
-                    f"qa rejected {report.task_id} because changed files "
-                    "escaped the task scope"
+                    f"qa rejected {report.task_id} because required delivery checks failed: "
+                    f"{failed_check_names}"
                 ),
                 checks=checks,
                 evidence=self._build_execution_evidence(report),
@@ -170,6 +179,175 @@ class QAService:
             blocked_reason=blocked_reason,
         )
 
+    def compose_module_delivery_bundle(
+        self,
+        *,
+        branch_node: TaskNode,
+        contracts_by_task_id: Mapping[str, TaskContract],
+        execution_reports_by_task_id: Mapping[str, ExecutionReport],
+        qa_reports_by_task_id: Mapping[str, QAReport],
+        branch_report: BranchAcceptanceReport,
+        contract_ids_by_task_id: Mapping[str, str] | None = None,
+        execution_report_ids_by_task_id: Mapping[str, str] | None = None,
+        qa_report_ids_by_task_id: Mapping[str, str] | None = None,
+        branch_acceptance_report_id: str | None = None,
+    ) -> ModuleDeliveryBundle:
+        if branch_node.node_type != TaskNodeType.BRANCH:
+            raise ValueError("module delivery bundles require a branch node")
+        if branch_report.branch_task_id != branch_node.task_id:
+            raise ValueError("branch acceptance report does not match the branch node")
+
+        contract_ids_by_task_id = contract_ids_by_task_id or {}
+        execution_report_ids_by_task_id = execution_report_ids_by_task_id or {}
+        qa_report_ids_by_task_id = qa_report_ids_by_task_id or {}
+
+        module_names: set[str] = set()
+        child_deliveries: list[ModuleTaskDelivery] = []
+        review_findings: list[str] = []
+        send_back_guidance: list[str] = []
+        failed_tasks: list[str] = []
+        blocked_tasks: list[str] = []
+        missing_evidence: list[str] = []
+
+        for child_task_id in branch_node.children:
+            contract = contracts_by_task_id.get(child_task_id)
+            if contract is None:
+                raise ValueError(
+                    f"branch {branch_node.task_id} is missing task contract {child_task_id}"
+                )
+            module_names.add(contract.module)
+            execution_report = execution_reports_by_task_id.get(child_task_id)
+            qa_report = qa_reports_by_task_id.get(child_task_id)
+            child_deliveries.append(
+                ModuleTaskDelivery(
+                    task_id=child_task_id,
+                    contract_id=contract_ids_by_task_id.get(child_task_id),
+                    execution_report_id=execution_report_ids_by_task_id.get(child_task_id),
+                    qa_report_id=qa_report_ids_by_task_id.get(child_task_id),
+                    execution_status=(
+                        execution_report.status if execution_report is not None else None
+                    ),
+                    qa_status=qa_report.status if qa_report is not None else None,
+                    execution_summary=(
+                        execution_report.summary if execution_report is not None else None
+                    ),
+                    qa_summary=qa_report.summary if qa_report is not None else None,
+                )
+            )
+            if execution_report is None:
+                missing_evidence.append(f"{child_task_id}:execution")
+                review_findings.append(f"missing execution report for {child_task_id}")
+            elif execution_report.status != ExecutionStatus.SUCCEEDED:
+                review_findings.append(
+                    f"execution for {child_task_id} ended with {execution_report.status.value}"
+                )
+                if execution_report.status == ExecutionStatus.BLOCKED:
+                    blocked_tasks.append(child_task_id)
+                else:
+                    failed_tasks.append(child_task_id)
+
+            if qa_report is None:
+                missing_evidence.append(f"{child_task_id}:qa")
+                review_findings.append(f"missing QA report for {child_task_id}")
+            elif qa_report.status != QAStatus.PASS:
+                review_findings.append(
+                    f"QA for {child_task_id} ended with {qa_report.status.value}"
+                )
+                if qa_report.status == QAStatus.BLOCKED:
+                    blocked_tasks.append(child_task_id)
+                else:
+                    failed_tasks.append(child_task_id)
+
+        module_name = next(iter(module_names))
+        if len(module_names) != 1:
+            review_findings.append(
+                "branch groups mixed child modules: " + ", ".join(sorted(module_names))
+            )
+
+        if branch_report.status != QAStatus.PASS:
+            review_findings.append(branch_report.summary)
+        if branch_report.blocked_reason:
+            review_findings.append(
+                f"branch acceptance blocked: {branch_report.blocked_reason}"
+            )
+        failed_checks = tuple(
+            check.name for check in branch_report.checks if check.status == CheckStatus.FAIL
+        )
+        blocked_checks = tuple(
+            check.name for check in branch_report.checks if check.status == CheckStatus.BLOCKED
+        )
+        if failed_checks:
+            review_findings.append(
+                "branch acceptance failed checks: " + ", ".join(failed_checks)
+            )
+        if blocked_checks:
+            review_findings.append(
+                "branch acceptance blocked checks: " + ", ".join(blocked_checks)
+            )
+
+        blocked_reason: str | None = None
+        if missing_evidence:
+            status = QAStatus.BLOCKED
+            blocked_reason = "missing child evidence: " + ", ".join(missing_evidence)
+            send_back_guidance.append(
+                "restore missing child execution/QA evidence before escalating this module"
+            )
+        elif blocked_tasks or branch_report.status == QAStatus.BLOCKED:
+            status = QAStatus.BLOCKED
+            blocked_reason = (
+                "module delivery is blocked because child or branch review is blocked"
+            )
+            if blocked_tasks:
+                send_back_guidance.append(
+                    "unblock child tasks and rerun delivery review: "
+                    + ", ".join(sorted(set(blocked_tasks)))
+                )
+            if branch_report.blocked_reason:
+                send_back_guidance.append(
+                    "fix branch acceptance command or environment: "
+                    + branch_report.blocked_reason
+                )
+        elif failed_tasks or branch_report.status == QAStatus.FAIL:
+            status = QAStatus.FAIL
+            if failed_tasks:
+                send_back_guidance.append(
+                    "revise failed child tasks and rerun module review: "
+                    + ", ".join(sorted(set(failed_tasks)))
+                )
+            if failed_checks:
+                send_back_guidance.append(
+                    "fix branch acceptance failures and regenerate the module bundle"
+                )
+        else:
+            status = QAStatus.PASS
+
+        if status == QAStatus.PASS:
+            summary = (
+                f"module delivery bundle accepted for {module_name} via {branch_node.task_id}"
+            )
+        elif status == QAStatus.BLOCKED:
+            summary = (
+                f"module delivery bundle blocked for {module_name} via {branch_node.task_id}"
+            )
+        else:
+            summary = (
+                f"module delivery bundle failed for {module_name} via {branch_node.task_id}"
+            )
+
+        return ModuleDeliveryBundle(
+            module=module_name,
+            branch_task_id=branch_node.task_id,
+            status=status,
+            summary=summary,
+            child_deliveries=tuple(child_deliveries),
+            branch_acceptance_report_id=branch_acceptance_report_id,
+            branch_acceptance_status=branch_report.status,
+            branch_acceptance_summary=branch_report.summary,
+            review_findings=tuple(dict.fromkeys(review_findings)),
+            send_back_guidance=tuple(dict.fromkeys(send_back_guidance)),
+            blocked_reason=blocked_reason,
+        )
+
     def run_repository_checks(
         self,
         *,
@@ -262,6 +440,24 @@ class QAService:
             name="filesystem_scope_compliance",
             status=CheckStatus.PASS,
             detail="all changed files stayed within owned paths or declared docs",
+        )
+
+    def _evaluate_process_doc_closure(
+        self,
+        contract: TaskContract,
+        report: ExecutionReport,
+    ) -> CheckResult:
+        process_doc_path = contract.execution_protocol.process_doc_path
+        if process_doc_path in report.docs_updated:
+            return CheckResult(
+                name="process_doc_updated",
+                status=CheckStatus.PASS,
+                detail=f"required process doc updated: {process_doc_path}",
+            )
+        return CheckResult(
+            name="process_doc_updated",
+            status=CheckStatus.FAIL,
+            detail=f"required process doc was not updated: {process_doc_path}",
         )
 
     def _build_execution_evidence(self, report: ExecutionReport) -> tuple[str, ...]:

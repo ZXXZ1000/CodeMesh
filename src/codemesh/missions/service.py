@@ -61,7 +61,7 @@ class MissionService:
     def start_planning(self, mission: Mission) -> Mission:
         return self._transition(
             mission,
-            allowed_phases={MissionPhase.GATE_A_PENDING, MissionPhase.PLANNING},
+            allowed_phases={MissionPhase.GATE_B_PENDING, MissionPhase.PLANNING},
             phase=MissionPhase.PLANNING,
             clear_gate=True,
         )
@@ -79,7 +79,7 @@ class MissionService:
         )
 
     def mark_delivery_ready(self, mission: Mission) -> Mission:
-        return self.open_gate(mission, GateName.GATE_B)
+        return self.open_gate(mission, GateName.GATE_C)
 
     def close_governance(self, mission: Mission) -> Mission:
         return self._transition(
@@ -87,6 +87,7 @@ class MissionService:
             allowed_phases={MissionPhase.GOVERNING},
             phase=MissionPhase.COMPLETED,
             status=MissionStatus.COMPLETED,
+            clear_gate=True,
         )
 
     def apply_gate_decision(self, mission: Mission, decision: GateDecision) -> Mission:
@@ -124,16 +125,16 @@ class MissionService:
     ) -> tuple[MissionPhase, MissionStatus, bool]:
         if decision.gate == GateName.GATE_A:
             if decision.action == GateAction.APPROVE:
-                return MissionPhase.PLANNING, MissionStatus.ACTIVE, True
+                return MissionPhase.ARCHITECTING, MissionStatus.ACTIVE, True
             if decision.action == GateAction.REVISE:
                 return MissionPhase.DECIDING, MissionStatus.ACTIVE, True
             return MissionPhase.REJECTED, MissionStatus.REJECTED, True
 
         if decision.gate == GateName.GATE_B:
             if decision.action == GateAction.APPROVE:
-                return MissionPhase.GOVERNING, MissionStatus.ACTIVE, True
+                return MissionPhase.PLANNING, MissionStatus.ACTIVE, True
             if decision.action == GateAction.REVISE:
-                return MissionPhase.EXECUTING, MissionStatus.ACTIVE, True
+                return MissionPhase.ARCHITECTING, MissionStatus.ACTIVE, True
             return MissionPhase.REJECTED, MissionStatus.REJECTED, True
 
         if decision.action == GateAction.REJECT:

@@ -12,11 +12,14 @@ from codemesh.api.schemas import WORKSPACE_RECOVERY_ACTIONS
 from codemesh.api.services import (
     MissionApiService,
     MissionServiceUnavailableError,
+    invoke_brainstorm_markdown,
+    invoke_gate_markdown,
     invoke_task_intervention,
     invoke_workspace_recovery,
 )
 from codemesh.api.shell import InteractiveMissionShell
 from codemesh.app import CodeMeshRuntime, ExecutorProtocol, build_runtime
+from codemesh.diagnostics import render_doctor_report, run_doctor
 from codemesh.execution import CodexCliExecutor, CommandCodexExecutor
 from codemesh.gates import GateAction, GateDecision, GateName
 from codemesh.missions import (
@@ -31,8 +34,13 @@ from codemesh.planning import PlanTemplate
 DEFAULT_STATE_DIRNAME = ".codemesh"
 PromptInput = Callable[[str], str]
 INSPECT_TARGETS = (
+    "organization-blueprint",
     "brief",
+    "goal-brief",
+    "product-document",
+    "architecture-document",
     "cards",
+    "brainstorm-markdown",
     "option-memo",
     "acceptance",
     "governance",
@@ -45,8 +53,10 @@ INSPECT_TARGETS = (
     "execution-reports",
     "qa-reports",
     "branch-acceptance-reports",
+    "module-delivery-bundles",
     "repository-qa-report",
     "task-interventions",
+    "upward-review-chain",
     "runtime-health",
     "runtime-layout",
     "workspaces",
@@ -56,6 +66,7 @@ INSPECT_TARGETS = (
     "operations-diagnosis",
     "operations-traces",
     "operation-trace-tree",
+    "gate-markdown",
     "patch",
 )
 PLAN_TEMPLATE_CHOICES = tuple(template.value for template in PlanTemplate)
@@ -109,6 +120,11 @@ def build_parser() -> argparse.ArgumentParser:
     tui_resume_parser.add_argument("mission_id")
     _add_runtime_root_arguments(tui_resume_parser)
     _add_executor_argument(tui_resume_parser)
+
+    subparsers.add_parser(
+        "doctor",
+        help="Run local CodeMesh environment diagnostics.",
+    )
 
     mission_parser = subparsers.add_parser("mission", help="Run mission workflows")
     mission_subparsers = mission_parser.add_subparsers(dest="mission_command", required=True)
@@ -372,6 +388,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             executor_command=args.executor_command,
             executor_protocol=args.executor_protocol,
         )
+    if args.command == "doctor":
+        return _run_environment_doctor()
     if args.command == "tui":
         if args.tui_command == "start":
             return _run_tui_start(
@@ -604,6 +622,7 @@ def _run_start(
         mission_id=record.mission_snapshot.mission_id,
         out=active_out,
         prompt_input=prompt_input,
+        show_entry_gate_prompt=True,
     )
     return shell.run()
 
@@ -681,6 +700,16 @@ def _run_tui_resume(
     )
     runtime.mission_control_service.get_mission(mission_id)
     return _launch_textual_ui(runtime=runtime, mission_id=mission_id)
+
+
+def _run_environment_doctor(
+    *,
+    out: TextIO | None = None,
+) -> int:
+    active_out = out or sys.stdout
+    report = run_doctor()
+    active_out.write(render_doctor_report(report))
+    return 1 if report.has_failures else 0
 
 
 def _run_create(
@@ -996,6 +1025,11 @@ def _run_inspect(
         if not str(normalized["content"]).endswith("\n"):
             active_out.write("\n")
         return 0
+    if target in {"brainstorm-markdown", "gate-markdown"}:
+        active_out.write(str(normalized))
+        if not str(normalized).endswith("\n"):
+            active_out.write("\n")
+        return 0
     active_out.write(json.dumps(normalized, ensure_ascii=False, indent=2))
     active_out.write("\n")
     return 0
@@ -1138,10 +1172,20 @@ def _resolve_inspect_payload(
     task_id: str | None,
     trace_id: str | None,
 ) -> Any:
+    if target == "organization-blueprint":
+        return service.get_organization_blueprint()
     if target == "brief":
         return service.get_brief(mission_id)
+    if target == "goal-brief":
+        return service.get_goal_brief(mission_id)
+    if target == "product-document":
+        return service.get_product_document(mission_id)
+    if target == "architecture-document":
+        return service.get_architecture_document(mission_id)
     if target == "cards":
         return service.get_cards(mission_id)
+    if target == "brainstorm-markdown":
+        return invoke_brainstorm_markdown(cast(MissionApiService, service), mission_id)
     if target == "option-memo":
         return service.get_option_memo(mission_id)
     if target == "acceptance":
@@ -1166,10 +1210,14 @@ def _resolve_inspect_payload(
         return service.get_qa_reports(mission_id)
     if target == "branch-acceptance-reports":
         return service.get_branch_acceptance_reports(mission_id)
+    if target == "module-delivery-bundles":
+        return service.get_module_delivery_bundles(mission_id)
     if target == "repository-qa-report":
         return service.get_repository_qa_report(mission_id)
     if target == "task-interventions":
         return service.get_task_interventions(mission_id)
+    if target == "upward-review-chain":
+        return service.get_upward_review_chain(mission_id)
     if target == "runtime-health":
         return service.get_runtime_health(mission_id)
     if target == "runtime-layout":
@@ -1190,6 +1238,18 @@ def _resolve_inspect_payload(
         if trace_id is None:
             raise SystemExit("inspect target 'operation-trace-tree' requires --trace-id")
         return service.get_operation_trace_tree(mission_id, trace_id)
+    if target == "gate-markdown":
+        record = service.get_mission(mission_id)
+        current_gate = record.mission_snapshot.current_gate
+        if current_gate is None:
+            raise SystemExit(
+                "inspect target 'gate-markdown' requires mission to be waiting on a gate"
+            )
+        return invoke_gate_markdown(
+            cast(MissionApiService, service),
+            mission_id,
+            current_gate,
+        )
     if target == "patch":
         if task_id is None:
             raise SystemExit("inspect target 'patch' requires --task-id")
@@ -1283,7 +1343,7 @@ def _build_mission_payload(runtime: CodeMeshRuntime, record: MissionRecord) -> d
     executor_name: str | None
     executor_protocol: ExecutorProtocol | None
     if runtime.default_executor is None:
-        executor_name = "stub"
+        executor_name = "disabled" if runtime.execution_mode == "disabled" else "unconfigured"
         executor_protocol = None
     elif isinstance(runtime.default_executor, CodexCliExecutor):
         executor_name = "external_command"
@@ -1309,6 +1369,7 @@ def _build_mission_payload(runtime: CodeMeshRuntime, record: MissionRecord) -> d
         },
         "mission": _to_payload(record),
         "brief": _to_payload(service.get_brief(mission_id)),
+        "goal_brief": _to_payload(service.get_goal_brief(mission_id)),
         "cards": _to_payload(service.get_cards(mission_id)),
         "option_memo": _to_payload(service.get_option_memo(mission_id)),
         "acceptance": _to_payload(service.get_acceptance(mission_id)),

@@ -1,5 +1,222 @@
 # PROCESS
 
+## 本轮推进：Gate B 读面去假阳性并公开双模块语义（2026-04-19）
+
+### 本轮完成内容
+
+- shell / API 读面不再把 `architecture_document.recommended_modules` 误写成唯一“批准模块”。
+- `architecture-document` / Gate B packet 现在会同时暴露：
+  - `approved_product_modules`
+  - `recommended_modules`
+- Gate B `summary` 与 Markdown 结论都改成从 `gate_b_checklist` 推导 readiness，不再硬编码 ready。
+
+### 测试结果
+
+- `uv run pytest tests/api/test_shell.py tests/api/test_app_missions.py`
+- `uv run ruff check src/codemesh/api/shell.py tests/api/test_shell.py tests/api/test_app_missions.py`
+- 结果：通过
+
+## 本轮推进：upward review chain 进入公开 API / CLI / shell / TUI（2026-04-19）
+
+### 本轮完成内容
+
+- API 新增 `GET /api/v1/missions/{mission_id}/upward-review-chain`。
+- CLI `mission inspect` 新增 `upward-review-chain` selector。
+- shell / TUI 也已同步补齐同名 inspect 读面。
+- 这意味着 `L4 / L3 / L2` 的机械重审结果已经不再只藏在 `MissionControlService` 内部，而是成为正式公开协议。
+
+### 测试结果
+
+- `uv run pytest -q tests/api/test_app_missions.py tests/api/test_cli.py tests/api/test_shell.py tests/tui/test_presenter.py`
+- `uv run ruff check src/codemesh/api src/codemesh/tui tests/api/test_app_missions.py tests/api/test_cli.py tests/api/test_shell.py tests/tui/test_presenter.py`
+- 结果：通过
+
+## 本轮推进：CLI runtime 读面不再把“未配置执行器”伪装成 stub（2026-04-19）
+
+### 本轮完成内容
+
+- CLI mission payload 的 `runtime.executor` 读面已经不再把 `default_executor is None` 标成 `stub`。
+- 当前语义改为：
+  - `external_command`
+  - `disabled`
+  - `unconfigured`
+- 这一步没有改 payload schema，但修掉了一个很糟糕的认知错误：以前只要没配执行器，CLI 就会暗示底层有 stub happy path；现在它会如实告诉调用方当前运行时根本没有真实执行器。
+
+### 测试结果
+
+- `uv run pytest -q tests/api/test_cli.py tests/api/test_shell.py tests/api/test_contract_baseline.py`
+- `uv run ruff check src/codemesh/api/cli.py tests/api/test_cli.py tests/api/test_shell.py tests/api/test_contract_baseline.py`
+- 结果：通过
+
+## 本轮推进：拆分超长 API 测试文件，清除 repository QA 行数阻塞（2026-04-19）
+
+### 本轮完成内容
+
+- 原先承载全部 API 路由断言的 `tests/api/test_app.py` 已拆成：
+  - `tests/api/test_app.py`（仅保留 `FakeMissionService / FakeRuntime` 支撑层）
+  - `tests/api/test_app_missions.py`
+  - `tests/api/test_app_workspace.py`
+  - `tests/api/test_app_governance.py`
+  - `tests/api/test_app_runtime.py`
+- 这次拆分直接消除了 `repository QA` 的 `python_file_line_limit` 失败源，不再让默认 happy path 因测试文件超长停在 `executing`。
+- API 测试边界现在也更清楚：基础 mission 读面、workspace/intervention、governance/operations、runtime/SSE 被分到独立文件，后续继续扩展时不需要再往单文件里硬塞。
+
+### 测试结果
+
+- `uv run pytest -q tests/api/test_app_missions.py tests/api/test_app_workspace.py tests/api/test_app_governance.py tests/api/test_app_runtime.py`
+- `uv run pytest -q tests/missions/test_mission_control.py tests/gates/test_gate_service.py`
+- `uv run pytest -q tests/qa/test_repository_checks.py tests/qa/test_qa_service.py`
+- `uv run ruff check tests/api/test_app.py tests/api/test_app_missions.py tests/api/test_app_workspace.py tests/api/test_app_governance.py tests/api/test_app_runtime.py`
+- 结果：通过
+
+### 阶段性判断
+
+- repository QA 的真实 blocker 已经清掉，当前默认链路不再因为测试文件行数上限失真。
+- 下一阶段不该再浪费在测试文件承载问题上，而应该继续推进 `failure-registry -> L4/L3/L2` 的机械消费链。
+
+## 本轮推进：L5 module bundle 与自动 send-back 进入公开 API 读面（2026-04-19）
+
+### 本轮完成内容
+
+- API 新增 `GET /api/v1/missions/{mission_id}/module-delivery-bundles`，把 `MissionControlService.get_module_delivery_bundles()` 正式暴露给 HTTP / CLI / shell / TUI。
+- `GET /api/v1/missions/{mission_id}/tasks/{task_id}` 的聚合详情现在会在 branch 节点上附带 `module_delivery_bundle`，避免调用方自己拼装 `branch_acceptance + child deliveries + task_interventions`。
+- `retry_with_guidance` 现在也被文档明确为 mission 级干预语义，而不只是 workspace retry 的别名。
+- `failure-registry` 现在也会承接 automatic send-back 生成的标准失败记录，API 调用方不再只能消费 bundle 私有结构。
+
+### 测试结果
+
+- `uv run pytest -q tests/api/test_app.py tests/api/test_cli.py tests/api/test_shell.py tests/tui/test_presenter.py`
+- 结果：通过
+
+### 阶段性判断
+
+- API 现在已经能把 `L5` 的模块审核结果和自动 send-back 上下文完整暴露出来。
+- 但它目前仍然只是读面与干预入口，尚未替上层节点自动做下一轮计划/验证动作。
+
+## 本轮推进：Gate B shell 读面对齐架构审批语义（2026-04-19）
+
+### 本轮完成内容
+
+- `InteractiveMissionShell` 的 Gate B 提示不再伪装成“执行完成 / 验收交付”。
+- 当前 Gate B 已改成真实架构审批停点，所以 shell 现在展示：
+  - `架构摘要`
+  - `架构审查清单`
+  - `Architecture Roles`
+  - `Gate B — 请审批架构`
+- 这一步把交互读面重新对齐到了当前 mission 状态机，避免人类在第二次 approve 时看到上一版的交付验收文案。
+
+### 测试结果
+
+- `uv run pytest -q tests/api/test_app.py tests/shell/test_streaming.py tests/tui/test_presenter.py tests/integration/test_e2e_journey.py`
+- `uv run ruff check src/codemesh/api/shell.py tests/api/test_app.py tests/shell/test_streaming.py tests/tui/test_presenter.py tests/integration/test_e2e_journey.py`
+- `XDG_CACHE_HOME=/tmp/codemesh-cache uv run mypy src/codemesh/api`
+- 结果：通过
+
+## 本轮推进：组织蓝图对外读面接入（2026-04-19）
+
+### 本轮完成内容
+
+- API 新增 `GET /meta/organization-blueprint`。
+- CLI `mission inspect` 新增 `organization-blueprint` selector。
+- shell / TUI 的 inspect selector 也已补齐 `organization-blueprint`。
+- 这样组织树、角色合同、审批链和当前 runtime gap 可以直接从系统里读，不需要再人工翻 README 验证。
+
+### 测试结果
+
+- `uv run pytest -q tests/api/test_app.py tests/api/test_cli.py tests/tui/test_presenter.py`
+- `uv run ruff check src/codemesh/api src/codemesh/tui tests/api/test_app.py tests/api/test_cli.py tests/tui/test_presenter.py`
+- 结果：通过
+
+## 本轮推进：ArchitectureDocument 对外读面接入（2026-04-19）
+
+### 本轮完成内容
+
+- API 新增 `GET /api/v1/missions/{mission_id}/architecture-document`。
+- CLI `mission inspect` 新增 `architecture-document` selector。
+- shell / TUI 的 inspect selector 也已补齐 `architecture-document`。
+- 这样第二层主工件不再只能藏在 mission 内部状态里，人和上层节点都能直接读取它。
+
+### 测试结果
+
+- `uv run pytest -q tests/api/test_app.py tests/api/test_cli.py tests/tui/test_presenter.py`
+- `uv run ruff check src/codemesh/api src/codemesh/tui tests/api/test_app.py tests/api/test_cli.py tests/tui/test_presenter.py`
+- 结果：通过
+
+## 本轮推进：ProductDocument 对外读面接入（2026-04-19）
+
+### 本轮完成内容
+
+- API 新增 `GET /api/v1/missions/{mission_id}/product-document`，让 Gate A 主工件可以单独读取，不必再从 gate packet 或 markdown 里拆。
+- CLI `mission inspect` 新增 `product-document` selector。
+- shell / TUI 的 inspect selector 也已补齐 `product-document`，主读面与内部工件命名保持一致。
+
+### 测试结果
+
+- `uv run pytest -q tests/api/test_app.py tests/api/test_cli.py tests/tui/test_presenter.py`
+- `uv run ruff check src/codemesh/api/services.py src/codemesh/api/app.py src/codemesh/api/cli.py src/codemesh/api/shell.py src/codemesh/tui/presenter.py tests/api/test_app.py tests/api/test_cli.py tests/tui/test_presenter.py`
+- 结果：通过
+
+## 本轮推进：Gate C 审批包对外文档收口（2026-04-17）
+
+### 本轮完成内容
+
+- `api` 模块 README 与项目级 API 文档已同步 Gate C 的正式协议形状。
+- `GET /api/v1/missions/{mission_id}/gates/{gate_name}` 现在在文档里明确说明：`gate_c` 对应 `GateCReviewPackage`，字段包含 `goal_brief / brief / acceptance / governance / decision_log / failure_registry / proposals`。
+- 文档同时明确 Gate C 的 Markdown 是动态渲染读面，不是单独持久化 artifact。
+
+### 测试结果
+
+- `uv run pytest tests/gates/test_gate_service.py tests/missions/test_mission_control.py tests/api/test_app.py tests/api/test_cli.py tests/integration/test_e2e_journey.py`
+- 结果：`137 passed`
+
+### 阶段性判断
+
+- API 对 Gate C 的对外说法现在和运行时行为对齐了，不再让调用方误以为它只是一个空的治理摘要壳。
+
+## 本轮推进：start 首屏自动弹出 Gate A 审批提示（2026-03-31）
+
+### 本轮完成内容
+
+- `InteractiveMissionShell` 新增受控的首屏 Gate 提示能力，但只由 `start` 入口开启，不影响 `resume` 的既有行为。
+- 当 mission 在 `Gate A` 等待审批时，shell 在首屏状态摘要后会直接输出审批块：
+  - 明确提示当前进入 `Gate A` 审批；
+  - 直接显示 markdown 审批报告路径；
+  - 明确列出 `approve / revise / reject` 三个下一步动作。
+- 报告路径不再要求用户自己推断：
+  - 优先根据 `artifact_refs.gate_a_markdown_id` 还原 docs 路径；
+  - 如果 `state_root` 位于 `project_root` 下，输出相对路径；
+  - 否则保留绝对路径，避免错误“美化”。
+
+### 测试结果
+
+- `UV_CACHE_DIR=/tmp/codemesh-uv-cache uv run ruff check src tests`
+- 结果：`All checks passed!`
+- `UV_CACHE_DIR=/tmp/codemesh-uv-cache uv run mypy src`
+- 结果：`Success: no issues found in 75 source files`
+- `PYTHONPATH=src uv run pytest -q tests/api/test_shell.py`
+- 结果：通过（33 passed）
+
+### 阶段性判断
+
+- `start` 现在不再把用户扔进一个“知道有 gate 但不知道下一步怎么做”的半成品壳层，而是把 Gate A 的审批动作、证据位置和下一步路径一次说清楚。
+
+## 本轮推进：Markdown inspect 读面（2026-03-29）
+
+### 本轮完成内容
+
+- shell `inspect` 新增 `brainstorm-markdown` 与 `gate-markdown` selector。
+- 这两个 selector 优先走 mission service 的 markdown 读面；service 未提供时，返回可读错误并提示 `inspect targets`。
+- 输出不再 JSON 字符串化，而是直接原样展示 markdown，方便 human in loop 审批时直接阅读。
+
+### 测试结果
+
+- `PYTHONPATH=src uv run pytest -q tests/api/test_shell.py`
+- 结果：通过
+
+### 阶段性判断
+
+- shell 现在已经能把“给机器看的 artifact”与“给人看的审阅文档”分成两条清晰读面，不再强迫用户从 JSON 里自己拼故事。
+
 ## 本轮推进：doctor 文本输出补齐真相源提示（2026-03-29）
 
 ### 本轮完成内容

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
+from typing import Any
 
 from codemesh.execution.codex_adapter import (
+    _invoke_codex,
     _path_matches_rule,
     _snapshot_rules,
     build_codex_prompt,
@@ -106,6 +109,8 @@ def test_build_codex_prompt_contains_scope_and_cycle() -> None:
 
     assert "Task ID: T-1" in prompt
     assert "Owned paths (writable):" in prompt
+    assert "Approved artifact refs:" in prompt
+    assert "- peer chat context is forbidden" in prompt
     assert "cycle: implement_test_document" in prompt
 
 
@@ -160,3 +165,64 @@ def test_snapshot_rules_tracks_create_modify_delete(tmp_path: Path) -> None:
 
     assert first != second
     assert second != third
+
+
+def test_invoke_codex_always_passes_model_flag(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    contract = build_contract()
+    envelope = parse_execution_envelope(
+        {
+            "task_id": "T-1",
+            "contract": contract.model_dump(mode="json"),
+            "mode": "build",
+            "codebase_root": str(tmp_path),
+        }
+    )
+    captured: dict[str, Any] = {}
+
+    def fake_run(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        command = args[0]
+        message_path = Path(command[command.index("--output-last-message") + 1])
+        message_path.write_text("done", encoding="utf-8")
+        captured["command"] = command
+        captured["input"] = kwargs["input"]
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    _invoke_codex(envelope, environment={})
+
+    assert captured["command"][:4] == ["codex", "exec", "--skip-git-repo-check", "--color"]
+    assert "--model" in captured["command"]
+    assert captured["command"][captured["command"].index("--model") + 1] == "gpt-5-codex"
+
+
+def test_invoke_codex_prefers_environment_model(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    contract = build_contract()
+    envelope = parse_execution_envelope(
+        {
+            "task_id": "T-1",
+            "contract": contract.model_dump(mode="json"),
+            "mode": "build",
+            "codebase_root": str(tmp_path),
+        }
+    )
+    captured: dict[str, Any] = {}
+
+    def fake_run(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        command = args[0]
+        message_path = Path(command[command.index("--output-last-message") + 1])
+        message_path.write_text("done", encoding="utf-8")
+        captured["command"] = command
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    _invoke_codex(envelope, environment={"CODEMESH_CODEX_MODEL": "gpt-custom"})
+
+    assert captured["command"][captured["command"].index("--model") + 1] == "gpt-custom"

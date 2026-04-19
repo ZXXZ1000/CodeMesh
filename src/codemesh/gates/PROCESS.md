@@ -1,5 +1,94 @@
 # PROCESS
 
+## 本轮推进：Gate A/B 审批包补入战略锚点与 OSS leverage 工件（2026-04-19）
+
+### 本轮完成内容
+
+- `GateAReviewPackage` 现在会携带：
+  - `strategic_intent`
+  - `strategic_cards`
+- `GateBReviewPackage` 现在会携带：
+  - `oss_leverage_memo`
+- Gate A Markdown 新增 `Strategic Anchor / Strategic Roles / Product Roles` 结构。
+- Gate B Markdown 新增 `OSS Leverage Memo` 结构。
+
+### 测试结果
+
+- `uv run pytest tests/gates/test_models.py tests/missions/test_mission_control.py`
+- `uv run ruff check src/codemesh/gates src/codemesh/missions/control.py`
+- 结果：通过
+
+## 本轮推进：Gate C 挂上 upward review chain（2026-04-19）
+
+### 本轮完成内容
+
+- `GateCReviewPackage` 现在新增 `upward_review_chain`。
+- Gate C Markdown 不再只展示治理 proposal 和 failure registry，还会把：
+  - `L4 verification`
+  - `L3 validation`
+  - `L2 validation`
+  的当前结论直接渲染出来。
+- 这一步把 Gate C 从“只看失败记录”推进成“能直接看到逐层回卷判断”。
+
+### 测试结果
+
+- `uv run pytest -q tests/missions/test_mission_control.py tests/api/test_cli.py`
+- `uv run ruff check src/codemesh/gates src/codemesh/missions/control.py`
+- 结果：通过
+
+## 本轮推进：Gate B 收口为架构审批包（2026-04-19）
+
+### 本轮完成内容
+
+- `GateBReviewPackage` 已从“交付证据包”改为“架构审批包”。
+- 当前 `Gate B` 正式字段包括：
+  - `product_document`
+  - `architecture_document`
+  - `goal_brief_preview`
+  - `cards`
+  - `gate_b_checklist`
+- checklist 也改为围绕架构质量收敛：
+  - product/architecture 对齐
+  - requirement coverage
+  - architecture risk assessment
+  - document completeness
+
+### 测试结果
+
+- `uv run pytest -q tests/gates/test_models.py tests/gates/test_gate_service.py tests/missions/test_mission_control.py`
+- `uv run ruff check src/codemesh/gates tests/gates`
+- 结果：通过
+
+## 本轮推进：Gate A 审批包补入 ProductDocument（2026-04-19）
+
+### 本轮完成内容
+
+- `GateAReviewPackage` 已新增 `product_document` 字段。
+- Gate A 现在允许“正式产品文档 + goal brief 投影 + 决策证据”并存，但主审批对象已经切到产品文档。
+- 这一步先把审批包结构收口，为后续 T2 的架构文档审批层留出对称位置。
+
+### 测试结果
+
+- `uv run pytest -q tests/gates/test_models.py tests/gates/test_gate_service.py`
+- 结果：通过
+
+## 本轮推进：Gate C 审批包与动态 Markdown 对齐（2026-04-17）
+
+### 本轮完成内容
+
+- `GateCReviewPackage` 已补齐正式字段：`goal_brief / brief / acceptance / governance / decision_log / failure_registry / proposals`。
+- `MissionControlService.get_gate_markdown()` 已支持 `GateName.GATE_C`，并基于当前治理读模型动态渲染 Gate C 页面。
+- Gate A / Gate B / Gate C 的 Markdown 阅读结构已经收敛到同一套骨架：`Goal Brief / Current Conclusion / Why / Main Risks / Evidence / Consequences`。
+
+### 测试结果
+
+- `uv run pytest tests/gates/test_gate_service.py tests/missions/test_mission_control.py tests/api/test_app.py tests/api/test_cli.py tests/integration/test_e2e_journey.py`
+- 结果：`137 passed`
+
+### 阶段性判断
+
+- Gate C 现在是正式读面，不再依赖临时 dict 拼接；但它的 Markdown 仍然是动态投影，不是独立持久化工件。
+
 ## 本轮推进：Gate B 结构化验收清单文档收口（2026-03-29）
 
 ### 本轮完成内容

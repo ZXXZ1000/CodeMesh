@@ -28,6 +28,7 @@
 - 从 unresolved risks 生成治理提案摘要
 - proposal 决策状态（pending / approved / rejected）
 - failure record 到 `execution_report / qa_report` 的 `artifact_refs` 追溯链
+- mission 执行期的 automatic send-back 现在也会被翻译成标准 failure record，供高层统一读取
 - proposal id 采用基于 `failure refs + unresolved risks` 推导的稳定内容 ID
 
 校验语义：

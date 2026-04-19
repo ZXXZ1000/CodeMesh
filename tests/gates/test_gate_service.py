@@ -2,7 +2,18 @@ from __future__ import annotations
 
 import pytest
 
-from codemesh.gates import GateAction, GateDecision, GateName, GateService, GateSnapshot, GateStatus
+from codemesh.decision import MissionBrief
+from codemesh.gates import (
+    GateAction,
+    GateCReviewPackage,
+    GateDecision,
+    GateName,
+    GateService,
+    GateSnapshot,
+    GateStatus,
+)
+from codemesh.governance import GovernanceSummary
+from codemesh.qa import AcceptanceSummary
 
 
 def test_open_gate_moves_snapshot_to_waiting() -> None:
@@ -41,6 +52,11 @@ def test_decide_rejects_mismatched_gate() -> None:
 def test_build_packet_preserves_traceability_and_allowed_actions() -> None:
     service = GateService()
     decision = GateDecision(gate=GateName.GATE_C, action=GateAction.APPROVE)
+    brief = MissionBrief(
+        goal="Build a user service",
+        acceptance_criteria=("it passes tests",),
+        coding_profile={"language": "python", "runtime": "3.11"},
+    )
     snapshot = service.snapshot_for_mission(
         gate=GateName.GATE_C,
         current_gate=GateName.GATE_C,
@@ -55,17 +71,18 @@ def test_build_packet_preserves_traceability_and_allowed_actions() -> None:
         summary="governance proposals are ready",
         artifact_refs={"mission_brief_id": "mission_brief:mission-001"},
         decision_history=(decision,),
-        review_package={
-            "governance": {"proposals": []},
-            "decision_log": (),
-            "failure_registry": (),
-            "proposals": (),
-        },
+        review_package=GateCReviewPackage(
+            goal_brief=brief.as_goal_brief(),
+            brief=brief,
+            acceptance=AcceptanceSummary(accepted=False),
+            governance=GovernanceSummary(),
+        ),
     )
 
     assert packet.allowed_actions == (GateAction.APPROVE, GateAction.REJECT)
     assert packet.artifact_refs["mission_brief_id"] == "mission_brief:mission-001"
     assert packet.decision_history[0].action == GateAction.APPROVE
+    assert packet.review_package.goal_brief.goal == "Build a user service"
 
 
 def test_snapshot_for_mission_marks_current_gate_waiting() -> None:

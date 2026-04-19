@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from codemesh.planning.models import (
+    ArchitectureDocument,
     BranchAcceptance,
     ExecutionProtocol,
     FilesystemScope,
@@ -21,6 +22,10 @@ def build_module_plan(
     goal: str,
     acceptance_criteria: tuple[str, ...],
     selection: PlanTemplateSelection,
+    product_document_ref: str | None = None,
+    goal_brief_ref: str | None = None,
+    architecture_document: ArchitectureDocument | None = None,
+    architecture_document_ref: str | None = None,
     branch_sequence: int,
     task_sequence: int,
 ) -> tuple[tuple[TaskNode, ...], tuple[TaskContract, ...], int]:
@@ -31,6 +36,10 @@ def build_module_plan(
             goal=goal,
             acceptance_criteria=acceptance_criteria,
             selection=selection,
+            product_document_ref=product_document_ref,
+            goal_brief_ref=goal_brief_ref,
+            architecture_document=architecture_document,
+            architecture_document_ref=architecture_document_ref,
             branch_sequence=branch_sequence,
             task_sequence=task_sequence,
         )
@@ -41,6 +50,10 @@ def build_module_plan(
             goal=goal,
             acceptance_criteria=acceptance_criteria,
             selection=selection,
+            product_document_ref=product_document_ref,
+            goal_brief_ref=goal_brief_ref,
+            architecture_document=architecture_document,
+            architecture_document_ref=architecture_document_ref,
             branch_sequence=branch_sequence,
             task_sequence=task_sequence,
         )
@@ -50,6 +63,10 @@ def build_module_plan(
         goal=goal,
         acceptance_criteria=acceptance_criteria,
         selection=selection,
+        product_document_ref=product_document_ref,
+        goal_brief_ref=goal_brief_ref,
+        architecture_document=architecture_document,
+        architecture_document_ref=architecture_document_ref,
         branch_sequence=branch_sequence,
         task_sequence=task_sequence,
     )
@@ -62,6 +79,10 @@ def _build_library_package_plan(
     goal: str,
     acceptance_criteria: tuple[str, ...],
     selection: PlanTemplateSelection,
+    product_document_ref: str | None = None,
+    goal_brief_ref: str | None = None,
+    architecture_document: ArchitectureDocument | None = None,
+    architecture_document_ref: str | None = None,
     branch_sequence: int,
     task_sequence: int,
 ) -> tuple[tuple[TaskNode, ...], tuple[TaskContract, ...], int]:
@@ -69,6 +90,7 @@ def _build_library_package_plan(
     verify_task_id = f"{mission_id}-T{task_sequence + 1}"
     branch_id = f"{mission_id}-B{branch_sequence}"
     paths = _module_paths(module_name)
+    forbidden_paths = _forbidden_paths(module_name, architecture_document)
     nodes = (
         TaskNode(
             task_id=bootstrap_task_id,
@@ -107,7 +129,11 @@ def _build_library_package_plan(
             acceptance=acceptance_criteria,
             owned_paths=(paths["source"],),
             readable_paths=("src/codemesh/shared/",),
+            forbidden_paths=forbidden_paths,
             decision_rationale=goal,
+            product_document_ref=product_document_ref,
+            goal_brief_ref=goal_brief_ref,
+            architecture_document_ref=architecture_document_ref,
         ),
         _contract(
             mission_id=mission_id,
@@ -126,9 +152,13 @@ def _build_library_package_plan(
             tests=(paths["tests"],),
             docs=(paths["process"], paths["readme"]),
             acceptance=acceptance_criteria,
-            owned_paths=(paths["tests"],),
+            owned_paths=(paths["tests"], paths["process"], paths["readme"]),
             readable_paths=(paths["source"], "src/codemesh/shared/"),
+            forbidden_paths=forbidden_paths,
             decision_rationale=f"verify package bootstrap result for {module_name}",
+            product_document_ref=product_document_ref,
+            goal_brief_ref=goal_brief_ref,
+            architecture_document_ref=architecture_document_ref,
         ),
     )
     return nodes, contracts, task_sequence + 2
@@ -141,6 +171,10 @@ def _build_backend_crud_plan(
     goal: str,
     acceptance_criteria: tuple[str, ...],
     selection: PlanTemplateSelection,
+    product_document_ref: str | None = None,
+    goal_brief_ref: str | None = None,
+    architecture_document: ArchitectureDocument | None = None,
+    architecture_document_ref: str | None = None,
     branch_sequence: int,
     task_sequence: int,
 ) -> tuple[tuple[TaskNode, ...], tuple[TaskContract, ...], int]:
@@ -149,6 +183,7 @@ def _build_backend_crud_plan(
     verify_task_id = f"{mission_id}-T{task_sequence + 2}"
     branch_id = f"{mission_id}-B{branch_sequence}"
     paths = _module_paths(module_name)
+    forbidden_paths = _forbidden_paths(module_name, architecture_document)
     nodes = (
         TaskNode(
             task_id=scaffold_task_id,
@@ -193,7 +228,11 @@ def _build_backend_crud_plan(
             acceptance=acceptance_criteria,
             owned_paths=(paths["source"],),
             readable_paths=("src/codemesh/shared/",),
+            forbidden_paths=forbidden_paths,
             decision_rationale=goal,
+            product_document_ref=product_document_ref,
+            goal_brief_ref=goal_brief_ref,
+            architecture_document_ref=architecture_document_ref,
         ),
         _contract(
             mission_id=mission_id,
@@ -214,7 +253,11 @@ def _build_backend_crud_plan(
             acceptance=acceptance_criteria,
             owned_paths=(paths["source"],),
             readable_paths=("src/codemesh/shared/",),
+            forbidden_paths=forbidden_paths,
             decision_rationale=f"complete CRUD implementation after scaffolding {module_name}",
+            product_document_ref=product_document_ref,
+            goal_brief_ref=goal_brief_ref,
+            architecture_document_ref=architecture_document_ref,
         ),
         _contract(
             mission_id=mission_id,
@@ -233,9 +276,13 @@ def _build_backend_crud_plan(
             tests=(paths["tests"],),
             docs=(paths["process"], paths["readme"]),
             acceptance=acceptance_criteria,
-            owned_paths=(paths["tests"],),
+            owned_paths=(paths["tests"], paths["process"], paths["readme"]),
             readable_paths=(paths["source"], "src/codemesh/shared/"),
+            forbidden_paths=forbidden_paths,
             decision_rationale=f"verify CRUD behavior for {module_name}",
+            product_document_ref=product_document_ref,
+            goal_brief_ref=goal_brief_ref,
+            architecture_document_ref=architecture_document_ref,
         ),
     )
     return nodes, contracts, task_sequence + 3
@@ -248,6 +295,10 @@ def _build_cli_tool_plan(
     goal: str,
     acceptance_criteria: tuple[str, ...],
     selection: PlanTemplateSelection,
+    product_document_ref: str | None = None,
+    goal_brief_ref: str | None = None,
+    architecture_document: ArchitectureDocument | None = None,
+    architecture_document_ref: str | None = None,
     branch_sequence: int,
     task_sequence: int,
 ) -> tuple[tuple[TaskNode, ...], tuple[TaskContract, ...], int]:
@@ -256,6 +307,7 @@ def _build_cli_tool_plan(
     verify_task_id = f"{mission_id}-T{task_sequence + 2}"
     branch_id = f"{mission_id}-B{branch_sequence}"
     paths = _module_paths(module_name)
+    forbidden_paths = _forbidden_paths(module_name, architecture_document)
     nodes = (
         TaskNode(
             task_id=bootstrap_task_id,
@@ -300,7 +352,11 @@ def _build_cli_tool_plan(
             acceptance=acceptance_criteria,
             owned_paths=(paths["source"],),
             readable_paths=("src/codemesh/shared/",),
+            forbidden_paths=forbidden_paths,
             decision_rationale=goal,
+            product_document_ref=product_document_ref,
+            goal_brief_ref=goal_brief_ref,
+            architecture_document_ref=architecture_document_ref,
         ),
         _contract(
             mission_id=mission_id,
@@ -321,7 +377,11 @@ def _build_cli_tool_plan(
             acceptance=acceptance_criteria,
             owned_paths=(paths["source"],),
             readable_paths=("src/codemesh/shared/",),
+            forbidden_paths=forbidden_paths,
             decision_rationale=f"wire command execution after bootstrap for {module_name}",
+            product_document_ref=product_document_ref,
+            goal_brief_ref=goal_brief_ref,
+            architecture_document_ref=architecture_document_ref,
         ),
         _contract(
             mission_id=mission_id,
@@ -340,9 +400,13 @@ def _build_cli_tool_plan(
             tests=(paths["tests"],),
             docs=(paths["process"], paths["readme"]),
             acceptance=acceptance_criteria,
-            owned_paths=(paths["tests"],),
+            owned_paths=(paths["tests"], paths["process"], paths["readme"]),
             readable_paths=(paths["source"], "src/codemesh/shared/"),
+            forbidden_paths=forbidden_paths,
             decision_rationale=f"verify CLI workflow for {module_name}",
+            product_document_ref=product_document_ref,
+            goal_brief_ref=goal_brief_ref,
+            architecture_document_ref=architecture_document_ref,
         ),
     )
     return nodes, contracts, task_sequence + 3
@@ -399,7 +463,11 @@ def _contract(
     acceptance: tuple[str, ...],
     owned_paths: tuple[str, ...],
     readable_paths: tuple[str, ...],
+    forbidden_paths: tuple[str, ...],
     decision_rationale: str,
+    product_document_ref: str | None = None,
+    goal_brief_ref: str | None = None,
+    architecture_document_ref: str | None = None,
     depends_on: tuple[str, ...] = (),
     inputs: tuple[str, ...] = (),
 ) -> TaskContract:
@@ -421,13 +489,34 @@ def _contract(
         filesystem_scope=FilesystemScope(
             owned_paths=owned_paths,
             readable_paths=readable_paths,
+            forbidden_paths=forbidden_paths,
         ),
         import_policy=ImportPolicy(),
         traceability=Traceability(
-            option_memo_ref=f"{mission_id}:option_memo",
+            option_memo_ref=f"option_memo:{mission_id}",
+            mission_brief_ref=f"mission_brief:{mission_id}",
+            product_document_ref=product_document_ref,
+            goal_brief_ref=goal_brief_ref,
+            architecture_document_ref=architecture_document_ref,
             architecture_module=module_name,
             acceptance_criteria_refs=acceptance,
             decision_rationale=decision_rationale,
         ),
         execution_protocol=ExecutionProtocol(process_doc_path=process_doc_path),
+    )
+
+
+def _forbidden_paths(
+    module_name: str,
+    architecture_document: ArchitectureDocument | None,
+) -> tuple[str, ...]:
+    if architecture_document is None:
+        return ()
+    return tuple(
+        dict.fromkeys(
+            path
+            for module in architecture_document.module_responsibilities
+            if module.module != module_name
+            for path in module.owned_paths
+        )
     )

@@ -28,6 +28,7 @@ from codemesh.execution.models import (
 )
 
 DEFAULT_CODEX_BIN = "codex"
+DEFAULT_CODEX_MODEL = "gpt-5-codex"
 DEFAULT_TEST_COMMAND = (sys.executable, "-m", "pytest", "-q")
 ENV_CODEX_BIN = "CODEMESH_CODEX_BIN"
 ENV_CODEX_MODEL = "CODEMESH_CODEX_MODEL"
@@ -83,6 +84,14 @@ def build_codex_prompt(envelope: CodexCliRequestEnvelope) -> str:
     docs = "\n".join(f"- {item}" for item in contract.docs) or "- (none)"
     inputs = "\n".join(f"- {item}" for item in contract.inputs) or "- (none)"
     outputs = "\n".join(f"- {item}" for item in contract.outputs) or "- (none)"
+    dependency_task_ids = (
+        "\n".join(f"- {item}" for item in contract.context_contract.dependency_task_ids)
+        or "- (none)"
+    )
+    approved_artifact_refs = (
+        "\n".join(f"- {item}" for item in contract.context_contract.approved_artifact_refs)
+        or "- (none)"
+    )
     owned = "\n".join(f"- {item}" for item in scope.owned_paths) or "- (none)"
     readable = "\n".join(f"- {item}" for item in scope.readable_paths) or "- (none)"
     forbidden = "\n".join(f"- {item}" for item in scope.forbidden_paths) or "- (none)"
@@ -110,6 +119,12 @@ def build_codex_prompt(envelope: CodexCliRequestEnvelope) -> str:
         f"Module: {contract.module}\n\n"
         "Inputs:\n"
         f"{inputs}\n\n"
+        "Structured Context Contract:\n"
+        "Dependency task ids:\n"
+        f"{dependency_task_ids}\n\n"
+        "Approved artifact refs:\n"
+        f"{approved_artifact_refs}\n\n"
+        "- peer chat context is forbidden\n\n"
         "Expected Outputs:\n"
         f"{outputs}\n\n"
         "Acceptance Criteria:\n"
@@ -314,7 +329,7 @@ def _invoke_codex(
         raise CodexAdapterError(f"codebase_root does not exist: {codebase_root}")
 
     codex_bin = environment.get(ENV_CODEX_BIN, DEFAULT_CODEX_BIN)
-    model = environment.get(ENV_CODEX_MODEL, "").strip()
+    model = _resolve_codex_model(environment)
     extra_flags = environment.get(ENV_CODEX_EXTRA_FLAGS, "").strip()
     unsafe_mode = environment.get(ENV_CODEX_UNSAFE, "").strip() == "1"
 
@@ -332,8 +347,7 @@ def _invoke_codex(
         "-C",
         str(codebase_root),
     ]
-    if model:
-        command.extend(["--model", model])
+    command.extend(["--model", model])
     if unsafe_mode:
         command.append("--dangerously-bypass-approvals-and-sandbox")
     else:
@@ -415,6 +429,13 @@ def _run_declared_tests(
             )
         )
     return tuple(outcomes)
+
+
+def _resolve_codex_model(environment: Mapping[str, str]) -> str:
+    configured = environment.get(ENV_CODEX_MODEL, "").strip()
+    if configured:
+        return configured
+    return DEFAULT_CODEX_MODEL
 
 
 def _resolve_test_command(target: str, *, codebase_root: Path) -> tuple[str, ...]:

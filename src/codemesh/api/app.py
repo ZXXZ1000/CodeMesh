@@ -49,6 +49,7 @@ PUBLIC_API = (
     "build_runtime",
     "MissionControlService",
     "DecisionService",
+    "OrganizationService",
     "PlanningService",
     "ExecutionService",
     "QAService",
@@ -73,6 +74,14 @@ def create_app(
     @app.get("/meta/public-api", response_model=PublicApiResponse)
     def public_api() -> PublicApiResponse:
         return PublicApiResponse(version=__version__, public_api=PUBLIC_API)
+
+    @app.get("/meta/organization-blueprint", response_model=ArtifactPayloadResponse)
+    def get_organization_blueprint(request: Request) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id="organization-blueprint",
+            payload=_coerce_payload(_invoke(service.get_organization_blueprint)),
+        )
 
     @app.post(
         "/api/v1/missions",
@@ -184,6 +193,38 @@ def create_app(
             payload=_coerce_payload(_invoke(lambda: service.get_brief(mission_id))),
         )
 
+    @app.get("/api/v1/missions/{mission_id}/goal-brief", response_model=ArtifactPayloadResponse)
+    def get_goal_brief(mission_id: str, request: Request) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(_invoke(lambda: service.get_goal_brief(mission_id))),
+        )
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/product-document",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_product_document(mission_id: str, request: Request) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(_invoke(lambda: service.get_product_document(mission_id))),
+        )
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/architecture-document",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_architecture_document(mission_id: str, request: Request) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(
+                _invoke(lambda: service.get_architecture_document(mission_id))
+            ),
+        )
+
     @app.get("/api/v1/missions/{mission_id}/cards", response_model=ArtifactPayloadResponse)
     def get_mission_cards(mission_id: str, request: Request) -> ArtifactPayloadResponse:
         service = _get_mission_service(request)
@@ -288,6 +329,9 @@ def create_app(
         branch_reports_payload = _coerce_payload(
             _invoke(lambda: service.get_branch_acceptance_reports(mission_id))
         )
+        module_bundles_payload = _coerce_payload(
+            _invoke(lambda: service.get_module_delivery_bundles(mission_id))
+        )
         interventions_payload = _coerce_payload(
             _invoke(lambda: service.get_task_interventions(mission_id))
         )
@@ -306,6 +350,11 @@ def create_app(
         qa_payload = _find_in_collection(qa_reports_payload, key="task_id", value=task_id)
         branch_payload = _find_in_collection(
             branch_reports_payload,
+            key="branch_task_id",
+            value=task_id,
+        )
+        module_bundle_payload = _find_in_collection(
+            module_bundles_payload,
             key="branch_task_id",
             value=task_id,
         )
@@ -328,6 +377,7 @@ def create_app(
             and workspace_payload is None
             and patch_payload is None
             and branch_payload is None
+            and module_bundle_payload is None
             and not intervention_items
         ):
             raise _not_found(
@@ -346,6 +396,7 @@ def create_app(
                 "execution_report": execution_payload,
                 "qa_report": qa_payload,
                 "branch_acceptance_report": branch_payload,
+                "module_delivery_bundle": module_bundle_payload,
                 "task_interventions": intervention_items,
                 "workspace": workspace_payload,
                 "patch": patch_payload,
@@ -385,6 +436,22 @@ def create_app(
         )
 
     @app.get(
+        "/api/v1/missions/{mission_id}/module-delivery-bundles",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_module_delivery_bundles(
+        mission_id: str,
+        request: Request,
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(
+                _invoke(lambda: service.get_module_delivery_bundles(mission_id))
+            ),
+        )
+
+    @app.get(
         "/api/v1/missions/{mission_id}/repository-qa-report",
         response_model=ArtifactPayloadResponse,
     )
@@ -413,6 +480,22 @@ def create_app(
             mission_id=mission_id,
             payload=_coerce_payload(
                 _invoke(lambda: service.get_task_interventions(mission_id))
+            ),
+        )
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/upward-review-chain",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_upward_review_chain(
+        mission_id: str,
+        request: Request,
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(
+                _invoke(lambda: service.get_upward_review_chain(mission_id))
             ),
         )
 

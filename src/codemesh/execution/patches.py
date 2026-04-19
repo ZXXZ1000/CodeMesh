@@ -21,6 +21,7 @@ def write_task_patch(
     patch_root: str | Path,
     mission_id: str,
     task_id: str,
+    tracked_paths: tuple[str, ...] | None = None,
 ) -> PatchSnapshot:
     resolved_project_root = Path(project_root).expanduser().resolve()
     resolved_workspace_root = Path(workspace_root).expanduser().resolve()
@@ -31,6 +32,7 @@ def write_task_patch(
     changed_files, patch_text = _build_patch_text(
         source_root=resolved_project_root,
         target_root=resolved_workspace_root,
+        tracked_paths=tracked_paths,
     )
     patch_path.write_text(patch_text, encoding="utf-8")
     return PatchSnapshot(
@@ -40,8 +42,19 @@ def write_task_patch(
     )
 
 
-def _build_patch_text(*, source_root: Path, target_root: Path) -> tuple[tuple[str, ...], str]:
-    relative_paths = sorted(_collect_relative_file_paths(source_root, target_root))
+def _build_patch_text(
+    *,
+    source_root: Path,
+    target_root: Path,
+    tracked_paths: tuple[str, ...] | None = None,
+) -> tuple[tuple[str, ...], str]:
+    relative_paths = sorted(
+        _collect_relative_file_paths(
+            source_root,
+            target_root,
+            tracked_paths=tracked_paths,
+        )
+    )
     changed_files: list[str] = []
     chunks: list[str] = []
 
@@ -65,7 +78,19 @@ def _build_patch_text(*, source_root: Path, target_root: Path) -> tuple[tuple[st
     return tuple(changed_files), "".join(chunks)
 
 
-def _collect_relative_file_paths(source_root: Path, target_root: Path) -> set[Path]:
+def _collect_relative_file_paths(
+    source_root: Path,
+    target_root: Path,
+    *,
+    tracked_paths: tuple[str, ...] | None = None,
+) -> set[Path]:
+    if tracked_paths:
+        return _collect_tracked_relative_file_paths(
+            source_root,
+            target_root,
+            tracked_paths=tracked_paths,
+        )
+
     paths: set[Path] = set()
     for base_root in (source_root, target_root):
         if not base_root.exists():
@@ -80,6 +105,35 @@ def _collect_relative_file_paths(source_root: Path, target_root: Path) -> set[Pa
     return paths
 
 
+def _collect_tracked_relative_file_paths(
+    source_root: Path,
+    target_root: Path,
+    *,
+    tracked_paths: tuple[str, ...],
+) -> set[Path]:
+    paths: set[Path] = set()
+    for tracked_path in _normalize_tracked_paths(tracked_paths):
+        relative_path = Path(tracked_path.rstrip("/"))
+        if not relative_path.parts:
+            continue
+        for base_root in (source_root, target_root):
+            candidate = base_root / relative_path
+            if candidate.is_file():
+                if not _should_ignore(relative_path):
+                    paths.add(relative_path)
+                continue
+            if not candidate.exists() or not candidate.is_dir():
+                continue
+            for nested_path in candidate.rglob("*"):
+                if not nested_path.is_file():
+                    continue
+                nested_relative_path = nested_path.relative_to(base_root)
+                if _should_ignore(nested_relative_path):
+                    continue
+                paths.add(nested_relative_path)
+    return paths
+
+
 def _read_text_or_none(path: Path) -> str:
     if not path.exists():
         return ""
@@ -91,6 +145,16 @@ def _read_text_or_none(path: Path) -> str:
 
 def _should_ignore(relative_path: Path) -> bool:
     return any(part in IGNORED_WORKSPACE_NAMES for part in relative_path.parts)
+
+
+def _normalize_tracked_paths(paths: tuple[str, ...]) -> tuple[str, ...]:
+    normalized: list[str] = []
+    for raw_path in paths:
+        stripped = raw_path.strip()
+        if not stripped:
+            continue
+        normalized.append(stripped)
+    return tuple(dict.fromkeys(normalized))
 
 
 __all__ = ["PatchSnapshot", "write_task_patch"]

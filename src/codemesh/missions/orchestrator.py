@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 from codemesh.artifacts import ArtifactEnvelope, ArtifactStore
-from codemesh.decision import DecisionBundle, DecisionService
-from codemesh.execution import CodexExecutor, ExecutionReport, StubExecutor
+from codemesh.decision import DecisionBundle, DecisionService, GoalBrief
+from codemesh.execution import CodexExecutor, ExecutionReport, UnavailableExecutor
 from codemesh.gates import GateAction, GateDecision, GateName
 from codemesh.governance import GovernanceService, GovernanceSummary
 from codemesh.missions.models import Mission, MissionSnapshot
 from codemesh.missions.service import MissionService
 from codemesh.missions.workflow import MissionWorkflowService, MissionWorkflowSummary
-from codemesh.planning import PlanningService
+from codemesh.planning import ArchitectureDocument, PlanningService
 from codemesh.qa import QAReport
 from codemesh.shared import StrictModel
 
@@ -57,6 +57,11 @@ class MissionOrchestrator:
         decision_bundle = self._decision_service.build_bundle(raw_request)
         mission = self._store_artifact(mission, "mission_brief", decision_bundle.mission_brief)
         mission = self._store_viewpoint_cards(mission, decision_bundle)
+        mission = self._store_artifact(
+            mission,
+            "product_document",
+            decision_bundle.product_document,
+        )
         mission = self._store_artifact(mission, "option_memo", decision_bundle.option_memo)
 
         mission = self._mission_service.open_gate(mission, GateName.GATE_A)
@@ -64,30 +69,61 @@ class MissionOrchestrator:
             mission,
             GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
         )
-
         planned_modules = (module,) if module is not None else decision_bundle.option_memo.modules
+        architecture_document = self._planning_service.build_architecture_document(
+            product_document=decision_bundle.product_document,
+            mission_brief=decision_bundle.mission_brief,
+            option_memo=decision_bundle.option_memo,
+            modules=planned_modules,
+            product_document_ref=f"product_document:{mission.mission_id}",
+        )
+        architecture_document_id = f"architecture_document:{mission.mission_id}"
+        mission = self._store_artifact_with_id(
+            mission,
+            architecture_document_id,
+            architecture_document,
+        )
+        goal_brief = self._build_goal_brief(
+            decision_bundle=decision_bundle,
+            architecture_document=architecture_document,
+        )
+        goal_brief_id = f"goal_brief:{mission.mission_id}"
+        mission = self._store_artifact_with_id(mission, goal_brief_id, goal_brief)
+        mission = self._mission_service.open_gate(mission, GateName.GATE_B)
+        mission = self._mission_service.apply_gate_decision(
+            mission,
+            GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
+        )
+
         planned = self._workflow_service.plan_foundation(
             mission,
             modules=planned_modules,
-            goal=decision_bundle.option_memo.rationale,
-            acceptance_criteria=decision_bundle.mission_brief.acceptance_criteria,
+            goal=goal_brief.goal,
+            acceptance_criteria=goal_brief.acceptance_criteria,
+            product_document_ref=f"product_document:{mission.mission_id}",
+            goal_brief_ref=goal_brief_id,
+            architecture_document=architecture_document,
+            architecture_document_ref=architecture_document_id,
         )
         workflow_summary = self._workflow_service.execute_foundation(
             planned.mission,
             contracts=planned.contracts,
-            executor=executor or StubExecutor(),
+            executor=executor
+            or UnavailableExecutor(
+                reason=(
+                    "no real executor configured for minimal flow; pass executor "
+                    "or executor_command explicitly"
+                )
+            ),
         )
         if not workflow_summary.ready_for_gate_b:
             raise MissionOrchestrationError(
-                "minimal flow did not produce a Gate B ready execution set"
+                "minimal flow did not produce a governance-ready execution set"
             )
 
         execution_report = self._read_execution_report(workflow_summary.execution_report_ids[0])
         qa_report = self._read_qa_report(workflow_summary.qa_report_ids[0])
-        mission = self._mission_service.apply_gate_decision(
-            workflow_summary.mission,
-            GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
-        )
+        mission = workflow_summary.mission
 
         decision_entry = self._governance_service.record_decision(
             mission_id=mission.mission_id,
@@ -95,6 +131,9 @@ class MissionOrchestrator:
             artifact_refs=(
                 f"mission_brief:{mission.mission_id}",
                 f"viewpoint_cards:{mission.mission_id}",
+                f"product_document:{mission.mission_id}",
+                architecture_document_id,
+                goal_brief_id,
                 f"option_memo:{mission.mission_id}",
                 *planned.task_contract_ids,
                 *workflow_summary.execution_report_ids,
@@ -114,6 +153,58 @@ class MissionOrchestrator:
             execution_report=execution_report,
             qa_report=qa_report,
             governance_summary=governance_summary,
+        )
+
+    def _store_artifact_with_id(
+        self,
+        mission: Mission,
+        artifact_id: str,
+        model: StrictModel,
+    ) -> Mission:
+        envelope = ArtifactEnvelope.from_model(
+            artifact_id,
+            model,
+            produced_by="orchestrator",
+        )
+        self._artifact_store.put(envelope)
+        return self._mission_service.attach_artifact(mission, artifact_id)
+
+    def _build_goal_brief(
+        self,
+        *,
+        decision_bundle: DecisionBundle,
+        architecture_document: ArchitectureDocument,
+    ) -> GoalBrief:
+        brief = decision_bundle.mission_brief
+        product_document = decision_bundle.product_document
+        risk_boundaries = tuple(
+            dict.fromkeys(
+                (
+                    *brief.risk_boundaries,
+                    *product_document.key_risks,
+                    *architecture_document.implementation_constraints,
+                    *(rule.rule for rule in architecture_document.boundary_rules),
+                )
+            )
+        )
+        in_scope = tuple(
+            dict.fromkeys(
+                (
+                    *product_document.in_scope,
+                    *(
+                        f"approved module: {module}"
+                        for module in architecture_document.recommended_modules
+                    ),
+                )
+            )
+        )
+        return GoalBrief(
+            goal=product_document.goal,
+            in_scope=in_scope,
+            out_of_scope=product_document.out_of_scope,
+            acceptance_criteria=product_document.acceptance_criteria,
+            risk_boundaries=risk_boundaries,
+            coding_profile=brief.coding_profile,
         )
 
     def _store_artifact(self, mission: Mission, prefix: str, model: StrictModel) -> Mission:

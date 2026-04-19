@@ -13,7 +13,7 @@ from codemesh.qa import QAService
 
 
 def test_mission_pipeline_runs_demo_flow_end_to_end() -> None:
-    runtime = build_runtime()
+    runtime = build_runtime(executor=StubExecutor())
 
     result = runtime.mission_pipeline.run_demo("Build a user service")
 

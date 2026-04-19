@@ -15,7 +15,38 @@ from codemesh.api.cli import (
     _run_drive,
     main,
 )
+from codemesh.app import build_runtime
+from codemesh.execution import StubExecutor
 from codemesh.missions import MissionControlError, MissionNotFoundError
+
+
+@pytest.fixture(autouse=True)
+def _patch_cli_runtime_builder_for_isolated_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _build_runtime_with_stub(
+        *,
+        project_root: str,
+        state_root: str | None,
+        executor_command: str | None = None,
+        executor_protocol: str = "raw_request",
+    ):
+        resolved_project_root, resolved_state_root = _resolve_runtime_roots(
+            project_root=project_root,
+            state_root=state_root,
+        )
+        if executor_command is not None:
+            return build_runtime(
+                project_root=resolved_project_root,
+                state_root=resolved_state_root,
+                executor_command=tuple(_resolve_executor_command(executor_command) or ()),
+                executor_protocol=executor_protocol,
+            )
+        return build_runtime(
+            project_root=resolved_project_root,
+            state_root=resolved_state_root,
+            executor=StubExecutor(),
+        )
+
+    monkeypatch.setattr("codemesh.api.cli._build_runtime", _build_runtime_with_stub)
 
 
 class _RecoveryService:
@@ -111,6 +142,32 @@ class _RecoveryService:
         return {"task_id": task_id, "result": "applied"}
 
     def get_task_interventions(self, mission_id: str) -> list[dict[str, object]]:
+        del mission_id
+        return []
+
+    def get_upward_review_chain(self, mission_id: str) -> dict[str, object]:
+        del mission_id
+        return {
+            "artifact_type": "upward_review_chain",
+            "version": 1,
+            "overall_status": "blocked",
+            "overall_summary": "upward review chain is blocked on module send-back evidence",
+            "blocking_layer_ids": ["L4", "L3", "L2"],
+            "layers": [
+                {
+                    "layer_id": "L4",
+                    "role": "Planning/Contract Layer",
+                    "review_kind": "verification",
+                    "status": "blocked",
+                    "summary": "planning verification is blocked",
+                    "evidence": ["module delivery bundles reviewed: 1 (pass=0, fail=0, blocked=1)"],
+                    "guidance": ["rerun the affected module bundle"],
+                    "artifact_refs": ["mission-001:module_delivery_bundle:B-1"],
+                }
+            ],
+        }
+
+    def get_module_delivery_bundles(self, mission_id: str) -> list[dict[str, object]]:
         del mission_id
         return []
 
@@ -287,7 +344,8 @@ def test_cli_auto_command_surfaces_completed_payload_for_default_happy_path(
     assert payload["execution_reports"][0]["patch_path"] == str(
         expected_patch_path
     )
-    assert payload["execution_reports"][0]["patch_empty"] is True
+    assert payload["execution_reports"][0]["patch_empty"] is False
+    assert payload["execution_reports"][0]["patch_changed_files"]
 
 
 def test_cli_start_command_parses_and_forwards_plan_template(
@@ -806,12 +864,29 @@ def test_cli_create_and_gate_preserve_module_override(tmp_path, capsys) -> None:
         ]
     )
     gate_a_payload = json.loads(capsys.readouterr().out)
+    gate_b_exit_code = main(
+        [
+            "mission",
+            "gate",
+            mission_id,
+            "gate_b",
+            "approve",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    gate_b_payload = json.loads(capsys.readouterr().out)
 
     assert create_exit_code == 0
     assert gate_a_exit_code == 0
+    assert gate_b_exit_code == 0
     assert created_payload["mission"]["planning_modules"] == ["qa"]
-    assert [contract["module"] for contract in gate_a_payload["task_contracts"]] == ["qa", "qa"]
-    assert len(gate_a_payload["branch_acceptance_reports"]) == 1
+    assert gate_a_payload["mission"]["planning_modules"] == ["qa"]
+    assert [contract["module"] for contract in gate_b_payload["task_contracts"]] == ["qa", "qa"]
+    assert len(gate_b_payload["branch_acceptance_reports"]) == 1
 
 
 def test_cli_create_and_gate_preserve_modules_override(tmp_path, capsys) -> None:
@@ -852,17 +927,34 @@ def test_cli_create_and_gate_preserve_modules_override(tmp_path, capsys) -> None
         ]
     )
     gate_a_payload = json.loads(capsys.readouterr().out)
+    gate_b_exit_code = main(
+        [
+            "mission",
+            "gate",
+            mission_id,
+            "gate_b",
+            "approve",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    gate_b_payload = json.loads(capsys.readouterr().out)
 
     assert create_exit_code == 0
     assert gate_a_exit_code == 0
+    assert gate_b_exit_code == 0
     assert created_payload["mission"]["planning_modules"] == ["app", "api"]
-    assert [contract["module"] for contract in gate_a_payload["task_contracts"]] == [
+    assert gate_a_payload["mission"]["planning_modules"] == ["app", "api"]
+    assert [contract["module"] for contract in gate_b_payload["task_contracts"]] == [
         "app",
         "app",
         "api",
         "api",
     ]
-    assert len(gate_a_payload["branch_acceptance_reports"]) == 2
+    assert len(gate_b_payload["branch_acceptance_reports"]) == 2
 
 
 def test_cli_gate_revise_rebuilds_decision_bundle(tmp_path, capsys) -> None:
@@ -948,6 +1040,9 @@ def test_cli_gate_package_command_reads_unified_review_payload(tmp_path, capsys)
     assert create_exit_code == 0
     assert packet_exit_code == 0
     assert packet_payload["gate"] == "gate_a"
+    assert packet_payload["review_package"]["product_document"]["artifact_type"] == (
+        "product_document"
+    )
     assert packet_payload["review_package"]["brief"]["goal"] == "Build a user service"
     assert packet_payload["artifact_refs"]["mission_brief_id"].startswith("mission_brief:")
 
@@ -993,6 +1088,150 @@ def test_cli_inspect_command_reads_named_artifact_payload(tmp_path, capsys) -> N
     assert inspect_payload["goal"] == "Build a user service"
 
 
+def test_cli_inspect_command_reads_organization_blueprint_payload(tmp_path, capsys) -> None:
+    state_root = str(tmp_path / "codemesh-state")
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+
+    create_exit_code = main(
+        [
+            "mission",
+            "create",
+            "Build a user service",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    created_payload = json.loads(capsys.readouterr().out)
+    mission_id = created_payload["mission"]["mission_snapshot"]["mission_id"]
+
+    inspect_exit_code = main(
+        [
+            "mission",
+            "inspect",
+            mission_id,
+            "organization-blueprint",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    inspect_payload = json.loads(capsys.readouterr().out)
+
+    assert create_exit_code == 0
+    assert inspect_exit_code == 0
+    assert inspect_payload["artifact_type"] == "organization_blueprint"
+    assert inspect_payload["identity"] == "CodeMesh Builder"
+    assert inspect_payload["layers"][0]["layer_id"] == "H0"
+
+
+def test_cli_inspect_command_reads_product_document_payload(tmp_path, capsys) -> None:
+    state_root = str(tmp_path / "codemesh-state")
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+
+    create_exit_code = main(
+        [
+            "mission",
+            "create",
+            "Build a user service",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    created_payload = json.loads(capsys.readouterr().out)
+    mission_id = created_payload["mission"]["mission_snapshot"]["mission_id"]
+
+    inspect_exit_code = main(
+        [
+            "mission",
+            "inspect",
+            mission_id,
+            "product-document",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    inspect_payload = json.loads(capsys.readouterr().out)
+
+    assert create_exit_code == 0
+    assert inspect_exit_code == 0
+    assert inspect_payload["artifact_type"] == "product_document"
+    assert inspect_payload["goal"] == "Build a user service"
+    assert inspect_payload["recommended_option"]
+
+
+def test_cli_inspect_command_reads_architecture_document_payload(tmp_path, capsys) -> None:
+    state_root = str(tmp_path / "codemesh-state")
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+
+    create_exit_code = main(
+        [
+            "mission",
+            "create",
+            "Build a user service",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    created_payload = json.loads(capsys.readouterr().out)
+    mission_id = created_payload["mission"]["mission_snapshot"]["mission_id"]
+
+    approve_exit_code = main(
+        [
+            "mission",
+            "gate",
+            mission_id,
+            "gate_a",
+            "approve",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    assert approve_exit_code == 0
+    capsys.readouterr()
+
+    inspect_exit_code = main(
+        [
+            "mission",
+            "inspect",
+            mission_id,
+            "architecture-document",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    inspect_payload = json.loads(capsys.readouterr().out)
+
+    assert create_exit_code == 0
+    assert inspect_exit_code == 0
+    assert inspect_payload["artifact_type"] == "architecture_document"
+    assert inspect_payload["goal"] == "Build a user service"
+    assert inspect_payload["product_document_ref"] == f"product_document:{mission_id}"
+    assert inspect_payload["module_responsibilities"]
+
+
 def test_cli_inspect_command_reads_task_interventions_payload(tmp_path, capsys) -> None:
     state_root = str(tmp_path / "codemesh-state")
     project_root = tmp_path / "project"
@@ -1031,6 +1270,123 @@ def test_cli_inspect_command_reads_task_interventions_payload(tmp_path, capsys) 
     assert create_exit_code == 0
     assert inspect_exit_code == 0
     assert inspect_payload == []
+
+
+def test_cli_inspect_command_reads_module_delivery_bundle_payloads(tmp_path, capsys) -> None:
+    state_root = str(tmp_path / "codemesh-state")
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+
+    create_exit_code = main(
+        [
+            "mission",
+            "create",
+            "Build a user service",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    created_payload = json.loads(capsys.readouterr().out)
+    mission_id = created_payload["mission"]["mission_snapshot"]["mission_id"]
+
+    approve_gate_a_exit_code = main(
+        [
+            "mission",
+            "gate",
+            mission_id,
+            "gate_a",
+            "approve",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    assert approve_gate_a_exit_code == 0
+    capsys.readouterr()
+
+    approve_gate_b_exit_code = main(
+        [
+            "mission",
+            "gate",
+            mission_id,
+            "gate_b",
+            "approve",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    assert approve_gate_b_exit_code == 0
+    capsys.readouterr()
+
+    inspect_exit_code = main(
+        [
+            "mission",
+            "inspect",
+            mission_id,
+            "module-delivery-bundles",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    inspect_payload = json.loads(capsys.readouterr().out)
+
+    assert create_exit_code == 0
+    assert inspect_exit_code == 0
+    assert inspect_payload
+    assert inspect_payload[0]["artifact_type"] == "module_delivery_bundle"
+    assert inspect_payload[0]["branch_task_id"]
+
+
+def test_cli_inspect_command_reads_upward_review_chain_payload(tmp_path, capsys) -> None:
+    state_root = str(tmp_path / "codemesh-state")
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+
+    create_exit_code = main(
+        [
+            "mission",
+            "create",
+            "Build a user service",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    created_payload = json.loads(capsys.readouterr().out)
+    mission_id = created_payload["mission"]["mission_snapshot"]["mission_id"]
+
+    inspect_exit_code = main(
+        [
+            "mission",
+            "inspect",
+            mission_id,
+            "upward-review-chain",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    inspect_payload = json.loads(capsys.readouterr().out)
+
+    assert create_exit_code == 0
+    assert inspect_exit_code == 0
+    assert inspect_payload["artifact_type"] == "upward_review_chain"
+    assert inspect_payload["overall_status"] == "blocked"
 
 
 def test_cli_inspect_command_reads_workspace_lifecycle_payloads(tmp_path, capsys) -> None:
@@ -1502,23 +1858,26 @@ def test_cli_auto_command_can_use_codemesh_v1_executor_protocol(tmp_path, capsys
 
 def test_cli_patch_command_reads_persisted_task_patch(tmp_path, capsys) -> None:
     project_root = tmp_path / "project"
-    source_dir = project_root / "src"
+    source_dir = project_root / "src" / "codemesh" / "app"
     source_dir.mkdir(parents=True)
-    (source_dir / "app.py").write_text("print('before')\n", encoding="utf-8")
+    (source_dir / "__init__.py").write_text("VALUE = 'before'\n", encoding="utf-8")
     state_root = tmp_path / "codemesh-state"
     script = (
         "import json, pathlib, sys; "
         "payload = json.load(sys.stdin); "
-        "target = pathlib.Path(payload['codebase_root']) / 'src' / 'app.py'; "
-        "target.write_text(\"print('after')\\n\", encoding='utf-8'); "
+        "target = ("
+        "pathlib.Path(payload['codebase_root']) "
+        "/ 'src' / 'codemesh' / 'app' / '__init__.py'"
+        "); "
+        "target.write_text(\"VALUE = 'after'\\n\", encoding='utf-8'); "
         "json.dump({"
         "'task_id': payload['task_id'], "
         "'mode': payload['mode'], "
         "'status': 'succeeded', "
-        "'summary': 'external executor updated source file', "
-        "'changed_files': ['src/app.py'], "
+        "'summary': 'external executor updated scoped source file', "
+        "'changed_files': ['src/codemesh/app/__init__.py'], "
         "'tests_run': payload['contract']['tests'], "
-        "'decisions': ['updated workspace source file'], "
+        "'decisions': ['updated workspace scoped source file'], "
         "'docs_updated': ['src/codemesh/app/PROCESS.md'], "
         "'unresolved_risks': []"
         "}, sys.stdout)"
@@ -1562,9 +1921,9 @@ def test_cli_patch_command_reads_persisted_task_patch(tmp_path, capsys) -> None:
     patch_payload = json.loads(capsys.readouterr().out)
     assert patch_payload["task_id"] == task_id
     assert patch_payload["patch_empty"] is False
-    assert patch_payload["patch_changed_files"] == ["src/app.py"]
-    assert "-print('before')" in patch_payload["content"]
-    assert "+print('after')" in patch_payload["content"]
+    assert patch_payload["patch_changed_files"] == ["src/codemesh/app/__init__.py"]
+    assert "-VALUE = 'before'" in patch_payload["content"]
+    assert "+VALUE = 'after'" in patch_payload["content"]
 
 
 def test_cli_workspace_command_reads_persisted_task_workspace(tmp_path, capsys) -> None:

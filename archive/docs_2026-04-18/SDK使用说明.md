@@ -1,8 +1,14 @@
 # SDK使用说明
 
-当前定位是 `Phase 2 主干已成立，当前处于收口阶段`。当前版本仍未发布独立、稳定承诺兼容性的外部 SDK。
+> 这是一份接口说明，不是产品目标文档。
+> 当前产品真相源以 [README.md](README.md)、[docs/产品文档.md](docs/产品文档.md)、[docs/v1完成判定.md](docs/v1完成判定.md)、[TODO.md](TODO.md) 为准。
 
-现在再把 CodeMesh 说成“Phase 1 完成，Phase 2 入口”已经过时。当前真实实现已经具备持久化 mission、Gate A/B/C、增量 `REVISE`、隔离 workspace / task branch merge、真实 `branch_acceptance`、长期 shell、正式 Textual TUI 最小工作台，以及 `operations / operations-summary / operations-diagnosis / operations-traces / operation-trace-tree` 这套 observability 读面。当前收口重点是把外部 SDK、执行器和交互面继续做稳，不会为了“看起来完整”先发一套会反复变形的 SDK。执行顺序见根 `TODO.md`。
+当前边界先说清楚：
+
+- 当前版本仍未发布独立、稳定承诺兼容性的外部 SDK。
+- 默认决策链仍是规则策略；只有显式开启 `CODEMESH_USE_LLM_DECISION=true` 才会走 LLM。
+- 默认执行器仍是 `StubExecutor`；只有显式接入 `--executor-command` 时，才会产出真实外部执行结果。
+- 这份文档只说明当前已公开的包级 API、CLI 入口和运行时约定。
 
 如果你关心 `project_root / state_root / workspaces / patches / memory` 的目录协议，先看 [docs/运行时目录与CLI体验设计.md](docs/运行时目录与CLI体验设计.md)。
 如果你关心交互式终端会话、命令语义和 `/snapshot + /events` 的同步方式，再看 [docs/终端TUI交互设计.md](docs/终端TUI交互设计.md)。
@@ -46,12 +52,15 @@ uv tool install -e .
 - `codemesh mission proposal <mission_id> <proposal_id> approve --project-root . --json`
 - `codemesh mission gate-package <mission_id> gate_a --project-root . --json`
 - `codemesh mission inspect <mission_id> operations --project-root . --json`
+- `codemesh mission inspect <mission_id> goal-brief --project-root . --json`
 - `codemesh mission inspect <mission_id> runtime-health --project-root . --json`
 - `codemesh mission inspect <mission_id> runtime-layout --project-root . --json`
 - `codemesh mission inspect <mission_id> operations-summary --project-root . --json`
 - `codemesh mission inspect <mission_id> operations-diagnosis --project-root . --json`
 - `codemesh mission inspect <mission_id> operations-traces --project-root . --json`
 - `codemesh mission inspect <mission_id> operation-trace-tree --project-root . --trace-id <trace_id> --json`
+- `codemesh mission inspect <mission_id> brainstorm-markdown --project-root .`
+- `codemesh mission inspect <mission_id> gate-markdown --project-root .`
 - `codemesh mission inspect <mission_id> repository-qa-report --project-root . --json`
 - `codemesh mission inspect <mission_id> task-interventions --project-root . --json`
 - `codemesh mission inspect <mission_id> workspaces --project-root . --json`
@@ -90,9 +99,10 @@ uv tool install -e .
 - 典型恢复流程：
   - `retry`：`codemesh mission workspace-recover mission-001 T-3 retry --comments "retry after scope fix" --json`
   - `cleanup`：`codemesh mission workspace-recover mission-001 T-4 cleanup --json`
-- `codemesh start / resume` 进入长期交互壳后，当前支持 `status / next / inspect <artifact> / inspect targets / approve / revise <comments> / reject <comments> / approve-all / reject-all / watch [limit|mode] [limit|mode] / open-workspace <task_id> / recover-workspace <task_id> <retry|cleanup> [comments...] / intervene <task_id> <manual_fix|retry_with_guidance|skip|abort_branch> [payload...] / help(?) / quit`。`next` 会根据当前 `phase/gate` 输出带原因的下一步动作列表。shell 的 inspect selector 同时接受连字符和下划线形式：`runtime-health|runtime_health`、`runtime-layout|runtime_layout`、`operations-summary|operations_summary`、`operations-diagnosis|operations_diagnosis`、`operations-traces|operations_traces`、`operations_trace <trace_id>`。`watch` 默认 `mode=all`，也可以用 `watch failures` 只看高风险事件，并打印 `timeline(mode=<mode>,last=N)`；只有存在可打开的活跃工作区时，`open-workspace` 才会暴露；当存在可恢复现场时，`status` 会直接提示 `workspace_recovery: task[action]`。命令错误时会统一返回 `hint: run 'next' ...`，用于快速恢复路径。
-- `codemesh tui start / tui resume` 会进入正式 Textual 工作台，当前已不是简单命令输出窗，而是 `sidebar + main panel + actions + command output` 的 mission desk：`main panel` 默认聚焦当前 gate/task/proposal，`next` 命令（和 `Next` 按钮）会输出带理由的下一步动作，`watch [limit|mode] [limit|mode]` 会切到 timeline watch mode，`back` 会恢复默认主面板，`help` 按钮可直接展示命令与下一步建议。
-- TUI inspect 现在已支持 `task-interventions`、`runtime-health`、`runtime-layout`、`operations`、`operations-summary`、`operations-diagnosis`、`operations-traces`、`operations_trace <trace_id>`，并且同时接受连字符与下划线 selector。
+- `codemesh start / resume` 进入长期交互壳后，当前支持 `status / next / inspect <artifact> / inspect targets / approve / revise <comments> / reject <comments> / approve-all / reject-all / watch [limit|mode] [limit|mode] / open-workspace <task_id> / recover-workspace <task_id> <retry|cleanup> [comments...] / intervene <task_id> <manual_fix|retry_with_guidance|skip|abort_branch> [payload...] / help(?) / quit`。`next` 会根据当前 `phase/gate` 输出带原因的下一步动作列表。shell 的 inspect selector 同时接受连字符和下划线形式：`goal-brief|goal_brief`、`runtime-health|runtime_health`、`runtime-layout|runtime_layout`、`operations-summary|operations_summary`、`operations-diagnosis|operations_diagnosis`、`operations-traces|operations_traces`、`operations_trace <trace_id>`。`watch` 默认 `mode=all`，也可以用 `watch failures` 只看高风险事件，并打印 `timeline(mode=<mode>,last=N)`；只有存在可打开的活跃工作区时，`open-workspace` 才会暴露；当存在可恢复现场时，`status` 会直接提示 `workspace_recovery: task[action]`。命令错误时会统一返回 `hint: run 'next' ...`，用于快速恢复路径。
+- `inspect brainstorm-markdown` 与 `inspect gate-markdown` 会直接输出 Markdown 审阅文档：前者用于脑暴与决策结论，后者用于当前 Gate 审批包；不再要求调用方先取 JSON 再自己拼可读文档。
+- `codemesh tui start / tui resume` 会进入正式 Textual 工作台，当前已不是简单命令输出窗，而是 `sidebar + main panel + actions + command output` 的 mission desk：`main panel` 默认聚焦当前 gate/task/proposal；如果当前还没有 gate，则会优先落在 `goal-brief` 视图，先确认目标文档，再继续。`next` 命令（和 `Next` 按钮）会输出带理由的下一步动作，`watch [limit|mode] [limit|mode]` 会切到 timeline watch mode，`back` 会恢复默认主面板，`help` 按钮可直接展示命令与下一步建议。
+- TUI inspect 现在已支持 `goal-brief`、`task-interventions`、`runtime-health`、`runtime-layout`、`operations`、`operations-summary`、`operations-diagnosis`、`operations-traces`、`operations_trace <trace_id>`，并且同时接受连字符与下划线 selector。
 - TUI 命令分发当前也支持 `intervene <task_id> <manual_fix|retry_with_guidance|skip|abort_branch> [payload...]`，与 shell/CLI 共用同一任务干预语义。
 - `mission auto`、`mission drive`、`mission gate` 还支持 `--executor-command "<shell style command>"`，可把 Gate A 之后的任务执行切换到外部命令执行器。
 - `--executor-protocol raw_request|codemesh_v1` 现在已经进入 CLI 公共面：`raw_request` 兼容普通命令执行器，`codemesh_v1` 会切到 `CodexCliExecutor`，通过正式的 `codemesh.execution.v1` envelope（`request + scope`）对接外部 codex 执行器。
@@ -107,6 +117,7 @@ uv tool install -e .
 
 - `codemesh.planning.TaskContract`
 - `codemesh.planning.MergePolicy`
+- `codemesh.decision.GoalBrief`
 - `codemesh.execution.ExecutorFailureKind`
 - `codemesh.execution.ExecutionReport`
 - `codemesh.execution.CodexCliExecutionScope`
@@ -132,10 +143,13 @@ uv tool install -e .
 
 - `get_operations(mission_id)`
 - `get_runtime_health(mission_id)`
+- `get_goal_brief(mission_id)`
 - `get_operations_summary(mission_id)`
 - `get_operations_diagnosis(mission_id)`
 - `get_operation_traces(mission_id)`
 - `get_operation_trace_tree(mission_id, trace_id)`
+- `get_brainstorm_markdown(mission_id)`
+- `get_gate_markdown(mission_id, gate_name)`
 - `get_task_workspace(mission_id, task_id)`
 - `list_task_workspaces(mission_id)`
 
@@ -191,6 +205,7 @@ runtime = build_runtime(
 - 这些命令检查会写进 `repository_qa_report`，并把 `command / exit_code / stdout / stderr` 保留下来。
 - foundation workflow 现在会把 `repository_qa_report` 纳入 Gate B 准入和 Gate B 审批包；最新工件 id 会写进 `artifact_refs.repository_qa_report_id`。
 - `runtime.mission_control_service.get_gate_packet(mission_id, GateName.GATE_B)` 返回的 `GateBReviewPackage` 现在已经带 `gate_b_checklist`：
+  - `goal_alignment` 负责把最终交付重新映射回批准过的 `GoalBrief`，确认 scope、traceability 和交付证据没有战略偏移
   - `requirement_coverage` 以 `mission_brief.acceptance_criteria` 为准，并把执行/QA结果映射成逐条 evidence
   - `risk_assessment` 汇总 `execution_report.unresolved_risks` 与失败的 repository checks
   - `documentation_check` 会把任务合同文档以及根文档 `SDK使用说明.md` / `开发者API说明文档.md` 纳入检查项
@@ -207,8 +222,11 @@ runtime = build_runtime(
 - `runtime.mission_control_service.get_mission(mission_id)`
 - `runtime.mission_control_service.get_gate_packet(mission_id, gate_name)`
 - `runtime.mission_control_service.get_brief(mission_id)`
+- `runtime.mission_control_service.get_goal_brief(mission_id)`
 - `runtime.mission_control_service.get_cards(mission_id)`
 - `runtime.mission_control_service.get_option_memo(mission_id)`
+- `runtime.mission_control_service.get_brainstorm_markdown(mission_id)`
+- `runtime.mission_control_service.get_gate_markdown(mission_id, gate_name)`
 - `runtime.mission_control_service.get_acceptance(mission_id)`
 - `runtime.mission_control_service.get_governance(mission_id)`
 - `runtime.mission_control_service.get_decision_log(mission_id)`
@@ -233,6 +251,10 @@ runtime = build_runtime(
 - `runtime.mission_control_service.decide_proposal(mission_id, proposal_id, action=..., comments=None, decided_by="human_founder")`
 - `proposal_id` 是稳定内容 ID，而不是递增序号；调用方应把它视为不透明标识并原样透传。
 
+中间态 Markdown 除了作为 artifact 可读外，在配置了 `state_root` 时还会落盘到：
+- `<state_root>/missions/<mission_id>/docs/gate_a_review_markdown__*.md`
+- `<state_root>/missions/<mission_id>/docs/gate_b_review_markdown__*.md`
+
 说明：`runtime.mission_pipeline.run_demo()` 不再把失败或 unresolved risks 伪装成完成态；失败会停在 `executing`，存在治理提案时会停在 `Gate C`。
 
 当前对前端或外部集成最重要的 mission 读取能力：
@@ -242,6 +264,7 @@ runtime = build_runtime(
 - `MissionEvent.payload` 现在会稳定带 `_event_context`，至少包含 `namespace / entity / verb / trace_id`；主流程关键事件还会补 `phase / current_gate / status / task_id / artifact_id`，因此 timeline 已经开始具备排障所需的最小结构化上下文。
 - `runtime.mission_control_service.get_gate_packet(mission_id, gate_name)` 返回统一 `GatePacket`。HTTP `GET /api/v1/missions/{mission_id}/gates/{gate_name}` 直接暴露同一结构，前端或 CLI 不必自己拼审批包。
 - 当 `gate_name=GateName.GATE_B` 时，`GatePacket.review_package` 已经是带 `gate_b_checklist` 的 `GateBReviewPackage`，调用方不需要再自己从 `acceptance / execution_reports / qa_reports / repository_qa_report` 拼验收清单。
+- 当 `gate_name=GateName.GATE_C` 时，`GatePacket.review_package` 已经是 `GateCReviewPackage`，固定带 `goal_brief / brief / acceptance / governance / decision_log / failure_registry / proposals`；它的 Markdown 读面由当前治理读模型动态渲染，不是单独持久化的 markdown artifact。
 - `runtime.mission_control_service.get_patch(mission_id, task_id)` 返回指定任务的 patch 工件，包含 `task_id / patch_path / patch_empty / patch_changed_files / content`；HTTP `GET /api/v1/missions/{mission_id}/patches/{task_id}` 与 CLI `codemesh mission patch ...` 暴露同一读面。
 - `runtime.mission_control_service.get_execution_reports(mission_id)` 返回的 `ExecutionReport` 若因 workspace merge 冲突被拒绝，会明确带出冲突后的 `status / retry_directive / blocked_reason / unresolved_risks`；默认是 `blocked + escalate`，合同显式要求 `abort` 时才是 `failed + abort`。调用方不需要再猜“进不进 Gate B”。
 - 外部 executor 协议错误现在也会尽量落成结构化 `ExecutionReport`，并通过 `executor_failure_kind` 区分 `command_start_failed / command_exit_nonzero / empty_stdout / invalid_json / invalid_response_envelope / invalid_report_payload`。
@@ -300,7 +323,7 @@ acceptance = runtime.mission_control_service.get_acceptance(record.mission_snaps
 timeline = runtime.mission_control_service.get_timeline(record.mission_snapshot.mission_id)
 ```
 
-后续只有在 `TODO.md` 的 `P2 / P3` 主干收口后，才会补齐稳定 SDK 入口；届时本文件会同步维护：
+后续只有在 `TODO.md` 的 `M5 / M6` 主干收口后，才会补齐稳定 SDK 入口；届时本文件会同步维护：
 
 - 安装方式
 - 初始化方式

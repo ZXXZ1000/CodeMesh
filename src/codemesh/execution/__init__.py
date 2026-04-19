@@ -19,6 +19,7 @@ from codemesh.execution.service import (
     CodexExecutor,
     ExecutionService,
     StubExecutor,
+    UnavailableExecutor,
     build_execution_request,
 )
 from codemesh.execution.workspace import (
@@ -78,6 +79,7 @@ __all__ = [
     "WorkspaceMergeConflictError",
     "RetryDirective",
     "StubExecutor",
+    "UnavailableExecutor",
     "build_execution_request",
     "is_git_repository",
     "mark_task_workspace_merge_blocked",

@@ -29,6 +29,7 @@ from codemesh.missions.scheduler import build_execution_batches
 from codemesh.missions.service import MissionService, MissionTransitionError
 from codemesh.observability import ObservabilityStore, OperationStatus
 from codemesh.planning import (
+    ArchitectureDocument,
     MergeConflictPolicy,
     PlanningService,
     PlanTemplate,
@@ -41,6 +42,7 @@ from codemesh.qa import (
     BranchAcceptanceReport,
     CheckResult,
     CheckStatus,
+    ModuleDeliveryBundle,
     QAError,
     QAReport,
     QAService,
@@ -59,6 +61,7 @@ class MissionWorkflowSummary(StrictModel):
     execution_report_ids: tuple[str, ...] = ()
     qa_report_ids: tuple[str, ...] = ()
     branch_acceptance_report_ids: tuple[str, ...] = ()
+    module_delivery_bundle_ids: tuple[str, ...] = ()
     repository_qa_report_id: str | None = None
     repository_qa_status: QAStatus | None = None
     ready_for_gate_b: bool = False
@@ -87,6 +90,12 @@ class WorkerExecutionOutcome:
 
 def _coerce_workspace_metadata_str(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
+
+
+def _coerce_workspace_metadata_paths(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(item for item in value if isinstance(item, str) and item)
 
 
 class MissionWorkflowService:
@@ -135,6 +144,10 @@ class MissionWorkflowService:
         modules: tuple[str, ...] | None = None,
         goal: str,
         acceptance_criteria: tuple[str, ...],
+        product_document_ref: str | None = None,
+        goal_brief_ref: str | None = None,
+        architecture_document: ArchitectureDocument | None = None,
+        architecture_document_ref: str | None = None,
         plan_template: PlanTemplate | str | None = None,
     ) -> MissionWorkflowSummary:
         if mission.phase.value != "planning":
@@ -148,6 +161,10 @@ class MissionWorkflowService:
             modules=modules,
             goal=goal,
             acceptance_criteria=acceptance_criteria,
+            product_document_ref=product_document_ref,
+            goal_brief_ref=goal_brief_ref,
+            architecture_document=architecture_document,
+            architecture_document_ref=architecture_document_ref,
             plan_template=plan_template,
         )
         task_tree_artifact_id = f"{mission.mission_id}:task_tree"
@@ -187,6 +204,7 @@ class MissionWorkflowService:
         execution_report_ids: list[str] = []
         qa_report_ids: list[str] = []
         branch_acceptance_report_ids: list[str] = []
+        module_delivery_bundle_ids: list[str] = []
         repository_qa_report_id: str | None = None
         repository_qa_status: QAStatus | None = None
         ready_for_gate_b = True
@@ -194,8 +212,18 @@ class MissionWorkflowService:
             self._artifact_store.get(f"{active_mission.mission_id}:task_tree").artifact.content
         )
         node_map = {node.task_id: node for node in task_tree.nodes}
+        contract_ids_by_task_id = {
+            contract.task_id: f"{active_mission.mission_id}:task_contract:{contract.task_id}"
+            for contract in contracts
+        }
+        contract_map = {contract.task_id: contract for contract in contracts}
+        execution_reports_by_task_id: dict[str, ExecutionReport] = {}
+        execution_artifact_ids_by_task_id: dict[str, str] = {}
         qa_reports_by_task_id: dict[str, QAReport] = {}
+        qa_artifact_ids_by_task_id: dict[str, str] = {}
         branch_reports_by_task_id: dict[str, BranchAcceptanceReport] = {}
+        branch_artifact_ids_by_task_id: dict[str, str] = {}
+        module_delivery_bundles_by_branch_id: dict[str, ModuleDeliveryBundle] = {}
         execution_batches = self._build_contract_batches(task_tree, contracts)
 
         for batch in execution_batches:
@@ -260,6 +288,8 @@ class MissionWorkflowService:
                     report_artifact_id,
                 )
                 execution_report_ids.append(report_artifact_id)
+                execution_reports_by_task_id[contract.task_id] = report
+                execution_artifact_ids_by_task_id[contract.task_id] = report_artifact_id
 
                 qa_artifact_id = f"{active_mission.mission_id}:qa_report:{contract.task_id}"
                 self._put_artifact(qa_artifact_id, "qa_report", qa_report.model_dump(), "qa")
@@ -269,6 +299,7 @@ class MissionWorkflowService:
                 )
                 qa_report_ids.append(qa_artifact_id)
                 qa_reports_by_task_id[contract.task_id] = qa_report
+                qa_artifact_ids_by_task_id[contract.task_id] = qa_artifact_id
 
                 if report.status != ExecutionStatus.SUCCEEDED or qa_report.status != QAStatus.PASS:
                     ready_for_gate_b = False
@@ -286,7 +317,32 @@ class MissionWorkflowService:
             branch_acceptance_report_ids.extend(batch_branch_artifact_ids)
             for branch_task_id, branch_report in batch_branch_reports.items():
                 branch_reports_by_task_id[branch_task_id] = branch_report
+                branch_artifact_ids_by_task_id[branch_task_id] = (
+                    f"{active_mission.mission_id}:branch_acceptance_report:{branch_task_id}"
+                )
                 if branch_report.status != QAStatus.PASS:
+                    ready_for_gate_b = False
+            (
+                active_mission,
+                batch_module_bundle_artifact_ids,
+                batch_module_bundles,
+            ) = self._finalize_module_delivery_bundles(
+                mission=active_mission,
+                node_map=node_map,
+                contract_map=contract_map,
+                contract_ids_by_task_id=contract_ids_by_task_id,
+                execution_reports_by_task_id=execution_reports_by_task_id,
+                execution_artifact_ids_by_task_id=execution_artifact_ids_by_task_id,
+                qa_reports_by_task_id=qa_reports_by_task_id,
+                qa_artifact_ids_by_task_id=qa_artifact_ids_by_task_id,
+                branch_reports_by_task_id=branch_reports_by_task_id,
+                branch_artifact_ids_by_task_id=branch_artifact_ids_by_task_id,
+                module_delivery_bundles_by_branch_id=module_delivery_bundles_by_branch_id,
+            )
+            module_delivery_bundle_ids.extend(batch_module_bundle_artifact_ids)
+            for branch_task_id, bundle in batch_module_bundles.items():
+                module_delivery_bundles_by_branch_id[branch_task_id] = bundle
+                if bundle.status != QAStatus.PASS:
                     ready_for_gate_b = False
 
         repository_report = self._evaluate_repository_quality(contracts)
@@ -335,6 +391,7 @@ class MissionWorkflowService:
             execution_report_ids=tuple(execution_report_ids),
             qa_report_ids=tuple(qa_report_ids),
             branch_acceptance_report_ids=tuple(branch_acceptance_report_ids),
+            module_delivery_bundle_ids=tuple(module_delivery_bundle_ids),
             repository_qa_report_id=repository_qa_report_id,
             repository_qa_status=repository_qa_status,
             ready_for_gate_b=ready_for_gate_b,
@@ -379,6 +436,10 @@ class MissionWorkflowService:
                 mission_id=mission_id,
                 task_id=contract.task_id,
                 owned_paths=contract.filesystem_scope.owned_paths,
+                managed_paths=self._workspace_managed_paths(contract),
+                readable_paths=contract.filesystem_scope.readable_paths,
+                docs=contract.docs,
+                tests=contract.tests,
                 merge_strategy=contract.merge_policy.strategy.value,
                 target_branch=contract.merge_policy.target_branch,
                 branch_name=f"{contract.merge_policy.branch_prefix}{contract.task_id}",
@@ -754,6 +815,76 @@ class MissionWorkflowService:
             new_reports[node.task_id] = branch_report
         return active_mission, tuple(branch_artifact_ids), new_reports
 
+    def _finalize_module_delivery_bundles(
+        self,
+        *,
+        mission: Mission,
+        node_map: Mapping[str, TaskNode],
+        contract_map: Mapping[str, TaskContract],
+        contract_ids_by_task_id: Mapping[str, str],
+        execution_reports_by_task_id: Mapping[str, ExecutionReport],
+        execution_artifact_ids_by_task_id: Mapping[str, str],
+        qa_reports_by_task_id: Mapping[str, QAReport],
+        qa_artifact_ids_by_task_id: Mapping[str, str],
+        branch_reports_by_task_id: Mapping[str, BranchAcceptanceReport],
+        branch_artifact_ids_by_task_id: Mapping[str, str],
+        module_delivery_bundles_by_branch_id: Mapping[str, ModuleDeliveryBundle],
+    ) -> tuple[Mission, tuple[str, ...], dict[str, ModuleDeliveryBundle]]:
+        active_mission = mission
+        bundle_artifact_ids: list[str] = []
+        new_bundles: dict[str, ModuleDeliveryBundle] = {}
+
+        for node in node_map.values():
+            if node.node_type != TaskNodeType.BRANCH:
+                continue
+            if node.task_id in module_delivery_bundles_by_branch_id:
+                continue
+            branch_report = branch_reports_by_task_id.get(node.task_id)
+            if branch_report is None:
+                continue
+            bundle = self._qa_service.compose_module_delivery_bundle(
+                branch_node=node,
+                contracts_by_task_id=contract_map,
+                execution_reports_by_task_id=execution_reports_by_task_id,
+                qa_reports_by_task_id=qa_reports_by_task_id,
+                branch_report=branch_report,
+                contract_ids_by_task_id=contract_ids_by_task_id,
+                execution_report_ids_by_task_id=execution_artifact_ids_by_task_id,
+                qa_report_ids_by_task_id=qa_artifact_ids_by_task_id,
+                branch_acceptance_report_id=branch_artifact_ids_by_task_id.get(node.task_id),
+            )
+            bundle_artifact_id = (
+                f"{active_mission.mission_id}:module_delivery_bundle:{node.task_id}"
+            )
+            self._put_artifact(
+                bundle_artifact_id,
+                "module_delivery_bundle",
+                bundle.model_dump(mode="python"),
+                "domain_delivery_lead",
+            )
+            active_mission = self._mission_service.attach_artifact(
+                active_mission,
+                bundle_artifact_id,
+            )
+            self._record_operation(
+                mission_id=active_mission.mission_id,
+                module="qa",
+                entity="module_delivery",
+                verb="bundle",
+                status=self._operation_status_for_qa(bundle.status),
+                task_id=node.task_id,
+                trace_id=self._branch_trace_id(active_mission.mission_id, node.task_id),
+                details={
+                    "module": bundle.module,
+                    "blocked_reason": bundle.blocked_reason,
+                    "review_findings": bundle.review_findings,
+                },
+            )
+            bundle_artifact_ids.append(bundle_artifact_id)
+            new_bundles[node.task_id] = bundle
+
+        return active_mission, tuple(bundle_artifact_ids), new_bundles
+
     def _expand_branch_dependencies(
         self,
         dependency_ids: tuple[str, ...],
@@ -824,6 +955,17 @@ class MissionWorkflowService:
             or left_normalized.startswith(f"{right_normalized}/")
             or right_normalized.startswith(f"{left_normalized}/")
         )
+
+    def _workspace_managed_paths(self, contract: TaskContract) -> tuple[str, ...]:
+        return tuple(
+            dict.fromkeys(
+                (
+                    *contract.filesystem_scope.owned_paths,
+                    *contract.docs,
+                )
+            )
+        )
+
     def _evaluate_repository_quality(
         self,
         contracts: tuple[TaskContract, ...],
@@ -931,6 +1073,7 @@ class MissionWorkflowService:
                 project_root=self._codebase_root,
                 workspace_root=workspace_path,
                 owned_paths=contract.filesystem_scope.owned_paths,
+                managed_paths=self._workspace_managed_paths(contract),
             )
         except WorkspaceMergeConflictError as exc:
             conflict_detail = str(exc)
@@ -1038,6 +1181,9 @@ class MissionWorkflowService:
             patch_root=self._patch_root,
             mission_id=mission_id,
             task_id=report.task_id,
+            tracked_paths=_coerce_workspace_metadata_paths(
+                read_task_workspace_record(workspace_path).get("visible_paths")
+            ),
         )
         return report.model_copy(
             update={

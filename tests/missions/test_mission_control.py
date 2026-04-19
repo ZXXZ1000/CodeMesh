@@ -22,7 +22,7 @@ from codemesh.execution import (
     mark_task_workspace_merge_blocked,
 )
 from codemesh.execution import workspace as workspace_module
-from codemesh.gates import GateAction, GateDecision, GateName
+from codemesh.gates import CoverageStatus, GateAction, GateDecision, GateName, ReviewStatus
 from codemesh.governance import GovernanceService, ProposalStatus
 from codemesh.missions import (
     MissionControlError,
@@ -63,6 +63,7 @@ def build_control_service() -> MissionControlService:
         workflow_service=workflow_service,
         governance_service=governance_service,
         qa_service=qa_service,
+        default_executor=StubExecutor(),
     )
 
 
@@ -96,6 +97,7 @@ def build_control_service_with_workspace(
         workflow_service=workflow_service,
         governance_service=governance_service,
         qa_service=qa_service,
+        default_executor=StubExecutor(),
         workspace_root=workspace_root,
     )
     return service, project_root, workspace_root
@@ -110,6 +112,10 @@ def prepare_recovery_target(
     service.decide_gate(
         mission_id,
         GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
+    )
+    service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
         executor=StubExecutor(
             forced_status=ExecutionStatus.BLOCKED,
             retry_directive=RetryDirective.ESCALATE,
@@ -129,6 +135,7 @@ def test_create_and_run_registers_completed_mission() -> None:
     assert record.mission_snapshot.status == MissionStatus.COMPLETED
     assert record.acceptance_summary.accepted is True
     assert record.artifact_refs.mission_brief_id.startswith("mission_brief:")
+    assert record.artifact_refs.product_document_id.startswith("product_document:")
     assert len(record.artifact_refs.execution_report_ids) == module_count * 2
     assert record.mission_snapshot.phase == MissionPhase.COMPLETED
 
@@ -186,6 +193,74 @@ def test_create_mission_stops_at_gate_a_pending() -> None:
     assert record.artifact_refs.task_tree_id is None
 
 
+def test_goal_brief_and_task_traceability_stay_linked_to_mission_goal() -> None:
+    service = build_control_service()
+
+    record = service.create_mission("Build a user service")
+    mission_id = record.mission_snapshot.mission_id
+    goal_brief = service.get_goal_brief(mission_id)
+    product_document = service.get_product_document(mission_id)
+
+    assert goal_brief.goal == "Build a user service"
+    assert goal_brief.in_scope
+    assert goal_brief.out_of_scope
+    assert goal_brief.risk_boundaries
+    assert product_document.goal == "Build a user service"
+    assert product_document.recommended_option
+
+    service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
+    )
+    gate_b_record = service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
+        executor=StubExecutor(),
+    )
+    architecture_document = service.get_architecture_document(mission_id)
+    goal_brief = service.get_goal_brief(mission_id)
+    contracts = service.get_task_contracts(mission_id)
+    module_bundles = service.get_module_delivery_bundles(mission_id)
+
+    assert contracts
+    assert gate_b_record.artifact_refs.goal_brief_id == f"goal_brief:{mission_id}"
+    assert architecture_document.goal == "Build a user service"
+    assert architecture_document.product_document_ref == f"product_document:{mission_id}"
+    assert architecture_document.module_responsibilities
+    assert all(
+        contract.traceability.mission_brief_ref == f"mission_brief:{mission_id}"
+        for contract in contracts
+    )
+    assert all(
+        contract.traceability.architecture_document_ref
+        == f"architecture_document:{mission_id}"
+        for contract in contracts
+    )
+    assert all(
+        contract.traceability.product_document_ref == f"product_document:{mission_id}"
+        for contract in contracts
+    )
+    assert all(
+        contract.traceability.goal_brief_ref == f"goal_brief:{mission_id}"
+        for contract in contracts
+    )
+    assert any(contract.filesystem_scope.forbidden_paths for contract in contracts)
+    assert module_bundles
+    assert gate_b_record.artifact_refs.module_delivery_bundle_ids
+    assert all(bundle.child_deliveries for bundle in module_bundles)
+
+
+def test_mission_control_exposes_organization_blueprint() -> None:
+    service = build_control_service()
+
+    blueprint = service.get_organization_blueprint()
+
+    assert blueprint.artifact_type == "organization_blueprint"
+    assert blueprint.identity == "CodeMesh Builder"
+    assert blueprint.layers[0].layer_id == "H0"
+    assert blueprint.layers[-1].layer_id == "L6"
+
+
 def test_get_task_workspace_reports_cleaned_workspace_reason(tmp_path) -> None:
     artifact_store = ArtifactStore()
     mission_service = MissionService()
@@ -214,6 +289,7 @@ def test_get_task_workspace_reports_cleaned_workspace_reason(tmp_path) -> None:
         workflow_service=workflow_service,
         governance_service=governance_service,
         qa_service=qa_service,
+        default_executor=StubExecutor(),
         workspace_root=workspace_root,
     )
     record = service.create_mission("Build a user service")
@@ -257,6 +333,7 @@ def test_get_task_workspace_returns_metadata_when_present(tmp_path) -> None:
         workflow_service=workflow_service,
         governance_service=governance_service,
         qa_service=qa_service,
+        default_executor=StubExecutor(),
         workspace_root=workspace_root,
     )
     record = service.create_mission("Build a user service")
@@ -319,6 +396,7 @@ def test_list_task_workspaces_includes_cleaned_tombstones(tmp_path) -> None:
         workflow_service=workflow_service,
         governance_service=governance_service,
         qa_service=qa_service,
+        default_executor=StubExecutor(),
         workspace_root=workspace_root,
     )
     record = service.create_mission("Build a user service")
@@ -663,6 +741,10 @@ def test_gate_a_approve_records_workspace_lifecycle_events(tmp_path) -> None:
     service.decide_gate(
         created.mission_snapshot.mission_id,
         GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
+    )
+    service.decide_gate(
+        created.mission_snapshot.mission_id,
+        GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
         executor=StubExecutor(
             forced_status=ExecutionStatus.BLOCKED,
             retry_directive=RetryDirective.ESCALATE,
@@ -718,7 +800,9 @@ def test_gate_a_revise_keeps_history_and_reconverges_incrementally() -> None:
     created = service.create_mission("Build a user service")
     mission_id = created.mission_snapshot.mission_id
     initial_brief_id = created.artifact_refs.mission_brief_id
+    initial_product_document_id = created.artifact_refs.product_document_id
     initial_memo_id = created.artifact_refs.option_memo_id
+    initial_markdown_id = created.artifact_refs.gate_a_markdown_id
 
     first = service.decide_gate(
         mission_id,
@@ -729,7 +813,9 @@ def test_gate_a_revise_keeps_history_and_reconverges_incrementally() -> None:
         ),
     )
     first_brief_id = first.artifact_refs.mission_brief_id
+    first_product_document_id = first.artifact_refs.product_document_id
     first_memo_id = first.artifact_refs.option_memo_id
+    first_markdown_id = first.artifact_refs.gate_a_markdown_id
 
     second = service.decide_gate(
         mission_id,
@@ -740,16 +826,24 @@ def test_gate_a_revise_keeps_history_and_reconverges_incrementally() -> None:
         ),
     )
     second_brief_id = second.artifact_refs.mission_brief_id
+    second_product_document_id = second.artifact_refs.product_document_id
     second_memo_id = second.artifact_refs.option_memo_id
+    second_markdown_id = second.artifact_refs.gate_a_markdown_id
     second_memo = service.get_option_memo(mission_id)
     timeline = service.get_timeline(mission_id)
 
     assert first_brief_id != initial_brief_id
+    assert first_product_document_id != initial_product_document_id
     assert first_memo_id != initial_memo_id
+    assert first_markdown_id != initial_markdown_id
     assert second_brief_id != first_brief_id
+    assert second_product_document_id != first_product_document_id
     assert second_memo_id != first_memo_id
+    assert second_markdown_id != first_markdown_id
     assert second_brief_id.endswith(":rev:2")
+    assert second_product_document_id.endswith(":rev:2")
     assert second_memo_id.endswith(":rev:2")
+    assert second_markdown_id.endswith(":rev:2")
     assert "Second revise: prioritize governance policies." in second_memo.rationale
     assert "First revise: add QA visibility." in second_memo.rationale
     assert (
@@ -757,10 +851,40 @@ def test_gate_a_revise_keeps_history_and_reconverges_incrementally() -> None:
         < second_memo.rationale.index("First revise: add QA visibility.")
     )
     assert initial_brief_id in second.mission_snapshot.artifact_ids
+    assert initial_product_document_id in second.mission_snapshot.artifact_ids
     assert second_brief_id in second.mission_snapshot.artifact_ids
+    assert second_product_document_id in second.mission_snapshot.artifact_ids
+    assert initial_markdown_id in second.mission_snapshot.artifact_ids
+    assert second_markdown_id in second.mission_snapshot.artifact_ids
     reconverged_events = [event for event in timeline if event.event_type == "decision:reconverged"]
     assert len(reconverged_events) == 2
     assert reconverged_events[-1].payload["revision_iteration"] == 2
+
+
+def test_control_service_exposes_human_readable_gate_a_markdown() -> None:
+    service = build_control_service()
+    created = service.create_mission("Build a user service")
+
+    markdown = service.get_gate_markdown(created.mission_snapshot.mission_id, GateName.GATE_A)
+
+    assert markdown.startswith("# Gate A Review - ")
+    assert "## Product Document" in markdown
+    assert "### Problem Statement" in markdown
+    assert "### Recommended Path" in markdown
+    assert "## Goal Brief" in markdown
+    assert "## Strategic Anchor" in markdown
+    assert "## Decision Trace" in markdown
+    assert "## Main Risks" in markdown
+    assert "## Evidence" in markdown
+    assert "### Strategic Roles" in markdown
+    assert "### Product Roles" in markdown
+    assert "### Product Strategist" in markdown
+    assert "#### Role System Prompt" in markdown
+    assert "You are the Product Strategist." in markdown
+    assert "#### Role Response" in markdown
+    assert "## Decision Conclusion" in markdown
+    assert "### Acceptance Targets" in markdown
+    assert "## Consequences" in markdown
 
 
 def test_gate_a_revise_then_approve_plans_from_latest_revised_bundle() -> None:
@@ -779,6 +903,10 @@ def test_gate_a_revise_then_approve_plans_from_latest_revised_bundle() -> None:
     approved = service.decide_gate(
         mission_id,
         GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
+    )
+    service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
     )
     revised_modules = service.get_option_memo(mission_id).modules
     planned_modules = tuple(
@@ -803,6 +931,10 @@ def test_module_override_persists_from_create_to_gate_a_execution() -> None:
         mission_id,
         GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
     )
+    service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
+    )
 
     assert created.planning_modules == ("qa",)
     assert gate_a_record.mission_snapshot.current_gate == GateName.GATE_B
@@ -820,6 +952,10 @@ def test_modules_override_persists_from_create_to_gate_a_execution() -> None:
     gate_a_record = service.decide_gate(
         mission_id,
         GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
+    )
+    service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
     )
 
     assert created.planning_modules == ("app", "api")
@@ -862,7 +998,7 @@ def test_gate_decisions_advance_from_gate_a_to_gate_b_to_completed() -> None:
     )
     assert gate_a_record.mission_snapshot.phase == MissionPhase.GATE_B_PENDING
     assert gate_a_record.mission_snapshot.current_gate == GateName.GATE_B
-    assert gate_a_record.acceptance_summary.accepted is True
+    assert gate_a_record.acceptance_summary.accepted is False
 
     gate_b_record = service.decide_gate(
         mission_id,
@@ -945,11 +1081,11 @@ def test_gate_b_opens_gate_c_when_governance_proposal_is_present() -> None:
     service.decide_gate(
         mission_id,
         GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
-        executor=StubExecutor(unresolved_risks=("duplicate test basenames",)),
     )
     gate_b_record = service.decide_gate(
         mission_id,
         GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
+        executor=StubExecutor(unresolved_risks=("duplicate test basenames",)),
     )
 
     assert gate_b_record.mission_snapshot.phase == MissionPhase.GOVERNING
@@ -967,11 +1103,11 @@ def test_gate_c_decision_completes_mission_after_proposal_resolution() -> None:
     service.decide_gate(
         mission_id,
         GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
-        executor=StubExecutor(unresolved_risks=("duplicate test basenames",)),
     )
     gate_b_record = service.decide_gate(
         mission_id,
         GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
+        executor=StubExecutor(unresolved_risks=("duplicate test basenames",)),
     )
     proposal = gate_b_record.governance_summary.proposals[0]
 
@@ -1018,7 +1154,9 @@ def test_control_service_exposes_gate_a_packet() -> None:
         GateAction.REJECT,
     )
     assert packet.artifact_refs["mission_brief_id"].startswith("mission_brief:")
+    assert packet.artifact_refs["product_document_id"].startswith("product_document:")
     assert packet.decision_history == ()
+    assert packet.review_package.product_document.goal == "Build a user service"
     assert packet.review_package.brief.goal == "Build a user service"
     assert packet.review_package.option_memo.recommended_option
     assert len(packet.review_package.cards) == 4
@@ -1034,37 +1172,106 @@ def test_control_service_exposes_gate_b_packet_after_gate_a_approval() -> None:
     )
 
     packet = service.get_gate_packet(mission_id, GateName.GATE_B)
-    module_count = len(service.get_option_memo(mission_id).modules)
 
     assert packet.gate == GateName.GATE_B
     assert packet.status.value == "waiting"
     assert packet.last_decision is None
     assert packet.decision_history == ()
-    assert packet.review_package.task_tree is not None
-    assert len(packet.review_package.execution_reports) == module_count * 2
-    assert len(packet.review_package.qa_reports) == module_count * 2
-    assert len(packet.review_package.branch_acceptance_reports) == module_count
-    assert packet.review_package.repository_qa_report is not None
-    assert packet.review_package.acceptance.accepted is True
+    assert packet.review_package.product_document.goal == "Build a user service"
+    assert packet.review_package.architecture_document.goal == "Build a user service"
+    assert packet.review_package.architecture_document.approved_product_modules == ("app", "api")
+    assert packet.review_package.architecture_document.review_synthesis
+    assert packet.review_package.architecture_document.approval_recommendation is not None
+    assert packet.review_package.architecture_document.review_risks
+    assert packet.review_package.oss_leverage_memo is not None
+    assert len(packet.review_package.cards) == 7
+    assert packet.review_package.goal_brief_preview.goal == "Build a user service"
     assert len(packet.review_package.gate_b_checklist.requirement_coverage) > 0
     assert len(packet.review_package.gate_b_checklist.documentation_check) > 0
+    documented_items = {
+        item.item for item in packet.review_package.gate_b_checklist.documentation_check
+    }
+    assert "architecture document declares module responsibilities" in documented_items
+    assert "architecture review includes role evidence cards" in documented_items
 
 
-def test_gate_b_checklist_collects_unresolved_risks_from_execution_reports() -> None:
+def test_gate_b_summary_and_markdown_do_not_claim_ready_when_module_vocabularies_diverge() -> None:
+    service = build_control_service()
+    created = service.create_mission(
+        "Build a user service",
+        modules=("api", "missions", "tui"),
+    )
+    mission_id = created.mission_snapshot.mission_id
+    service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
+    )
+
+    packet = service.get_gate_packet(mission_id, GateName.GATE_B)
+    markdown = service.get_gate_markdown(mission_id, GateName.GATE_B)
+    architecture_document = packet.review_package.architecture_document
+
+    assert architecture_document.approved_product_modules == ("app", "api")
+    assert architecture_document.recommended_modules == ("api", "missions", "tui")
+    assert packet.summary.startswith(
+        "architecture review is waiting on unresolved Gate B checklist items"
+    )
+    assert any(
+        item.status == CoverageStatus.PARTIAL
+        for item in packet.review_package.gate_b_checklist.goal_alignment
+    )
+    assert any(
+        item.status == CoverageStatus.PARTIAL
+        for item in packet.review_package.gate_b_checklist.requirement_coverage
+    )
+    assert "Architecture document ready for approval: no" in markdown
+    assert "Approved product modules: app, api" in markdown
+    assert "Execution modules: api, missions, tui" in markdown
+    assert "execution modules without explicit product mapping: missions, tui" in markdown
+
+
+def test_gate_b_markdown_is_generated_after_gate_a_approval() -> None:
+    service = build_control_service()
+    created = service.create_mission("Build a user service")
+    mission_id = created.mission_snapshot.mission_id
+
+    approved = service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
+    )
+    markdown = service.get_gate_markdown(mission_id, GateName.GATE_B)
+
+    assert approved.artifact_refs.gate_b_markdown_id is not None
+    assert markdown.startswith("# Gate B Review - ")
+    assert "## Product Document" in markdown
+    assert "## Architecture Document" in markdown
+    assert "### Review Synthesis" in markdown
+    assert "- Approval recommendation:" in markdown
+    assert "### Review Risks" in markdown
+    assert "## Goal Brief" in markdown
+    assert "## Current Conclusion" in markdown
+    assert "## Why" in markdown
+    assert "## Main Risks" in markdown
+    assert "## Evidence" in markdown
+    assert "### Goal Alignment" in markdown
+    assert "### Documentation Check" in markdown
+    assert "## Consequences" in markdown
+
+
+def test_gate_b_checklist_collects_architecture_risks() -> None:
     service = build_control_service()
     created = service.create_mission("Build a user service")
     mission_id = created.mission_snapshot.mission_id
     service.decide_gate(
         mission_id,
         GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
-        executor=StubExecutor(unresolved_risks=("pagination is not implemented",)),
     )
 
     packet = service.get_gate_packet(mission_id, GateName.GATE_B)
     checklist = packet.review_package.gate_b_checklist
     risks = {item.risk for item in checklist.risk_assessment}
 
-    assert "pagination is not implemented" in risks
+    assert "shared abstractions introduced too early will destroy isolation" in risks
 
 
 def test_control_service_exposes_gate_c_packet_when_governance_review_is_pending() -> None:
@@ -1074,11 +1281,11 @@ def test_control_service_exposes_gate_c_packet_when_governance_review_is_pending
     service.decide_gate(
         mission_id,
         GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
-        executor=StubExecutor(unresolved_risks=("duplicate test basenames",)),
     )
     service.decide_gate(
         mission_id,
         GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
+        executor=StubExecutor(unresolved_risks=("duplicate test basenames",)),
     )
 
     packet = service.get_gate_packet(mission_id, GateName.GATE_C)
@@ -1087,10 +1294,21 @@ def test_control_service_exposes_gate_c_packet_when_governance_review_is_pending
     assert packet.gate == GateName.GATE_C
     assert packet.status.value == "waiting"
     assert packet.allowed_actions == (GateAction.APPROVE, GateAction.REJECT)
+    assert packet.review_package.goal_brief.goal == "Build a user service"
+    assert packet.review_package.brief.goal == "Build a user service"
+    assert packet.review_package.acceptance.accepted is True
     assert len(packet.review_package.proposals) == 1
     assert len(packet.review_package.failure_registry) == execution_report_count
     assert packet.review_package.governance.proposals[0].status == ProposalStatus.PENDING
     assert packet.review_package.failure_registry[0].artifact_refs
+
+    markdown = service.get_gate_markdown(mission_id, GateName.GATE_C)
+
+    assert markdown.startswith("# Gate C Review - ")
+    assert "## Goal Brief" in markdown
+    assert "## Current Conclusion" in markdown
+    assert "## Evidence" in markdown
+    assert "## Consequences" in markdown
 
 
 def test_control_service_exposes_task_and_report_artifacts() -> None:
@@ -1128,6 +1346,10 @@ def test_gate_a_approval_emits_richer_execution_and_repository_events() -> None:
     service.decide_gate(
         mission_id,
         GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
+    )
+    service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
     )
     timeline = service.get_timeline(mission_id)
     execution_event = next(
@@ -1188,6 +1410,7 @@ def test_gate_a_approval_emits_workspace_lifecycle_events_when_workspace_protoco
         workflow_service=workflow_service,
         governance_service=governance_service,
         qa_service=qa_service,
+        default_executor=StubExecutor(),
         workspace_root=workspace_root,
     )
     created = service.create_mission("Build a user service")
@@ -1196,6 +1419,10 @@ def test_gate_a_approval_emits_workspace_lifecycle_events_when_workspace_protoco
     service.decide_gate(
         mission_id,
         GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
+    )
+    service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
     )
     timeline = service.get_timeline(mission_id)
     workspace_event = next(
@@ -1247,10 +1474,16 @@ def test_record_task_intervention_abort_branch_propagates_and_reopens_gate_b() -
         mission_id,
         GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
         modules=("api",),
+    )
+    gate_b_record = service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
+        modules=("api",),
         executor=_SelectiveExecutor(),
     )
-    assert gate_a_record.mission_snapshot.phase == MissionPhase.EXECUTING
-    assert gate_a_record.mission_snapshot.current_gate is None
+    assert gate_a_record.mission_snapshot.phase == MissionPhase.GATE_B_PENDING
+    assert gate_b_record.mission_snapshot.phase == MissionPhase.EXECUTING
+    assert gate_b_record.mission_snapshot.current_gate is None
 
     blocked_report = next(
         report
@@ -1271,8 +1504,8 @@ def test_record_task_intervention_abort_branch_propagates_and_reopens_gate_b() -
     assert intervention_payload["ready_for_gate_b"] is True
     assert intervention_payload["gate_b_opened"] is True
     updated = service.get_mission(mission_id)
-    assert updated.mission_snapshot.phase == MissionPhase.GATE_B_PENDING
-    assert updated.mission_snapshot.current_gate == GateName.GATE_B
+    assert updated.mission_snapshot.phase == MissionPhase.GOVERNING
+    assert updated.mission_snapshot.current_gate == GateName.GATE_C
     assert updated.acceptance_summary.accepted is True
     assert len(updated.task_interventions) == 1
     assert updated.task_interventions[0].action == "abort_branch"
@@ -1294,13 +1527,19 @@ def test_record_task_intervention_skip_records_waiver_without_branch_abort() -> 
         mission_id,
         GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
         modules=("api",),
+    )
+    gate_b_record = service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
+        modules=("api",),
         executor=StubExecutor(
             forced_status=ExecutionStatus.BLOCKED,
             retry_directive=RetryDirective.ESCALATE,
             blocked_reason="manual input required",
         ),
     )
-    assert gate_a_record.mission_snapshot.phase == MissionPhase.EXECUTING
+    assert gate_a_record.mission_snapshot.phase == MissionPhase.GATE_B_PENDING
+    assert gate_b_record.mission_snapshot.phase == MissionPhase.EXECUTING
 
     first_report = service.get_execution_reports(mission_id)[0]
     intervention_payload = service.record_task_intervention(
@@ -1321,7 +1560,50 @@ def test_record_task_intervention_skip_records_waiver_without_branch_abort() -> 
     assert updated.mission_snapshot.phase == MissionPhase.EXECUTING
 
 
-def test_gate_b_checklist_includes_abort_branch_intervention_risk() -> None:
+def test_record_task_intervention_retry_with_guidance_records_machine_retry_note() -> None:
+    service = build_control_service()
+    created = service.create_mission(
+        "Build a user service",
+        plan_template=PlanTemplate.BACKEND_CRUD,
+    )
+    mission_id = created.mission_snapshot.mission_id
+
+    service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
+        modules=("api",),
+    )
+    service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
+        modules=("api",),
+        executor=StubExecutor(
+            forced_status=ExecutionStatus.BLOCKED,
+            retry_directive=RetryDirective.ESCALATE,
+            blocked_reason="manual input required",
+        ),
+    )
+    first_report = service.get_execution_reports(mission_id)[0]
+
+    intervention_payload = service.record_task_intervention(
+        mission_id,
+        first_report.task_id,
+        action="retry_with_guidance",
+        guidance="tighten scope and rerun the task",
+    )
+
+    assert intervention_payload["action"] == "retry_with_guidance"
+    assert intervention_payload["branch_task_id"] is not None
+    assert intervention_payload["waived_task_ids"] == ()
+    assert intervention_payload["blocked_task_ids"] == ()
+    updated = service.get_mission(mission_id)
+    assert len(updated.task_interventions) == 1
+    assert updated.task_interventions[0].action == "retry_with_guidance"
+    assert updated.task_interventions[0].guidance == "tighten scope and rerun the task"
+    assert updated.mission_snapshot.phase == MissionPhase.EXECUTING
+
+
+def test_abort_branch_intervention_is_reflected_in_acceptance_notes() -> None:
     service = build_control_service()
     created = service.create_mission(
         "Build a user service",
@@ -1356,6 +1638,11 @@ def test_gate_b_checklist_includes_abort_branch_intervention_risk() -> None:
         mission_id,
         GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
         modules=("api",),
+    )
+    service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
+        modules=("api",),
         executor=_SelectiveExecutor(),
     )
     blocked_report = next(
@@ -1370,9 +1657,158 @@ def test_gate_b_checklist_includes_abort_branch_intervention_risk() -> None:
         guidance="先终止这个分支",
     )
 
-    packet = service.get_gate_packet(mission_id, GateName.GATE_B)
-    risks = {item.risk for item in packet.review_package.gate_b_checklist.risk_assessment}
-    assert any("was aborted by human intervention" in risk for risk in risks)
+    acceptance = service.get_acceptance(mission_id)
+    assert any("abort_branch" in note for note in acceptance.notes)
+
+
+def test_gate_b_execution_records_automatic_module_send_back_interventions() -> None:
+    service = build_control_service()
+    created = service.create_mission(
+        "Build a user service",
+        plan_template=PlanTemplate.BACKEND_CRUD,
+    )
+    mission_id = created.mission_snapshot.mission_id
+
+    class _SelectiveExecutor:
+        def execute(self, request) -> ExecutionReport:
+            if request.task_id.endswith("T2"):
+                return ExecutionReport(
+                    task_id=request.task_id,
+                    mode=request.mode,
+                    status=ExecutionStatus.BLOCKED,
+                    summary=f"{request.task_id} blocked for branch review",
+                    tests_run=request.contract.tests,
+                    decisions=("branch review requested send-back",),
+                    retry_directive=RetryDirective.ESCALATE,
+                    blocked_reason="branch acceptance needs another iteration",
+                )
+            return ExecutionReport(
+                task_id=request.task_id,
+                mode=request.mode,
+                status=ExecutionStatus.SUCCEEDED,
+                summary=f"{request.task_id} completed",
+                changed_files=request.contract.filesystem_scope.owned_paths,
+                tests_run=request.contract.tests,
+                decisions=("baseline execution completed",),
+            )
+
+    service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
+        modules=("api",),
+    )
+    gate_b_record = service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
+        modules=("api",),
+        executor=_SelectiveExecutor(),
+    )
+
+    automatic_interventions = [
+        intervention
+        for intervention in gate_b_record.task_interventions
+        if intervention.decided_by == "module_delivery_lead"
+    ]
+
+    assert gate_b_record.mission_snapshot.phase == MissionPhase.EXECUTING
+    assert automatic_interventions
+    assert automatic_interventions[0].action == "retry_with_guidance"
+    assert automatic_interventions[0].branch_task_id is not None
+    assert automatic_interventions[0].guidance
+    assert any(
+        note.startswith("automatic send-back:")
+        for note in gate_b_record.acceptance_summary.notes
+    )
+    automatic_failures = tuple(
+        failure
+        for failure in gate_b_record.governance_summary.failures
+        if failure.source.startswith("module_send_back:")
+    )
+    assert automatic_failures
+    assert automatic_failures[0].retry_directive == "retry_with_guidance"
+    assert automatic_failures[0].artifact_refs
+    assert automatic_failures[0].unresolved_risks
+    failure_registry = service.get_failure_registry(mission_id)
+    assert any(
+        entry["source"].startswith("module_send_back:")
+        and entry["retry_directive"] == "retry_with_guidance"
+        for entry in failure_registry
+    )
+    gate_c_markdown = service.get_gate_markdown(mission_id, GateName.GATE_C)
+    assert "Gate C open: no" in gate_c_markdown
+    assert "Gate C has not been opened yet" in gate_c_markdown
+    timeline_event_types = {event.event_type for event in service.get_timeline(mission_id)}
+    assert "module:sent_back" in timeline_event_types
+
+
+def test_upward_review_chain_passes_for_completed_mission() -> None:
+    service = build_control_service()
+
+    record = service.create_and_run("Build a user service")
+    chain = service.get_upward_review_chain(record.mission_snapshot.mission_id)
+
+    assert chain.overall_status == ReviewStatus.PASS
+    assert tuple(layer.layer_id for layer in chain.layers) == ("L4", "L3", "L2")
+    assert all(layer.status == ReviewStatus.PASS for layer in chain.layers)
+
+
+def test_upward_review_chain_reflects_module_send_back() -> None:
+    service = build_control_service()
+    created = service.create_mission(
+        "Build a user service",
+        plan_template=PlanTemplate.BACKEND_CRUD,
+    )
+    mission_id = created.mission_snapshot.mission_id
+
+    class _SelectiveExecutor:
+        def execute(self, request) -> ExecutionReport:
+            if request.task_id.endswith("T2"):
+                return ExecutionReport(
+                    task_id=request.task_id,
+                    mode=request.mode,
+                    status=ExecutionStatus.BLOCKED,
+                    summary=f"{request.task_id} blocked for branch review",
+                    tests_run=request.contract.tests,
+                    decisions=("branch review requested send-back",),
+                    retry_directive=RetryDirective.ESCALATE,
+                    blocked_reason="branch acceptance needs another iteration",
+                )
+            return ExecutionReport(
+                task_id=request.task_id,
+                mode=request.mode,
+                status=ExecutionStatus.SUCCEEDED,
+                summary=f"{request.task_id} completed",
+                changed_files=request.contract.filesystem_scope.owned_paths,
+                tests_run=request.contract.tests,
+                decisions=("baseline execution completed",),
+                docs_updated=(request.contract.execution_protocol.process_doc_path,),
+            )
+
+    service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
+        modules=("api",),
+    )
+    service.decide_gate(
+        mission_id,
+        GateDecision(gate=GateName.GATE_B, action=GateAction.APPROVE),
+        modules=("api",),
+        executor=_SelectiveExecutor(),
+    )
+
+    chain = service.get_upward_review_chain(mission_id)
+    gate_c_packet = service.get_gate_packet(mission_id, GateName.GATE_C)
+
+    assert chain.overall_status == ReviewStatus.BLOCKED
+    assert chain.layers[0].layer_id == "L4"
+    assert chain.layers[0].status == ReviewStatus.BLOCKED
+    assert chain.layers[1].status == ReviewStatus.BLOCKED
+    assert chain.layers[2].status == ReviewStatus.BLOCKED
+    assert gate_c_packet.review_package.upward_review_chain is not None
+    assert gate_c_packet.review_package.upward_review_chain.overall_status == ReviewStatus.BLOCKED
+    gate_c_markdown = service.get_gate_markdown(mission_id, GateName.GATE_C)
+    assert "## Upward Review Chain" in gate_c_markdown
+    assert "L4 Planning/Contract Layer [verification] -> blocked" in gate_c_markdown
 
 
 def test_get_missing_mission_raises_not_found() -> None:

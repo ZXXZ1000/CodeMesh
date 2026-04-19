@@ -30,6 +30,8 @@
 - Header：展示 mission/phase/status/gate
 - Sidebar：展示 mission 读面摘要与最近 timeline
 - Main Panel：默认聚焦当前最该看的 gate/proposal/workspace/repository qa/trace tree，可被 `inspect` 覆盖
+- Main Panel：新增 `inspect brainstorm-markdown` 与 `inspect gate-markdown`，可以直接阅读脑暴结论与当前 Gate 审批文档，不必在 JSON 工件里自己拼故事。
+- Main Panel：新增 `inspect organization-blueprint`，可以直接查看 Builder 当前冻结的组织树与角色合同。
 - Action：展示可直接触发的命令，包括 proposal/repository qa/workspace/trace tree 的直达 inspect 路径
 - Inspect：当前支持 `runtime-health` 与 `runtime-layout` 两条运行时排障面（前者看健康，后者看目录职责边界）
 - Command：允许输入 `status / next / inspect / recover-workspace / approve / revise / reject / watch [limit|mode] [limit|mode] / back / quit`

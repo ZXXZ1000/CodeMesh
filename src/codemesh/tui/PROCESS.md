@@ -1,5 +1,47 @@
 # PROCESS
 
+## 2026-04-19（OrganizationBlueprint inspect 读面）
+
+- Presenter inspect 新增 `organization-blueprint`，现在可以直接在主面板查看组织树与角色合同。
+- 这一步没有改变默认主面板路由，只是让 TUI 能和 API/CLI 一样读取统一的组织真相源。
+
+## Verification
+
+- `PYTHONPATH=src uv run pytest -q tests/tui/test_presenter.py`
+
+## 2026-04-19（ProductDocument inspect 读面）
+
+- Presenter inspect 新增 `product-document`，Gate A 阶段现在可以直接查看正式产品文档，而不是只看 `goal-brief` 或 gate packet。
+- 本轮没有改默认主面板策略，仍保持当前 TUI 浏览流；只是把新的 Gate A 主工件接成一等读面。
+
+## Verification
+
+- `PYTHONPATH=src uv run pytest -q tests/tui/test_presenter.py`
+
+## 2026-04-01（修正 Markdown inspect 过时期望）
+
+- 重新核对了 `inspect brainstorm-markdown` 与 `inspect gate-markdown` 的真实语义：
+  - shell 侧输出原始 Markdown 文本；
+  - TUI 主面板输出的是经过 Rich 渲染后的可读正文。
+- 因此本轮失败不是产品 Bug，而是测试把 shell 契约错误套到了 TUI 上，误以为主面板必须保留 `# / ##` 标记。
+- 收口方式不是回退功能，而是修正 TUI 测试，让它验证用户真正看到的标题、段落和要点文本。
+
+## Verification
+
+- `PYTHONPATH=src uv run pytest -q tests/tui/test_presenter.py`
+- `PYTHONPATH=src uv run pytest -q`
+
+## 2026-03-29（Markdown 审阅文档 selector）
+
+- Presenter inspect 新增 `brainstorm-markdown` 与 `gate-markdown`。
+- 主面板对字符串 payload 现在直接原样渲染，不再把 markdown 变成带引号的 JSON 字符串。
+- 动作面板同步增加 `inspect brainstorm-markdown`；当 mission 正在等待 Gate 时，也会显式提示 `inspect gate-markdown`。
+
+## Verification
+
+- `PYTHONPATH=src uv run pytest -q tests/tui/test_presenter.py`
+- 结果：通过
+
 ## 2026-03-29（watch failures 过滤模式）
 
 - Presenter `watch` 命令升级为 `watch [limit|mode] [limit|mode]`。

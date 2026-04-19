@@ -79,6 +79,52 @@ def test_prepare_task_workspace_copies_project_without_managed_state(tmp_path) -
     assert isinstance(metadata["last_transition_at"], str)
 
 
+def test_prepare_task_workspace_limits_copy_mode_to_visible_scope(tmp_path) -> None:
+    project_root = tmp_path / "project"
+    workspace_root = tmp_path / ".codemesh" / "workspaces"
+    (project_root / "src" / "app").mkdir(parents=True)
+    (project_root / "src" / "shared").mkdir(parents=True)
+    (project_root / "src" / "other").mkdir(parents=True)
+    (project_root / "tests" / "app").mkdir(parents=True)
+    (project_root / "src" / "app" / "__init__.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (project_root / "src" / "shared" / "util.py").write_text("HELPER = 1\n", encoding="utf-8")
+    (project_root / "src" / "other" / "__init__.py").write_text("OTHER = 1\n", encoding="utf-8")
+    (project_root / "tests" / "app" / "test_app.py").write_text(
+        "def test_app():\n    assert True\n",
+        encoding="utf-8",
+    )
+    (project_root / "README.md").write_text("# app\n", encoding="utf-8")
+    (project_root / "pyproject.toml").write_text("[project]\nname='demo'\n", encoding="utf-8")
+
+    workspace = prepare_task_workspace(
+        project_root=project_root,
+        workspace_root=workspace_root,
+        mission_id="mission-1",
+        task_id="task-1",
+        owned_paths=("src/app/",),
+        managed_paths=("src/app/", "README.md"),
+        readable_paths=("src/shared/",),
+        docs=("README.md",),
+        tests=("tests/app/",),
+    )
+    metadata = json.loads((workspace / WORKSPACE_METADATA_FILENAME).read_text(encoding="utf-8"))
+
+    assert (workspace / "src" / "app" / "__init__.py").exists()
+    assert (workspace / "src" / "shared" / "util.py").exists()
+    assert (workspace / "tests" / "app" / "test_app.py").exists()
+    assert (workspace / "README.md").exists()
+    assert (workspace / "pyproject.toml").exists()
+    assert not (workspace / "src" / "other" / "__init__.py").exists()
+    assert metadata["managed_paths"] == ["src/app/", "README.md"]
+    assert metadata["visible_paths"] == [
+        "src/app/",
+        "src/shared/",
+        "README.md",
+        "tests/app/",
+        "pyproject.toml",
+    ]
+
+
 def test_merge_task_workspace_rejects_stale_workspace(tmp_path) -> None:
     project_root = tmp_path / "project"
     workspace_root = tmp_path / ".codemesh" / "workspaces"
@@ -142,6 +188,28 @@ def test_merge_task_workspace_copies_owned_paths_back_to_project_root(tmp_path) 
     assert metadata["terminal"] is False
 
 
+def test_merge_task_workspace_copies_managed_docs_back_to_project_root(tmp_path) -> None:
+    project_root = tmp_path / "project"
+    workspace_root = tmp_path / "workspace"
+    (project_root / "src").mkdir(parents=True)
+    (workspace_root / "src").mkdir(parents=True)
+    (project_root / "src" / "app.py").write_text("VALUE = 'before'\n", encoding="utf-8")
+    (workspace_root / "src" / "app.py").write_text("VALUE = 'after'\n", encoding="utf-8")
+    (project_root / "README.md").write_text("# before\n", encoding="utf-8")
+    (workspace_root / "README.md").write_text("# after\n", encoding="utf-8")
+
+    merged_paths = merge_task_workspace(
+        project_root=project_root,
+        workspace_root=workspace_root,
+        owned_paths=("src/app.py",),
+        managed_paths=("src/app.py", "README.md"),
+    )
+
+    assert merged_paths == ("src/app.py", "README.md")
+    assert (project_root / "src" / "app.py").read_text(encoding="utf-8") == "VALUE = 'after'\n"
+    assert (project_root / "README.md").read_text(encoding="utf-8") == "# after\n"
+
+
 def test_is_git_repository_returns_true_when_git_reports_repo(tmp_path, monkeypatch) -> None:
     project_root = tmp_path / "project"
     project_root.mkdir()
@@ -189,6 +257,10 @@ def test_prepare_task_workspace_uses_git_worktree_when_repository_is_available(
             return subprocess.CompletedProcess(args=("git",), returncode=0, stdout="", stderr="")
         if args == ("switch", "-c", "task/task-1"):
             return subprocess.CompletedProcess(args=("git",), returncode=0, stdout="", stderr="")
+        if args == ("sparse-checkout", "init", "--no-cone"):
+            return subprocess.CompletedProcess(args=("git",), returncode=0, stdout="", stderr="")
+        if args == ("sparse-checkout", "set", "--no-cone", "src/app.py"):
+            return subprocess.CompletedProcess(args=("git",), returncode=0, stdout="", stderr="")
         raise AssertionError(f"unexpected git command: {args}")
 
     monkeypatch.setattr(workspace_module, "_run_git_command", fake_run_git_command)
@@ -209,6 +281,73 @@ def test_prepare_task_workspace_uses_git_worktree_when_repository_is_available(
     assert metadata["git_ref"] == "main"
     assert any(args[0] == "worktree" for _, args in recorded_calls)
     assert any(args[0] == "switch" for _, args in recorded_calls)
+    assert any(args[:2] == ("sparse-checkout", "init") for _, args in recorded_calls)
+    assert any(args[:2] == ("sparse-checkout", "set") for _, args in recorded_calls)
+    assert metadata["visible_paths"] == ["src/app.py"]
+
+
+def test_prepare_task_workspace_falls_back_to_copy_when_sparse_checkout_fails(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    project_root = tmp_path / "project"
+    workspace_root = tmp_path / ".codemesh" / "workspaces"
+    (project_root / "src").mkdir(parents=True)
+    (project_root / "src" / "app.py").write_text("print('ok')\n", encoding="utf-8")
+    (project_root / "src" / "other.py").write_text("print('other')\n", encoding="utf-8")
+    recorded_calls: list[tuple[object, tuple[str, ...]]] = []
+
+    def fake_run_git_command(root, *args):
+        recorded_calls.append((root, args))
+        if args == ("rev-parse", "--show-toplevel"):
+            return subprocess.CompletedProcess(
+                args=("git",),
+                returncode=0,
+                stdout=str(project_root),
+                stderr="",
+            )
+        expected_worktree = workspace_root / "mission-1" / "task-1"
+        if args[:4] == ("worktree", "add", "--detach", str(expected_worktree)):
+            target = workspace_root / "mission-1" / "task-1"
+            target.mkdir(parents=True, exist_ok=True)
+            (target / "src").mkdir(parents=True, exist_ok=True)
+            (target / "src" / "app.py").write_text("print('ok')\n", encoding="utf-8")
+            (target / "src" / "other.py").write_text("print('other')\n", encoding="utf-8")
+            return subprocess.CompletedProcess(args=("git",), returncode=0, stdout="", stderr="")
+        if args == ("switch", "-c", "task/task-1"):
+            return subprocess.CompletedProcess(args=("git",), returncode=0, stdout="", stderr="")
+        if args == ("sparse-checkout", "init", "--no-cone"):
+            raise subprocess.CalledProcessError(
+                returncode=1,
+                cmd=("git",),
+                stderr="sparse init failed",
+            )
+        if args == ("worktree", "remove", "--force", str(expected_worktree)):
+            return subprocess.CompletedProcess(args=("git",), returncode=0, stdout="", stderr="")
+        if args == ("branch", "-D", "task/task-1"):
+            return subprocess.CompletedProcess(args=("git",), returncode=0, stdout="", stderr="")
+        raise AssertionError(f"unexpected git command: {args}")
+
+    monkeypatch.setattr(workspace_module, "_run_git_command", fake_run_git_command)
+
+    workspace = prepare_task_workspace(
+        project_root=project_root,
+        workspace_root=workspace_root,
+        mission_id="mission-1",
+        task_id="task-1",
+        owned_paths=("src/app.py",),
+        merge_strategy="task_branch",
+        target_branch="main",
+        branch_name="task/task-1",
+    )
+
+    metadata = json.loads((workspace / WORKSPACE_METADATA_FILENAME).read_text(encoding="utf-8"))
+    assert metadata["workspace_mode"] == WorkspaceMode.COPY.value
+    assert metadata["git_ref"] is None
+    assert (workspace / "src" / "app.py").exists()
+    assert not (workspace / "src" / "other.py").exists()
+    assert any(args[:2] == ("sparse-checkout", "init") for _, args in recorded_calls)
+    assert any(args[:2] == ("worktree", "remove") for _, args in recorded_calls)
 
 
 def test_merge_task_workspace_aborts_failed_git_merge(tmp_path, monkeypatch) -> None:

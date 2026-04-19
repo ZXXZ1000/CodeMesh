@@ -1,5 +1,45 @@
 # PROCESS
 
+## 本轮推进：原子执行必须留下 PROCESS.md 闭环证据（2026-04-19）
+
+- `QAService.evaluate_execution(...)` 现在新增 `process_doc_updated` 检查。
+- 语义很直接：
+  - 执行成功但没有更新 `TaskContract.execution_protocol.process_doc_path`
+  - 就不是成功交付，而是 `FAIL`
+- 这一步把 `L6` 的“小闭环”从口头要求变成了机器围栏，防止“写了点代码但没留下周期证据”继续混进主线。
+
+### 测试结果
+
+- `uv run pytest -q tests/qa/test_qa_service.py tests/missions/test_mission_workflow.py`
+- `uv run ruff check src/codemesh/qa/service.py tests/qa/test_qa_service.py tests/missions/test_mission_workflow.py`
+- 结果：通过
+
+## 本轮推进：L5 Module Delivery Bundle 显式化（2026-04-19）
+
+- `qa` 模块新增：
+  - `ModuleTaskDelivery`
+  - `ModuleDeliveryBundle`
+- `QAService` 新增 `compose_module_delivery_bundle(...)`，会按 branch 聚合：
+  - child `TaskContract`
+  - child `ExecutionReport`
+  - child `QAReport`
+  - `BranchAcceptanceReport`
+- bundle 现在会明确给出：
+  - `review_findings`
+  - `send_back_guidance`
+  - `blocked_reason`
+- 这一步把 `L5` 从“只有 branch acceptance”推进到“有显式模块交付工件”，为上层不再直接消费叶子结果打底。
+
+### 测试结果
+
+- `uv run pytest -q tests/qa/test_qa_service.py tests/missions/test_mission_workflow.py tests/missions/test_mission_control.py`
+- 结果：通过
+
+### 阶段性判断
+
+- `qa` 现在不只是在做叶子 verdict，也开始承担模块级组合审查职责。
+- 但它还只是 `L5` 的工件与判定层；真正自动把 send-back 继续驱动回下层执行，仍然要靠后续 workflow/control 补完。
+
 ## 本轮推进：branch acceptance 落成真实 verify 执行（2026-03-28）
 
 - `qa` 模块把 `evaluate_branch_acceptance(...)` 从“把 `acceptance_checks` 原样标成 PASS”升级成了真正执行命令的 verify 子层。

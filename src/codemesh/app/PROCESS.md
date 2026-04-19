@@ -1,5 +1,90 @@
 # PROCESS
 
+## 本轮推进：组合根默认切到真实执行链，禁止主线 stub 回退（2026-04-19）
+
+### 本轮完成
+
+- `build_runtime()` 新增 `execution_mode=env|real|disabled`。
+- 默认 `env` 语义现在会装配真实执行链：当调用方没有显式传 `executor_command` 或 `executor` 时，组合根会默认挂上 `CodexCliExecutor(sys.executable -m codemesh.execution.codex_adapter)`。
+- pytest 安全模式同步新增 `CODEMESH_USE_REAL_EXECUTION=false`，测试环境下不会误触发真实执行。
+- 这一步把 execution 层和 decision/architecture 一样拉回了统一原则：
+  - 主线默认真实
+  - 测试/开发模式显式关闭
+  - 不再靠隐式 stub 伪造完成
+
+### 测试结果
+
+- `uv run pytest -q tests/app/test_bootstrap.py tests/missions/test_mission_control.py tests/missions/test_mission_pipeline.py tests/missions/test_persistence.py`
+- `uv run ruff check src/codemesh/app/bootstrap.py tests/app/test_bootstrap.py tests/conftest.py`
+- `XDG_CACHE_HOME=/tmp/codemesh-cache uv run mypy src/codemesh/app/bootstrap.py`
+- 结果：通过
+
+## 本轮推进：运行时主线默认切到真实 AI 架构（2026-04-19）
+
+### 本轮完成
+
+- `build_runtime()` 新增 `architecture_mode=env|llm|rule`，并把默认 `env` 语义设为“未设置环境变量时走真实 AI”。
+- 当运行时进入 `llm` 模式时，组合根会装配 `LlmArchitectureStrategy(build_default_provider_chain())`，同时关闭 rule fallback，避免 Gate B 主线失败时静默退回假路径。
+- pytest 安全模式同步增加 `CODEMESH_USE_LLM_ARCHITECTURE=false`，让回归测试继续固定在显式规则模式。
+
+### 测试结果
+
+- `uv run pytest -q tests/architecture/test_service.py tests/architecture/test_architecture_llm_strategy.py tests/app/test_bootstrap.py`
+- `uv run pytest --import-mode=importlib -q tests/missions/test_mission_control.py tests/gates/test_gate_service.py tests/api/test_shell.py`
+- `uv run ruff check src/codemesh/architecture src/codemesh/app/bootstrap.py tests/architecture/test_service.py tests/architecture/test_architecture_llm_strategy.py tests/app/test_bootstrap.py tests/conftest.py`
+- `XDG_CACHE_HOME=/tmp/codemesh-cache uv run mypy src/codemesh/architecture src/codemesh/app`
+- 结果：通过
+
+### 目标评估
+
+- 组合根现在已经把“L3 架构角色主线默认是真实 AI，rule 只是显式测试/开发模式”这件事装配成了正式运行时行为。
+
+## 本轮推进：组合根接入 ArchitectureService（2026-04-19）
+
+### 本轮完成
+
+- `build_runtime()` 现在会显式装配 `ArchitectureService(planning_service)`。
+- `CodeMeshRuntime` 正式暴露 `architecture_service`。
+- 这样组合根已经不只持有组织蓝图，也持有 `L3` 架构收敛层的实际运行时服务。
+
+### 测试结果
+
+- `uv run pytest -q tests/app/test_bootstrap.py tests/missions/test_orchestrator.py`
+- `uv run ruff check src/codemesh/app/bootstrap.py tests/app/test_bootstrap.py tests/missions/test_orchestrator.py`
+- 结果：通过
+
+## 本轮推进：组合根接入 OrganizationService（2026-04-19）
+
+### 本轮完成
+
+- `build_runtime()` 现在会显式装配 `OrganizationService`。
+- `CodeMeshRuntime` 正式暴露 `organization_service`，组织蓝图不再只是根 README 里的文字，而是运行时对象。
+- 这样后续 `L1-L6` 角色接线时，组合根已经有一份稳定的组织真相源可供 API/CLI/TUI 与控制层读取。
+
+### 测试结果
+
+- `uv run pytest -q tests/app/test_bootstrap.py tests/integration/test_e2e_journey.py`
+- `uv run ruff check src/codemesh/app tests/app/test_bootstrap.py tests/integration/test_e2e_journey.py`
+- 结果：通过
+
+## 本轮推进：运行时主线默认切到真实 AI 决策（2026-04-19）
+
+### 本轮完成
+
+- `build_runtime()` 新增 `decision_mode=env|llm|rule`，并把默认 `env` 语义改成“未设置环境变量时走真实 AI”。
+- 当运行时进入 `llm` 模式时，会装配 `LlmDecisionStrategy(build_default_provider_chain())`，同时关闭 rule fallback，避免主线失败时静默退回假路径。
+- `CODEMESH_USE_LLM_DECISION=false` 现在只保留给测试和显式开发模式；pytest 也已默认固定在这个安全模式下，防止回归测试随机漂移。
+
+### 测试结果
+
+- `uv run pytest -q tests/app/test_bootstrap.py tests/diagnostics/test_doctor.py tests/integration/test_e2e_journey.py`
+- `uv run ruff check src/codemesh/app/bootstrap.py src/codemesh/diagnostics/doctor.py tests/app/test_bootstrap.py tests/integration/test_e2e_journey.py`
+- 结果：通过
+
+### 目标评估
+
+- 组合根现在已经把“真实 AI 是产品主线，rule 只是显式测试模式”这件事装配成了默认行为。
+
 ## 本轮补充：组合根接入 repository QA 配置（2026-03-28）
 
 ### 本轮完成

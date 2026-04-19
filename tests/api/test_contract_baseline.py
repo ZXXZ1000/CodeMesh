@@ -90,9 +90,15 @@ def test_patch_endpoint_preserves_baseline_contract(tmp_path) -> None:
         json={"action": "approve"},
     )
     assert gate_a_response.status_code == 200
+    gate_b_response = client.post(
+        f"/api/v1/missions/{mission_id}/gates/gate_b/decision",
+        json={"action": "approve"},
+    )
+    assert gate_b_response.status_code == 200
     execution_reports = client.get(
         f"/api/v1/missions/{mission_id}/execution-reports"
     ).json()["payload"]
+    assert execution_reports
     task_id = execution_reports[0]["task_id"]
 
     patch_payload = client.get(f"/api/v1/missions/{mission_id}/patches/{task_id}").json()["payload"]

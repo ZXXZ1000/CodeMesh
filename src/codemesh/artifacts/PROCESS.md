@@ -1,5 +1,22 @@
 # PROCESS
 
+## 本轮推进：artifact schema 补入 StrategicIntent 与 OSS Leverage Memo（2026-04-19）
+
+### 本轮完成内容
+
+- `ArtifactType` 已新增：
+  - `strategic_intent`
+  - `oss_leverage_memo`
+- 这样 `ArtifactEnvelope.from_model()` 可以直接包装这两类正式工件，不需要退回 `generic`。
+- mission 主线对这两类工件的持久化现在已经与现有 artifact store 协议兼容。
+
+### 测试结果
+
+- 覆盖于：
+  - `uv run pytest tests/missions/test_mission_control.py tests/missions/test_persistence.py`
+  - `uv run ruff check src/codemesh/artifacts/schemas.py`
+- 结果：通过
+
 ## 本轮完成
 
 - 建立了 `artifacts` 模块的最小可运行骨架。

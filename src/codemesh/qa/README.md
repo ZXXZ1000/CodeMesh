@@ -10,6 +10,7 @@
 输出：
 - `qa_report`
 - `branch_acceptance_report`
+- `module_delivery_bundle`
 - `acceptance_note`
 
 公共 API：
@@ -17,6 +18,8 @@
 - `CheckStatus`
 - `QAReport`
 - `QAStatus`
+- `ModuleTaskDelivery`
+- `ModuleDeliveryBundle`
 - `AcceptanceSummary`
 - `RepositoryCheckConfig`
 - `RepositoryQAReport`
@@ -26,7 +29,9 @@
 当前已落地：
 - 执行报告到 QAReport 的最小转换
 - `filesystem_scope` 围栏检查：越界改文件会被 QA 直接判 FAIL
+- `process_doc_updated` 闭环检查：执行成功但未更新 `TaskContract.execution_protocol.process_doc_path`，会被 QA 直接判 FAIL
 - 分支节点到 `BranchAcceptanceReport` 的真实 verify 执行：当所有 child QA 都 PASS 后，`branch_acceptance.acceptance_checks` 会作为命令逐条执行，而不是声明式直接 PASS
+- 新增 `ModuleDeliveryBundle`：以 branch 为单位收口 child `execution / qa / branch_acceptance`，输出 `review_findings / send_back_guidance`
 - 接受摘要生成
 - repository-level 静态检查：测试文件 basename 唯一、禁止 `sys.path` 注入、`__init__.py` 必须声明 `__all__`
 - 新增结构化 `RepositoryQAReport`，统一汇总 repository checks 的状态、摘要、检查明细与配置

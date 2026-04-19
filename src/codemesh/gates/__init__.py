@@ -12,9 +12,14 @@ from codemesh.gates.models import (
     GatePacket,
     GateSnapshot,
     GateStatus,
+    GoalAlignmentItem,
     RequirementCoverageItem,
+    ReviewKind,
+    ReviewStatus,
     RiskAssessmentItem,
     RiskSeverity,
+    UpwardReviewChain,
+    UpwardReviewLayer,
 )
 from codemesh.gates.service import GateService
 
@@ -33,7 +38,12 @@ __all__ = [
     "CoverageStatus",
     "DocumentationChecklistItem",
     "DocumentationStatus",
+    "GoalAlignmentItem",
     "RequirementCoverageItem",
+    "ReviewKind",
+    "ReviewStatus",
     "RiskAssessmentItem",
     "RiskSeverity",
+    "UpwardReviewChain",
+    "UpwardReviewLayer",
 ]

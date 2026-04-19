@@ -1,5 +1,266 @@
 # PROCESS
 
+## 本轮推进：Gate B checklist 变成真实审批真相源（2026-04-19）
+
+### 本轮完成内容
+
+- `MissionControlService` 不再把 Gate B summary / Markdown 结论写死成 “ready for approval”。
+- Gate B 现在会从真实 `gate_b_checklist` 推导：
+  - `goal_alignment`
+  - `requirement_coverage`
+  - `documentation_check`
+- 当产品批准模块词表与执行模块词表不一致且没有显式 traceability 时：
+  - packet `summary` 会明确显示仍在等待 unresolved Gate B checklist items
+  - Markdown `Current Conclusion` 会明确写出 `ready for approval: no`
+
+### 测试结果
+
+- `uv run pytest tests/missions/test_mission_control.py`
+- `uv run ruff check src/codemesh/missions/control.py tests/missions/test_mission_control.py`
+- 结果：通过
+
+## 本轮推进：L1/L3 新工件接入 mission 主链并完成外侧读面验证（2026-04-19）
+
+### 本轮完成内容
+
+- `MissionArtifactRefs` 现在正式追踪：
+  - `strategic_intent_id`
+  - `strategic_viewpoint_cards_id`
+  - `oss_leverage_memo_id`
+- `MissionControlService` 新增：
+  - `get_strategic_intent()`
+  - `get_strategic_cards()`
+  - `get_oss_leverage_memo()`
+- Gate A / Gate B 审批包和 Markdown 已同步挂上这三类新工件。
+- 持久化、API、CLI、TUI 读面都已经验证过，不只是 mission 内部状态接上。
+
+### 测试结果
+
+- `uv run pytest tests/missions/test_mission_control.py tests/missions/test_persistence.py tests/api/test_app_missions.py tests/api/test_cli.py tests/tui/test_presenter.py`
+- `uv run ruff check src/codemesh/missions src/codemesh/gates tests/missions/test_mission_control.py tests/missions/test_persistence.py`
+- 结果：通过
+
+## 本轮推进：L4/L3/L2 upward review chain 进入 mission 主线（2026-04-19）
+
+### 本轮完成内容
+
+- `MissionControlService` 新增 `get_upward_review_chain()`。
+- 这条链现在会机械消费当前 mission 的真实工件，而不是再停在 `L5`：
+  - `L4 Planning/Contract Layer` 做 verification
+  - `L3 Architecture Layer` 做 validation
+  - `L2 Product Layer` 用 `GoalBrief + ProductDocument + AcceptanceSummary` 判断是否仍忠于最初战略目标
+- `Gate C` 审批包与 Markdown 已同步挂上这条链，因此上层不需要自己重新拼 `module bundles + docs + acceptance`。
+
+### 测试结果
+
+- `uv run pytest -q tests/missions/test_mission_control.py tests/missions/test_mission_workflow.py`
+- `uv run ruff check src/codemesh/missions/control.py tests/missions/test_mission_control.py tests/missions/test_mission_workflow.py`
+- `XDG_CACHE_HOME=/tmp/codemesh-cache uv run mypy src/codemesh/missions/control.py`
+- 结果：通过
+
+## 本轮推进：mission 主线改成“无真实执行器则阻断”，不再伪造完成（2026-04-19）
+
+### 本轮完成内容
+
+- `MissionControlService._advance_after_gate_b()` 不再在缺省情况下回退到 `StubExecutor()`。
+- `MissionOrchestrator.run_minimal_flow()` 和 `MissionPipelineService` 也同步切换到同一语义：
+  - 有真实执行器就执行
+  - 没有真实执行器就显式 `blocked`
+  - 不再靠默认 happy-path stub 把 mission 伪造成 completed
+- 因为这次改动，mission 主链和根 `TODO` 的硬约束终于一致了：
+  - mock / stub 还能存在于孤立单测
+  - 但不再能被拿来证明产品能力已成立
+
+### 测试结果
+
+- `uv run pytest -q tests/missions/test_mission_control.py tests/missions/test_mission_pipeline.py tests/missions/test_persistence.py tests/missions/test_mission_workflow.py tests/missions/test_scheduler.py`
+- `uv run ruff check src/codemesh/missions/control.py src/codemesh/missions/orchestrator.py src/codemesh/missions/pipeline.py tests/missions/test_mission_control.py tests/missions/test_mission_pipeline.py tests/missions/test_persistence.py`
+- `XDG_CACHE_HOME=/tmp/codemesh-cache uv run mypy src/codemesh/missions/control.py src/codemesh/missions/orchestrator.py src/codemesh/missions/pipeline.py`
+- 结果：通过
+
+## 本轮推进：demo pipeline 对齐 Gate B 与 Goal Brief 语义（2026-04-19）
+
+### 本轮完成内容
+
+- `MissionPipelineService.run_demo()` 不再沿用旧的“Gate A approve 后直接执行”路径。
+- demo 主线现在最少会落出并消费：
+  - `product_document`
+  - `architecture_document`
+  - `goal_brief`
+  - `task_tree`
+  - `task_contract`
+- 也就是说 demo path 已经对齐当前 Builder 真相：
+  - `Gate A approve` 之后先收敛架构
+  - `Gate B approve` 之后再进入 planning / execution
+- demo 任务合同也同步切到显式上下文合同：
+  - `inputs` 只引用批准过的 artifact refs
+  - `traceability` 显式挂上 `product_document_ref / architecture_document_ref / goal_brief_ref`
+- 持久化测试口径同步更新，不再在 `Gate A approve` 后错误期待 task contracts。
+
+### 测试结果
+
+- `uv run pytest -q tests/missions/test_mission_pipeline.py tests/missions/test_mission_control.py tests/missions/test_mission_workflow.py tests/missions/test_persistence.py`
+- `uv run ruff check src/codemesh/missions/pipeline.py tests/missions/test_mission_pipeline.py tests/missions/test_mission_control.py tests/missions/test_mission_workflow.py tests/missions/test_persistence.py`
+- `XDG_CACHE_HOME=/tmp/codemesh-cache uv run mypy src/codemesh/missions/pipeline.py`
+- 结果：通过
+
+## 本轮推进：自动 send-back 进入公开读面与 branch 详情（2026-04-19）
+
+### 本轮完成内容
+
+- `MissionControlService` 生成的自动 `retry_with_guidance` send-back 不再只是藏在 mission state 里。
+- `api` 层新增 `GET /api/v1/missions/{mission_id}/module-delivery-bundles`，CLI / shell / TUI 也同步新增 `module-delivery-bundles` inspect selector。
+- `GET /api/v1/missions/{mission_id}/tasks/{task_id}` 现在会在 branch 节点详情里直接附带对应的 `module_delivery_bundle`，上层节点不需要自己重新拼 `branch_acceptance + child qa + interventions`。
+- automatic send-back 现在还会同步刷新 `governance_summary.failures`，把模块级打回结果翻译成标准 `FailureRecord`。
+
+### 测试结果
+
+- `uv run pytest -q tests/api/test_app.py tests/api/test_cli.py tests/api/test_shell.py tests/tui/test_presenter.py`
+- 结果：通过
+
+### 阶段性判断
+
+- `L6 -> L5 -> mission read model` 的第一段自动打回现在已经不仅存在，而且有了稳定的公开读面。
+- 高层已经开始消费这段结果：`failure-registry` 不再只记录 execution unresolved risks，也会承载模块级 send-back 失败。
+- 但这还不是完整闭环；`L4 -> L3 -> L2` 仍然没有根据这些 send-back 结果继续自动重审或重新编排。
+
+## 本轮推进：MissionWorkflow 接入 L5 ModuleDeliveryBundle（2026-04-19）
+
+### 本轮完成内容
+
+- `MissionWorkflowSummary` 新增 `module_delivery_bundle_ids`。
+- `MissionWorkflowService.execute_foundation()` 现在会在 `BranchAcceptanceReport` 之后继续生成模块级 `ModuleDeliveryBundle`，并把 bundle 挂进 mission artifact 链。
+- `MissionControlService` 新增 `get_module_delivery_bundles()`，同时把 `module_delivery_bundle_ids` 写入 `MissionArtifactRefs`。
+- 顶层 acceptance 汇总现在优先引用 `ModuleDeliveryBundle`，不再直接把叶子 `qa_report` 当作上卷锚点。
+
+### 测试结果
+
+- `uv run pytest -q tests/qa/test_qa_service.py tests/missions/test_mission_workflow.py tests/missions/test_mission_control.py`
+- `uv run pytest --import-mode=importlib -q tests/app/test_bootstrap.py tests/api/test_app.py tests/api/test_cli.py`
+- `XDG_CACHE_HOME=/tmp/codemesh-cache uv run mypy src/codemesh/qa src/codemesh/missions src/codemesh/artifacts`
+- 结果：通过
+
+### 阶段性判断
+
+- `missions` 主链现在已经不再只会“跑叶子任务 -> 存 branch report”，而是开始显式表达 `L5` 的模块级交付工件。
+- 但自动回卷还没有闭环：bundle 已经能给出 send-back 结论，真正让 workflow 根据这些结论继续派发修正任务，仍在后续范围里。
+
+## 本轮推进：任务合同显式绑定 ProductDocument 与 architecture-derived scope（2026-04-19）
+
+### 本轮完成内容
+
+- `MissionControlService._advance_after_gate_b()` 现在会把 `product_document_ref` 和完整 `architecture_document` 一起传给 `workflow.plan_foundation(...)`。
+- 这意味着 mission 主线生成的 `TaskContract` 不再只是“知道某个 architecture artifact id 存在”，而是直接基于批准后的架构模块边界导出 scope contract。
+- 生成出的任务合同现在会：
+  - 显式追溯到 `product_document_ref`
+  - 在多模块场景下写出 sibling `forbidden_paths`
+  - 把 verify 任务的文档义务收回到 `owned_paths`
+
+### 测试结果
+
+- `uv run pytest -q tests/planning/test_planning_service.py tests/missions/test_mission_control.py tests/missions/test_mission_workflow.py`
+- `uv run pytest --import-mode=importlib -q tests/api/test_shell.py tests/app/test_bootstrap.py tests/gates/test_gate_service.py`
+- 结果：通过
+
+## 本轮推进：missions 读面与 L2/L3 新语义对齐（2026-04-19）
+
+### 本轮完成内容
+
+- `MissionControlService` 现在把 `mission_brief / product_document / option_memo` 的 `produced_by` 对齐到：
+  - `product_strategist`
+  - `product_integrator`
+- Gate A Markdown 里的产品角色标题已经直接使用目标 `L2` 角色名，不再显示旧 `Strategist / Scout / Explorer / Critic`。
+- 这让 mission 级 artifact 元数据、Markdown 审阅读面和组织蓝图三者不再互相打架。
+
+### 测试结果
+
+- `uv run pytest -q tests/missions/test_mission_control.py tests/gates/test_models.py tests/integration/test_e2e_journey.py`
+- `uv run ruff check src/codemesh/missions/control.py src/codemesh/missions/pipeline.py tests/missions/test_mission_control.py tests/gates/test_models.py tests/integration/test_e2e_journey.py`
+- `XDG_CACHE_HOME=/tmp/codemesh-cache uv run mypy src/codemesh/missions`
+- 结果：通过
+
+## 本轮推进：Gate B 改为架构批准停点，执行主线后移（2026-04-19）
+
+### 本轮完成内容
+
+- `MissionService` 状态机已改写为：
+  - `Gate A approve -> architecting -> Gate B pending`
+  - `Gate B approve -> planning/executing`
+- `MissionControlService` 不再在 Gate A 后直接拆 task 和执行；Gate A 现在只负责产出并持久化：
+  - `ArchitectureDocument`
+  - `architecture_viewpoint_cards`
+  - `Gate B` 审核 Markdown
+- `GoalBrief` 已升格为正式 artifact，并且只会在 `Gate B approve` 后写出，再驱动 `TaskTree / TaskContract / Execution / QA`。
+- 旧的 post-execution review 被压到 `Gate C / governance`，因此完成态不会再残留 `current_gate=gate_c`。
+
+### 测试结果
+
+- `uv run pytest -q tests/missions/test_mission_control.py tests/missions/test_mission_workflow.py tests/missions/test_orchestrator.py`
+- `uv run ruff check src/codemesh/missions tests/missions/test_mission_control.py tests/missions/test_mission_workflow.py tests/missions/test_orchestrator.py`
+- `UV_CACHE_DIR=/tmp/codemesh-uv-cache uv run mypy src/codemesh/missions`
+- 结果：通过
+
+## 本轮推进：MissionControl 暴露组织蓝图读面（2026-04-19）
+
+### 本轮完成内容
+
+- `MissionControlService` 新增 `get_organization_blueprint()`。
+- missions 控制层现在不只暴露 mission 级动态工件，也正式暴露 Builder 当前冻结的组织蓝图。
+- 这为后续“按层接线角色”提供了统一真相源，避免 API/CLI/TUI 各自复制一份角色树。
+
+### 测试结果
+
+- `uv run pytest -q tests/missions/test_mission_control.py`
+- `uv run ruff check src/codemesh/missions tests/missions/test_mission_control.py`
+- 结果：通过
+
+## 本轮推进：ArchitectureDocument 接入 mission 主链（2026-04-19）
+
+### 本轮完成内容
+
+- `MissionArtifactRefs` 新增 `architecture_document_id`。
+- Gate A 通过后，`MissionControlService` 会先生成并持久化 `ArchitectureDocument`，再继续进入 planning。
+- `MissionControlService.get_architecture_document()` 已成为正式读面；对于旧 mission，如果流程已经走过 Gate A 但还没有持久化该工件，会按当前 `product_document + planning_modules` 做兼容性回填。
+- 任务合同的 traceability 已开始记录 `architecture_document_ref`，为后续 T4 的严格追溯链打底。
+
+### 测试结果
+
+- `uv run pytest -q tests/missions/test_mission_control.py tests/missions/test_mission_workflow.py`
+- `uv run ruff check src/codemesh/missions tests/missions/test_mission_control.py tests/missions/test_mission_workflow.py`
+- 结果：通过
+
+## 本轮推进：Gate A 改为围绕 ProductDocument 审批（2026-04-19）
+
+### 本轮完成内容
+
+- `MissionArtifactRefs` 新增 `product_document_id`，mission 读模型现在正式追踪 Gate A 的主工件。
+- `create_mission()` 与 Gate A `REVISE` 重跑链路都会持久化 `product_document`，并把版本化 artifact id 纳入 mission 历史。
+- `MissionControlService.get_product_document()` 已成为正式读面；对旧 mission 若没有该工件，会按现有 `brief/cards/memo` 做兼容性回填，避免直接断读。
+- Gate A markdown 顶部现在先展示 `Product Document`，再展示 `Goal Brief` 与角色证据，审批对象不再是散装中间工件。
+- Gate A 审批包 `GateAReviewPackage` 已补入 `product_document`，CLI/TUI/API 读取到的审批包结构已与新主工件对齐。
+
+### 测试结果
+
+- `uv run pytest -q tests/missions/test_mission_control.py tests/missions/test_persistence.py tests/gates/test_gate_service.py`
+- 结果：通过
+
+## 本轮推进：Gate C 审批包与 Markdown 读面对齐（2026-04-17）
+
+### 本轮完成内容
+
+- `MissionControlService.get_gate_markdown()` 已支持 `GateName.GATE_C`，并直接基于当前治理读模型动态渲染审批文档。
+- `GateCReviewPackage` 的正式字段已经收口为 `goal_brief / brief / acceptance / governance / decision_log / failure_registry / proposals`，不再依赖临时 dict。
+- Gate A / Gate B / Gate C 的 Markdown 阅读结构已经统一到同一套骨架，用户看页面时不需要再猜内部 artifact 名称。
+
+### 测试结果
+
+- `uv run pytest tests/gates/test_gate_service.py tests/missions/test_mission_control.py tests/api/test_app.py tests/api/test_cli.py tests/integration/test_e2e_journey.py`
+- 结果：`137 passed`
+
+### 阶段性判断
+
+- Gate C 现在已经是正式读面的一部分，但它仍然是动态投影，不是独立持久化的 markdown artifact。
+
 ## 本轮推进：runtime-layout 真相源/派生源目录图（2026-03-29）
 
 ### 本轮完成内容
@@ -109,6 +370,22 @@
 ### 阶段性判断
 
 - Gate B checklist 的生成逻辑现在不再只埋在 `missions.control` 内部，外部文档已经能准确说明这条验收链。
+
+## 本轮推进：根文档检查切换到 README/TODO（2026-04-18）
+
+### 本轮完成内容
+
+- `MissionControlService` 生成 Gate B `documentation_check` 时，不再把已归档的 `SDK使用说明.md / 开发者API说明文档.md` 当成当前根文档。
+- 根文档检查现统一收口到 `README.md` 与 `TODO.md`，与仓库现行“两份当前文档”规则保持一致。
+- 回归测试已补上，明确断言 Gate B 文档清单包含 `README.md / TODO.md`，并排除旧根文档名。
+
+### 测试结果
+
+- `uv run pytest -q tests/missions/test_mission_control.py`
+
+### 阶段性判断
+
+- Gate B 的文档检查不再指向已归档材料，T0 文档体系收尾的运行时口径已经对齐。
 
 ## 本轮推进：MissionControl workspace 恢复动作闭环（2026-03-29）
 
@@ -564,6 +841,32 @@
 ### 阶段性判断
 
 - `missions` 模块文档现在已经把读模型、事件时间线和 API 恢复协议之间的边界讲清楚了。
+
+## 本轮完成内容（2026-03-29）
+
+- 为 `MissionArtifactRefs` 增加 `gate_a_markdown_id / gate_b_markdown_id`，把人类可读中间态文档纳入 mission read model。
+- `create_mission()` 现在会生成 Gate A Markdown 审阅文档，内容覆盖需求摘要、多角色脑暴、证据、风险与决策结论。
+- Gate A `REVISE` 重跑时会同时生成版本化 Markdown 工件，历史文档不覆盖，最新文档前移到新的 ref。
+- Gate A `APPROVE` 执行完成后会生成 Gate B Markdown 审阅文档，汇总 task tree、执行结果、QA、branch acceptance、repository QA 与最终结论。
+- 新增 `MissionControlService.get_brainstorm_markdown()` / `get_gate_markdown()` 读面，供后续 API/TUI 直接展示 Markdown。
+- 补充 missions 测试，覆盖 Gate A / Gate B Markdown 生成、revise 历史保留，以及跨进程持久化恢复。
+
+## 实现说明
+
+- Markdown 继续走现有 artifact store，不另起第二套存储；这样历史版本保留、持久化恢复和 artifact_ids 追踪都天然复用已有机制。
+- 这轮没有改旧的 JSON 审批包结构，只是新增 Markdown 引用和读接口，保证下游还没接 Markdown 的调用方不会被打坏。
+- Gate A Markdown 重点回答“为什么这么想、各角色分别怎么想、最后为什么这样收敛”；Gate B Markdown 重点回答“做了什么、测了什么、还有什么风险”。
+
+## 测试结果
+
+- `uv run pytest tests/missions/test_mission_control.py -q`
+- `uv run pytest tests/missions/test_persistence.py -q`
+- 结果：相关 missions 测试全部通过。
+
+## 阶段性判断
+
+- `missions` 模块现在不再只给机器读 JSON，也开始正式给 human in loop 提供可直接审阅的主文档。
+- Gate A revise 的“增量保留、最新前移”已经在 Markdown 工件层成立，后续 API/TUI 只需要把这层读面接出来即可。
 
 ## 本轮完成内容
 

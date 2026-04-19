@@ -1,5 +1,100 @@
 # PROCESS
 
+## 本轮推进：ArchitectureDocument 分离产品模块与执行模块词表（2026-04-19）
+
+### 本轮完成内容
+
+- `ArchitectureDocument` 新增 `approved_product_modules`，专门承接 Gate A 批准后的产品模块集合。
+- `recommended_modules` 继续保留为执行/计划层使用的模块词表，避免直接打断下游 planning / execution 约束。
+- 这样 Gate B 现在可以同时表达“上游产品 scope”和“当前执行分解”，而不是把两个概念挤在一个字段里。
+
+### 测试结果
+
+- `uv run pytest tests/planning/test_planning_service.py`
+- `uv run ruff check src/codemesh/planning tests/planning`
+- 结果：通过
+
+## 本轮推进：TaskContextContract 显式收口任务上下文（2026-04-19）
+
+### 本轮完成内容
+
+- `TaskContract` 不再依赖不稳定的 `after validator` 回填上下文字段。
+- 新增 `before validator` 归一化逻辑，`context_contract` 会稳定派生自：
+  - `depends_on`
+  - `traceability.option_memo_ref`
+  - `traceability.mission_brief_ref`
+  - `traceability.product_document_ref`
+  - `traceability.goal_brief_ref`
+  - `traceability.architecture_document_ref`
+- 合同校验进一步收紧：
+  - 只要声明了 `depends_on`，就必须显式声明 `inputs`
+  - `inputs` 只能引用声明过的依赖任务或批准过的 artifact refs
+  - `context_contract` 必须与 `traceability` 派生出的最小上下文完全一致
+- foundation planner 产出的任务合同现在会稳定落出这份结构化上下文，而不是让执行层去猜。
+
+### 测试结果
+
+- `uv run pytest -q tests/planning/test_planning_service.py tests/missions/test_mission_control.py tests/missions/test_mission_workflow.py tests/missions/test_persistence.py tests/missions/test_scheduler.py`
+- `uv run ruff check src/codemesh/planning tests/planning tests/missions/test_mission_workflow.py tests/missions/test_persistence.py tests/missions/test_scheduler.py`
+- `XDG_CACHE_HOME=/tmp/codemesh-cache uv run mypy src/codemesh/planning`
+- 结果：通过
+
+## 本轮推进：TaskContract scope 与上游追溯收紧（2026-04-19）
+
+### 本轮完成内容
+
+- `Traceability` 新增 `product_document_ref`，任务合同现在不再只追到 `mission_brief / architecture_document / goal_brief`，也会显式挂上批准后的产品文档。
+- `PlanningService.build_foundation_plan(...)` 新增 `architecture_document` 输入，并会校验待规划模块必须属于批准后的 `ArchitectureDocument.recommended_modules`。
+- 多模块 foundation plan 现在会从批准后的 `ArchitectureDocument.module_responsibilities` 派生 sibling `forbidden_paths`，把跨模块边界写进合同，而不是只留在口头规则里。
+- `verify` 类任务现在把 `PROCESS.md / README.md` 纳入自己的 `owned_paths`，让 docs 义务和执行围栏保持一致。
+
+### 测试结果
+
+- `uv run pytest -q tests/planning/test_planning_service.py tests/missions/test_mission_control.py tests/missions/test_mission_workflow.py`
+- `uv run ruff check src/codemesh/planning src/codemesh/missions/workflow.py src/codemesh/missions/control.py src/codemesh/missions/orchestrator.py tests/planning/test_planning_service.py tests/missions/test_mission_control.py`
+- `XDG_CACHE_HOME=/tmp/codemesh-cache uv run mypy src/codemesh/planning src/codemesh/missions`
+- 结果：通过
+
+## 本轮推进：TaskContract traceability 补入 Goal Brief 正式引用（2026-04-19）
+
+### 本轮完成内容
+
+- `Traceability` 新增 `goal_brief_ref`。
+- `PlanningService.build_foundation_plan(...)` 与模板层现在会把正式 `GoalBrief` 的 artifact id 透传到每个 `TaskContract`。
+- 这意味着 task 已经不再只追到：
+  - `mission_brief`
+  - `architecture_document`
+- 还会继续追到 `Gate B approve` 之后写出的正式执行锚点 `goal_brief`。
+
+### 测试结果
+
+- `uv run pytest -q tests/planning/test_planning_service.py tests/missions/test_mission_control.py tests/missions/test_mission_workflow.py`
+- `uv run ruff check src/codemesh/planning tests/planning`
+- 结果：通过
+
+## 本轮推进：ArchitectureDocument 最小工件落地（2026-04-19）
+
+### 本轮完成内容
+
+- planning 模块新增正式 `ArchitectureDocument` 及其结构化字段：
+  - `module_responsibilities`
+  - `data_flow`
+  - `interface_contracts`
+  - `boundary_rules`
+  - `task_decomposition_rules`
+- `PlanningService.build_architecture_document(...)` 已能基于已批准的 `ProductDocument` 生成最小架构蓝图。
+- foundation planner 新增 `architecture_document_ref` 透传，生成出的 `TaskContract.traceability` 不再只追到 `mission_brief`，也开始追到架构文档。
+
+### 测试结果
+
+- `uv run pytest -q tests/planning/test_planning_service.py tests/missions/test_mission_control.py`
+- `uv run ruff check src/codemesh/planning tests/planning`
+- 结果：通过
+
+### 阶段性判断
+
+- `planning` 现在不再只会“直接拆 task”；它开始先把批准后的产品目标压成一个可读、可查、可追溯的架构工件。
+
 ## 本轮推进：混合规划模板与选择器接缝（2026-03-29）
 
 ### 本轮完成内容

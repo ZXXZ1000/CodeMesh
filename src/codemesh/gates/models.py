@@ -2,25 +2,28 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field, model_validator
 
-from codemesh.decision.models import MissionBrief, OptionMemo, ViewpointCard
-from codemesh.execution.models import ExecutionReport
+from codemesh.architecture.models import ArchitectureViewpointCard, OssLeverageMemo
+from codemesh.decision.models import (
+    GoalBrief,
+    MissionBrief,
+    OptionMemo,
+    ProductDocument,
+    StrategicIntent,
+    StrategicViewpointCard,
+    ViewpointCard,
+)
 from codemesh.governance.models import (
     DecisionLogEntry,
     FailureRecord,
     GovernanceProposal,
     GovernanceSummary,
 )
-from codemesh.planning.models import TaskTree
-from codemesh.qa.models import (
-    AcceptanceSummary,
-    BranchAcceptanceReport,
-    QAReport,
-    RepositoryQAReport,
-)
+from codemesh.planning.models import ArchitectureDocument
+from codemesh.qa.models import AcceptanceSummary
 from codemesh.shared import StrictModel, utc_now
 
 
@@ -63,6 +66,10 @@ class GateSnapshot(StrictModel):
 
 
 class GateAReviewPackage(StrictModel):
+    strategic_intent: StrategicIntent | None = None
+    strategic_cards: tuple[StrategicViewpointCard, ...] = ()
+    product_document: ProductDocument
+    goal_brief: GoalBrief
     brief: MissionBrief
     option_memo: OptionMemo
     cards: tuple[ViewpointCard, ...]
@@ -102,26 +109,67 @@ class DocumentationChecklistItem(StrictModel):
     status: DocumentationStatus
 
 
+class GoalAlignmentItem(StrictModel):
+    claim: str
+    evidence: tuple[str, ...] = ()
+    status: CoverageStatus
+
+
+class ReviewKind(StrEnum):
+    VERIFICATION = "verification"
+    VALIDATION = "validation"
+
+
+class ReviewStatus(StrEnum):
+    PASS = "pass"
+    FAIL = "fail"
+    BLOCKED = "blocked"
+
+
+class UpwardReviewLayer(StrictModel):
+    layer_id: str
+    role: str
+    review_kind: ReviewKind
+    status: ReviewStatus
+    summary: str
+    evidence: tuple[str, ...] = ()
+    guidance: tuple[str, ...] = ()
+    artifact_refs: tuple[str, ...] = ()
+
+
+class UpwardReviewChain(StrictModel):
+    artifact_type: Literal["upward_review_chain"] = "upward_review_chain"
+    version: int = 1
+    overall_status: ReviewStatus
+    overall_summary: str
+    blocking_layer_ids: tuple[str, ...] = ()
+    layers: tuple[UpwardReviewLayer, ...] = ()
+
+
 class GateBChecklist(StrictModel):
+    goal_alignment: tuple[GoalAlignmentItem, ...] = ()
     requirement_coverage: tuple[RequirementCoverageItem, ...] = ()
     risk_assessment: tuple[RiskAssessmentItem, ...] = ()
     documentation_check: tuple[DocumentationChecklistItem, ...] = ()
 
 
 class GateBReviewPackage(StrictModel):
+    product_document: ProductDocument
+    oss_leverage_memo: OssLeverageMemo | None = None
+    architecture_document: ArchitectureDocument
     brief: MissionBrief
     option_memo: OptionMemo
-    task_tree: TaskTree | None = None
-    execution_reports: tuple[ExecutionReport, ...] = ()
-    qa_reports: tuple[QAReport, ...] = ()
-    branch_acceptance_reports: tuple[BranchAcceptanceReport, ...] = ()
-    repository_qa_report: RepositoryQAReport | None = None
-    acceptance: AcceptanceSummary
+    goal_brief_preview: GoalBrief
+    cards: tuple[ArchitectureViewpointCard, ...] = ()
     gate_b_checklist: GateBChecklist = Field(default_factory=GateBChecklist)
 
 
 class GateCReviewPackage(StrictModel):
+    goal_brief: GoalBrief
+    brief: MissionBrief
+    acceptance: AcceptanceSummary
     governance: GovernanceSummary
+    upward_review_chain: UpwardReviewChain | None = None
     decision_log: tuple[DecisionLogEntry, ...] = ()
     failure_registry: tuple[FailureRecord, ...] = ()
     proposals: tuple[GovernanceProposal, ...] = ()
@@ -139,3 +187,11 @@ class GatePacket(StrictModel):
     decision_history: tuple[GateDecision, ...] = ()
     review_package: GateAReviewPackage | GateBReviewPackage | GateCReviewPackage
     last_decision: GateDecision | None = None
+
+
+_MODEL_TYPES = globals()
+
+UpwardReviewLayer.model_rebuild(_types_namespace=_MODEL_TYPES)
+UpwardReviewChain.model_rebuild(_types_namespace=_MODEL_TYPES)
+GateCReviewPackage.model_rebuild(_types_namespace=_MODEL_TYPES)
+GatePacket.model_rebuild(_types_namespace=_MODEL_TYPES)

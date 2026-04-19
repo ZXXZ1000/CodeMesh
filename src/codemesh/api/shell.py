@@ -3,14 +3,22 @@ from __future__ import annotations
 import difflib
 import json
 import shlex
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from contextlib import redirect_stdout
 from dataclasses import dataclass
+from io import StringIO
+from pathlib import Path
 from typing import Any, TextIO, cast
+
+from rich.console import Console
+from rich.markdown import Markdown
 
 from codemesh.api.schemas import WORKSPACE_RECOVERY_ACTIONS
 from codemesh.api.services import (
     MissionApiService,
     MissionServiceUnavailableError,
+    invoke_brainstorm_markdown,
+    invoke_gate_markdown,
     invoke_task_intervention,
     invoke_workspace_recovery,
 )
@@ -21,22 +29,38 @@ from codemesh.missions import (
     MissionControlError,
     MissionControlService,
     MissionEvent,
+    MissionSchedulingError,
+    build_execution_batches,
+)
+from codemesh.presentation import (
+    render_batch_progress,
+    render_branch_acceptance,
+    render_repository_qa,
+    render_task_tree,
 )
 
 PromptInput = Callable[[str], str]
 INSPECT_SELECTORS = (
+    "organization-blueprint",
     "brief",
+    "goal-brief",
+    "product-document",
+    "architecture-document",
     "memo",
     "option-memo",
     "cards",
+    "brainstorm-markdown",
     "gate_packet",
+    "gate-markdown",
     "task_tree",
     "reports",
     "report <task_id>",
     "qa",
     "qa <task_id>",
     "repository-qa",
+    "module-delivery-bundles",
     "task-interventions",
+    "upward-review-chain",
     "runtime-health",
     "runtime-layout",
     "workspaces",
@@ -63,10 +87,12 @@ class InteractiveMissionShell:
     mission_id: str
     out: TextIO
     prompt_input: PromptInput = input
+    show_entry_gate_prompt: bool = False
 
     def run(self) -> int:
         self._write_banner()
         self._write_status()
+        self._write_entry_gate_prompt()
         while True:
             try:
                 raw_command = self.prompt_input(self._build_prompt())
@@ -241,6 +267,26 @@ class InteractiveMissionShell:
         if next_actions:
             self.out.write("next_actions: " + ",".join(next_actions) + "\n")
 
+    def _write_entry_gate_prompt(self) -> None:
+        if not self.show_entry_gate_prompt:
+            return
+        record = self._service.get_mission(self.mission_id)
+        gate_name = self._gate_value(record.mission_snapshot.current_gate)
+        if gate_name != GateName.GATE_A.value:
+            return
+        self.out.write("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n")
+        self.out.write("🚪 Gate A — 请审批方向\n\n")
+        report_path = self._gate_review_doc_path(GateName.GATE_A)
+        if report_path is not None:
+            self.out.write(f"📄 完整报告已保存: {report_path}\n\n")
+        else:
+            self.out.write("📄 完整报告已生成，可用 inspect gate-markdown 查看\n\n")
+        self.out.write("下一步操作：\n")
+        self.out.write("  approve              - 批准方向，继续执行\n")
+        self.out.write('  revise "your notes"  - 提出修改意见\n')
+        self.out.write("  reject               - 拒绝方向\n\n")
+        self.out.write("请输入 approve / revise / reject 继续。\n")
+
     def _write_timeline(self, args: list[str]) -> None:
         mode, limit = self._parse_watch_args(args)
         events = list(self._service.get_timeline(self.mission_id))
@@ -337,12 +383,42 @@ class InteractiveMissionShell:
             raise MissionControlError("inspect requires an artifact selector")
         selector = args[0].lower()
         payload: Any
-        if selector == "brief":
+        if selector in {
+            "organization-blueprint",
+            "organization_blueprint",
+            "organization",
+        }:
+            payload = self._service.get_organization_blueprint()
+        elif selector == "brief":
             payload = self._service.get_brief(self.mission_id)
+        elif selector in {"goal-brief", "goal_brief", "goalbrief"}:
+            payload = self._service.get_goal_brief(self.mission_id)
+        elif selector in {"product-document", "product_document", "productdocument"}:
+            payload = self._service.get_product_document(self.mission_id)
+        elif selector in {
+            "architecture-document",
+            "architecture_document",
+            "architecturedocument",
+        }:
+            payload = self._service.get_architecture_document(self.mission_id)
         elif selector in {"memo", "option-memo", "option_memo"}:
             payload = self._service.get_option_memo(self.mission_id)
         elif selector == "cards":
             payload = self._service.get_cards(self.mission_id)
+        elif selector in {
+            "brainstorm",
+            "brainstorm-markdown",
+            "brainstorm_markdown",
+            "brainstorm-md",
+            "brainstorm_md",
+        }:
+            self._write_markdown(
+                invoke_brainstorm_markdown(
+                    cast(MissionApiService, self._service),
+                    self.mission_id,
+                )
+            )
+            return
         elif selector in {"gate", "gate-packet", "gate_packet"}:
             record = self._service.get_mission(self.mission_id)
             if record.mission_snapshot.current_gate is None:
@@ -351,8 +427,42 @@ class InteractiveMissionShell:
                 self.mission_id,
                 record.mission_snapshot.current_gate,
             )
+        elif selector in {
+            "gate-markdown",
+            "gate_markdown",
+            "gate-md",
+            "gate_md",
+        }:
+            record = self._service.get_mission(self.mission_id)
+            current_gate = record.mission_snapshot.current_gate
+            if current_gate is None:
+                raise MissionControlError(
+                    "mission is not waiting on a gate; try 'inspect brainstorm-markdown' "
+                    "or run 'inspect targets' for supported selectors"
+                )
+            self._write_markdown(
+                invoke_gate_markdown(
+                    cast(MissionApiService, self._service),
+                    self.mission_id,
+                    current_gate,
+                )
+            )
+            return
         elif selector == "task_tree":
             payload = self._service.get_task_tree(self.mission_id)
+            self.out.write(
+                render_task_tree(
+                    payload,
+                    contracts=self._read_optional_payload("get_task_contracts"),
+                    execution_reports=self._read_optional_payload("get_execution_reports"),
+                    branch_acceptance_reports=self._read_optional_payload(
+                        "get_branch_acceptance_reports"
+                    ),
+                    color=self._supports_color_output(),
+                )
+            )
+            self.out.write("\n")
+            return
         elif selector in {"reports", "execution_reports"}:
             payload = self._service.get_execution_reports(self.mission_id)
         elif selector == "report":
@@ -372,11 +482,23 @@ class InteractiveMissionShell:
         elif selector in {"repository_qa", "repository-qa", "repository_qa_report"}:
             payload = self._service.get_repository_qa_report(self.mission_id)
         elif selector in {
+            "module_delivery_bundles",
+            "module-delivery-bundles",
+            "module-bundles",
+        }:
+            payload = self._service.get_module_delivery_bundles(self.mission_id)
+        elif selector in {
             "task_interventions",
             "task-interventions",
             "interventions",
         }:
             payload = self._service.get_task_interventions(self.mission_id)
+        elif selector in {
+            "upward_review_chain",
+            "upward-review-chain",
+            "review-chain",
+        }:
+            payload = self._service.get_upward_review_chain(self.mission_id)
         elif selector in {"runtime-health", "runtime_health"}:
             payload = self._service.get_runtime_health(self.mission_id)
         elif selector in {"runtime-layout", "runtime_layout"}:
@@ -423,6 +545,24 @@ class InteractiveMissionShell:
             raise self._unsupported_inspect_selector_error(selector)
         self.out.write(json.dumps(self._to_payload(payload), ensure_ascii=False, indent=2))
         self.out.write("\n")
+
+    def _read_optional_payload(self, method_name: str) -> Any:
+        reader = getattr(self._service, method_name, None)
+        if not callable(reader):
+            return ()
+        return reader(self.mission_id)
+
+    def _supports_color_output(self) -> bool:
+        isatty = getattr(self.out, "isatty", None)
+        return bool(callable(isatty) and isatty())
+
+    def _write_markdown(self, markdown_text: str) -> None:
+        if not self._supports_color_output():
+            self.out.write(markdown_text)
+            self.out.write("\n")
+            return
+        console = Console(file=self.out, force_terminal=True, color_system="truecolor")
+        console.print(Markdown(markdown_text))
 
     def _next_actions(self) -> tuple[str, ...]:
         return tuple(
@@ -481,7 +621,7 @@ class InteractiveMissionShell:
         elif mission.phase.value in {"governing", "completed"}:
             actions.append(("inspect proposals", "复核治理提案与最终治理结论"))
         else:
-            actions.append(("inspect brief", "确认目标、边界和验收标准"))
+            actions.append(("inspect goal-brief", "确认目标文档、边界和验收标准"))
         if self._workspace_recovery_command_visible():
             actions.append(
                 (
@@ -585,6 +725,469 @@ class InteractiveMissionShell:
             return None
         return matches[0]
 
+    @staticmethod
+    def _gate_value(gate: object) -> str | None:
+        value = getattr(gate, "value", gate)
+        if isinstance(value, str):
+            return value
+        return None
+
+    def _gate_review_doc_path(self, gate: GateName) -> str | None:
+        state_root = self.runtime.state_root
+        if state_root is None:
+            return None
+        artifact_refs_reader = getattr(self._service, "get_artifact_refs", None)
+        if not callable(artifact_refs_reader):
+            return None
+        artifact_refs = self._to_payload(artifact_refs_reader(self.mission_id))
+        if not isinstance(artifact_refs, dict):
+            return None
+        artifact_key = (
+            "gate_a_markdown_id"
+            if gate == GateName.GATE_A
+            else "gate_b_markdown_id"
+        )
+        artifact_id = artifact_refs.get(artifact_key)
+        if not isinstance(artifact_id, str) or not artifact_id:
+            return None
+        doc_path = Path(state_root) / "missions" / self.mission_id / "docs"
+        doc_path = doc_path / f"{artifact_id.replace(':', '__')}.md"
+        return self._display_path(doc_path)
+
+    def _write_gate_b_completion_prompt(self) -> None:
+        packet = self._to_payload(self._service.get_gate_packet(self.mission_id, GateName.GATE_B))
+        if not isinstance(packet, dict):
+            return
+        review_package = packet.get("review_package")
+        if not isinstance(review_package, dict):
+            return
+
+        self.out.write("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n")
+        self.out.write("架构收敛完成\n\n")
+
+        self._write_rendered_lines(self._render_gate_b_architecture_summary(review_package))
+        self._write_rendered_lines(self._render_gate_b_checklist(review_package))
+        self._write_rendered_lines(self._render_gate_b_architecture_roles(review_package))
+
+        patch_dir = self._patch_diff_dir_path()
+        if patch_dir is not None:
+            self.out.write(f"📄 Patch diff: {patch_dir}\n")
+        gate_b_doc = self._gate_review_doc_path(GateName.GATE_B)
+        if gate_b_doc is not None:
+            self.out.write(f"📄 Gate B 报告: {gate_b_doc}\n")
+
+        self.out.write("\n")
+        self.out.write("🚪 Gate B — 请审批架构\n\n")
+        self.out.write("可用操作：[approve] [revise] [reject]\n\n")
+        self.out.write("下一步操作：\n")
+        self.out.write("  approve  - 批准架构，进入 Goal Brief 与执行规划\n")
+        self.out.write("  revise   - 提出架构修改意见\n")
+        self.out.write("  reject   - 拒绝架构方案\n")
+
+    def _render_gate_b_architecture_summary(
+        self,
+        review_package: dict[str, Any],
+    ) -> tuple[str, ...]:
+        product_document = review_package.get("product_document")
+        architecture_document = review_package.get("architecture_document")
+        goal_brief_preview = review_package.get("goal_brief_preview")
+        if not isinstance(product_document, dict) or not isinstance(architecture_document, dict):
+            return ()
+
+        lines = ["架构摘要："]
+        product_goal = self._clean_text(product_document.get("goal"))
+        if product_goal:
+            lines.append(f"  Product Goal: {product_goal}")
+        architecture_title = self._clean_text(architecture_document.get("title"))
+        if architecture_title:
+            lines.append(f"  Architecture Title: {architecture_title}")
+        approved_product_modules = architecture_document.get("approved_product_modules")
+        if isinstance(approved_product_modules, Sequence) and not isinstance(
+            approved_product_modules,
+            str | bytes | bytearray,
+        ):
+            modules = tuple(
+                self._clean_text(entry)
+                for entry in approved_product_modules
+                if self._clean_text(entry)
+            )
+            if modules:
+                lines.append(f"  Approved Product Modules: {', '.join(modules)}")
+        execution_modules = architecture_document.get("recommended_modules")
+        if isinstance(execution_modules, Sequence) and not isinstance(
+            execution_modules,
+            str | bytes | bytearray,
+        ):
+            modules = tuple(
+                self._clean_text(entry) for entry in execution_modules if self._clean_text(entry)
+            )
+            if modules:
+                lines.append(f"  Execution Modules: {', '.join(modules)}")
+        rationale = self._clean_text(architecture_document.get("decision_rationale"))
+        if rationale:
+            lines.append(f"  Decision Rationale: {rationale}")
+        approval_recommendation = self._clean_text(
+            architecture_document.get("approval_recommendation")
+        )
+        if approval_recommendation:
+            lines.append(f"  Approval Recommendation: {approval_recommendation}")
+        review_synthesis = architecture_document.get("review_synthesis")
+        if isinstance(review_synthesis, Sequence) and not isinstance(
+            review_synthesis,
+            str | bytes | bytearray,
+        ):
+            synthesis = tuple(
+                self._clean_text(entry) for entry in review_synthesis if self._clean_text(entry)
+            )
+            if synthesis:
+                lines.append(f"  Review Synthesis: {synthesis[0]}")
+        review_risks = architecture_document.get("review_risks")
+        if isinstance(review_risks, Sequence) and not isinstance(
+            review_risks,
+            str | bytes | bytearray,
+        ):
+            risks = tuple(
+                self._clean_text(entry) for entry in review_risks if self._clean_text(entry)
+            )
+            if risks:
+                lines.append(f"  Open Risks: {', '.join(risks)}")
+        if isinstance(goal_brief_preview, dict):
+            goal = self._clean_text(goal_brief_preview.get("goal"))
+            if goal:
+                lines.append(f"  Goal Brief Preview: {goal}")
+        return tuple(lines)
+
+    def _render_gate_b_batch_progress(self) -> tuple[str, ...]:
+        contracts = self._read_optional_payload("get_task_contracts")
+        execution_reports = self._read_optional_payload("get_execution_reports")
+        if not isinstance(contracts, Sequence) or isinstance(contracts, str | bytes | bytearray):
+            return ()
+        if not contracts:
+            return ()
+        try:
+            execution_batches = build_execution_batches(list(contracts))
+        except MissionSchedulingError:
+            return ()
+
+        reports_by_task_id = {
+            str(report.task_id): report
+            for report in execution_reports
+            if hasattr(report, "task_id")
+        }
+        lines = ["执行批次："]
+        total_batches = len(execution_batches)
+        for index, batch in enumerate(execution_batches, start=1):
+            batch_payload = [
+                reports_by_task_id.get(
+                    contract.task_id,
+                    {"task_id": contract.task_id, "status": "pending"},
+                )
+                for contract in batch
+            ]
+            lines.append(
+                render_batch_progress(
+                    index,
+                    total_batches,
+                    batch_payload,
+                )
+            )
+        return tuple(lines)
+
+    def _render_gate_b_checklist(self, review_package: dict[str, Any]) -> tuple[str, ...]:
+        checklist = review_package.get("gate_b_checklist")
+        if not isinstance(checklist, dict):
+            return ()
+
+        lines = ["架构审查清单："]
+        for item in checklist.get("requirement_coverage", ()):
+            if not isinstance(item, dict):
+                continue
+            marker = self._coverage_marker(item.get("status"))
+            criterion = self._clean_text(item.get("criterion")) or "未命名验收项"
+            evidence = item.get("evidence")
+            evidence_text = ""
+            if isinstance(evidence, Sequence) and not isinstance(evidence, str | bytes | bytearray):
+                normalized = tuple(
+                    self._clean_text(entry) for entry in evidence if self._clean_text(entry)
+                )
+                if normalized:
+                    evidence_text = f" - {normalized[0]}"
+            lines.append(f"  需求覆盖 {marker} {criterion}{evidence_text}")
+        for item in checklist.get("documentation_check", ()):
+            if not isinstance(item, dict):
+                continue
+            marker = self._status_marker(item.get("status"))
+            label = self._clean_text(item.get("item")) or "未命名文档项"
+            lines.append(f"  文档检查 {marker} {label}")
+        for item in checklist.get("risk_assessment", ()):
+            if not isinstance(item, dict):
+                continue
+            severity = self._clean_text(item.get("severity")).lower()
+            marker = "❌" if severity == "high" else "⚠" if severity == "medium" else "•"
+            risk = self._clean_text(item.get("risk")) or "未命名风险"
+            source = self._clean_text(item.get("source"))
+            suffix = f" ({source})" if source else ""
+            lines.append(f"  风险 {marker} {risk}{suffix}")
+        return tuple(lines)
+
+    def _render_gate_b_architecture_roles(
+        self,
+        review_package: dict[str, Any],
+    ) -> tuple[str, ...]:
+        cards = review_package.get("cards")
+        if not isinstance(cards, Sequence) or isinstance(cards, str | bytes | bytearray):
+            return ()
+
+        lines = ["Architecture Roles:"]
+        for card in cards:
+            if not isinstance(card, dict):
+                continue
+            role = self._clean_text(card.get("role"))
+            summary = self._clean_text(card.get("summary"))
+            recommendation = self._clean_text(card.get("recommendation"))
+            label = role.replace("_", " ").title() if role else "Unknown"
+            lines.append(f"  {label}: {summary or 'no summary'}")
+            if recommendation:
+                lines.append(f"    -> {recommendation}")
+        return tuple(lines)
+
+    def _render_gate_b_branch_acceptance(
+        self,
+        review_package: dict[str, Any],
+    ) -> tuple[str, ...]:
+        reports = review_package.get("branch_acceptance_reports")
+        if not isinstance(reports, Sequence) or isinstance(reports, str | bytes | bytearray):
+            return ()
+
+        task_tree = review_package.get("task_tree")
+        nodes = task_tree.get("nodes", ()) if isinstance(task_tree, dict) else ()
+        node_by_task_id = {
+            self._clean_text(node.get("task_id")): node
+            for node in nodes
+            if isinstance(node, dict)
+        }
+        qa_reports = review_package.get("qa_reports")
+        qa_report_by_task_id = {}
+        if isinstance(qa_reports, Sequence) and not isinstance(qa_reports, str | bytes | bytearray):
+            qa_report_by_task_id = {
+                self._clean_text(report.get("task_id")): report
+                for report in qa_reports
+                if isinstance(report, dict)
+            }
+
+        lines = ["Branch Acceptance:"]
+        color = self._supports_color_output()
+        for report in reports:
+            if not isinstance(report, dict):
+                continue
+            branch_task_id = self._clean_text(report.get("branch_task_id"))
+            branch_node = node_by_task_id.get(branch_task_id, {})
+            branch_name = self._clean_text(branch_node.get("name")) or branch_task_id or "branch"
+            child_task_ids = report.get("child_task_ids", ())
+            subtask_statuses = []
+            if isinstance(child_task_ids, Sequence) and not isinstance(
+                child_task_ids, str | bytes | bytearray
+            ):
+                for task_id in child_task_ids:
+                    task_key = self._clean_text(task_id)
+                    subtask_statuses.append(
+                        qa_report_by_task_id.get(
+                            task_key,
+                            {"task_id": task_key, "status": "pending"},
+                        )
+                    )
+            checks = report.get("checks", ())
+            check_items = (
+                tuple(check for check in checks if isinstance(check, dict))
+                if isinstance(checks, Sequence) and not isinstance(checks, str | bytes | bytearray)
+                else ()
+            )
+            rendered = self._capture_renderer_output(
+                render_branch_acceptance,
+                branch_name,
+                subtask_statuses=subtask_statuses,
+                combined_test_result=(
+                    self._select_branch_test_result(check_items, report)
+                ),
+                cross_module_import_check=self._find_named_check(
+                    check_items,
+                    "cross_module_imports",
+                    "cross-module",
+                ),
+                domain_purity_check=self._find_named_check(
+                    check_items,
+                    "domain_purity",
+                    "domain-purity",
+                ),
+                color=color,
+            )
+            lines.extend(self._indent_lines(rendered, prefix="  "))
+        return tuple(lines)
+
+    def _render_gate_b_repository_qa(
+        self,
+        review_package: dict[str, Any],
+    ) -> str | None:
+        report = review_package.get("repository_qa_report")
+        if not isinstance(report, dict):
+            return None
+        checks = report.get("checks", ())
+        check_items = (
+            tuple(check for check in checks if isinstance(check, dict))
+            if isinstance(checks, Sequence) and not isinstance(checks, str | bytes | bytearray)
+            else ()
+        )
+        fallback_check = {
+            "status": report.get("status", "pass"),
+            "detail": report.get("summary", ""),
+        }
+        rendered = self._capture_renderer_output(
+            render_repository_qa,
+            ruff_check=self._find_named_check(check_items, "ruff_check", "ruff") or fallback_check,
+            mypy_check=self._find_named_check(check_items, "mypy_check", "mypy") or fallback_check,
+            file_length_violations=self._extract_check_violations(
+                self._find_named_check(
+                    check_items,
+                    "python_file_line_limit",
+                    "file_length",
+                )
+            ),
+            bare_except_violations=self._extract_check_violations(
+                self._find_named_check(
+                    check_items,
+                    "bare_except",
+                    "no_bare_except",
+                )
+            ),
+            color=self._supports_color_output(),
+        )
+        summary = self._clean_text(report.get("summary"))
+        if not summary:
+            return rendered
+        return rendered + f"\n  summary: {summary}"
+
+    def _patch_diff_dir_path(self) -> str | None:
+        state_root = self.runtime.state_root
+        if state_root is None:
+            return None
+        patch_dir = Path(state_root) / "patches" / self.mission_id
+        return self._display_path(patch_dir)
+
+    @staticmethod
+    def _capture_renderer_output(
+        renderer: Callable[..., str],
+        *args: Any,
+        **kwargs: Any,
+    ) -> str:
+        with StringIO() as sink, redirect_stdout(sink):
+            return renderer(*args, **kwargs)
+
+    def _write_rendered_lines(self, lines: Sequence[str]) -> None:
+        filtered_lines = [line for line in lines if line]
+        if not filtered_lines:
+            return
+        for line in filtered_lines:
+            self.out.write(f"{line}\n")
+        self.out.write("\n")
+
+    @staticmethod
+    def _coverage_marker(status: object) -> str:
+        value = InteractiveMissionShell._clean_text(status).lower()
+        if value == "covered":
+            return "✅"
+        if value == "partial":
+            return "⚠"
+        return "❌"
+
+    @staticmethod
+    def _status_marker(status: object) -> str:
+        value = InteractiveMissionShell._clean_text(status).lower()
+        return "✅" if value in {"pass", "passed", "success", "succeeded", "ok"} else "❌"
+
+    @staticmethod
+    def _find_named_check(
+        checks: Sequence[dict[str, Any]],
+        *candidate_names: str,
+    ) -> dict[str, Any] | None:
+        normalized_candidates = tuple(
+            name.lower().replace("-", "_").replace(" ", "_")
+            for name in candidate_names
+        )
+        for check in checks:
+            raw_name = InteractiveMissionShell._clean_text(check.get("name"))
+            normalized_name = raw_name.lower().replace("-", "_").replace(" ", "_")
+            if any(
+                normalized_name == candidate
+                or candidate in normalized_name
+                or normalized_name in candidate
+                for candidate in normalized_candidates
+            ):
+                return check
+        return None
+
+    @staticmethod
+    def _select_branch_test_result(
+        checks: Sequence[dict[str, Any]],
+        report: dict[str, Any],
+    ) -> dict[str, Any]:
+        for check in checks:
+            if InteractiveMissionShell._find_named_check(
+                (check,),
+                "cross_module_imports",
+                "domain_purity",
+            ):
+                continue
+            return check
+        return {
+            "status": report.get("status", "pending"),
+            "summary": report.get("summary", ""),
+        }
+
+    @staticmethod
+    def _extract_check_violations(check: dict[str, Any] | None) -> tuple[str, ...]:
+        if check is None:
+            return ()
+        status = InteractiveMissionShell._clean_text(check.get("status")).lower()
+        if status in {"pass", "passed", "success", "succeeded", "ok"}:
+            return ()
+        for key in ("violations", "offenders", "paths"):
+            payload = check.get(key)
+            if isinstance(payload, Sequence) and not isinstance(payload, str | bytes | bytearray):
+                values = tuple(
+                    InteractiveMissionShell._clean_text(item)
+                    for item in payload
+                    if InteractiveMissionShell._clean_text(item)
+                )
+                if values:
+                    return values
+        detail = InteractiveMissionShell._clean_text(check.get("detail"))
+        if not detail:
+            return ()
+        if ":" in detail:
+            detail = detail.split(":", 1)[1].strip()
+        return tuple(part.strip() for part in detail.split(",") if part.strip())
+
+    @staticmethod
+    def _indent_lines(text: str, *, prefix: str) -> tuple[str, ...]:
+        return tuple(f"{prefix}{line}" if line else prefix.rstrip() for line in text.splitlines())
+
+    @staticmethod
+    def _clean_text(value: object) -> str:
+        if isinstance(value, str):
+            return value.strip()
+        return str(value).strip() if value is not None else ""
+
+    def _display_path(self, path: Path) -> str:
+        resolved_path = path.resolve()
+        for anchor in (self.runtime.project_root.resolve(), Path.cwd().resolve()):
+            try:
+                relative = resolved_path.relative_to(anchor)
+            except ValueError:
+                continue
+            rendered = str(relative)
+            return rendered if rendered else "."
+        return str(resolved_path)
+
     def _handle_gate_action(self, action: GateAction, args: list[str]) -> None:
         record = self._service.get_mission(self.mission_id)
         current_gate = record.mission_snapshot.current_gate
@@ -604,6 +1207,9 @@ class InteractiveMissionShell:
         )
         self.mission_id = updated.mission_snapshot.mission_id
         self._write_status()
+        updated_gate = updated.mission_snapshot.current_gate
+        if current_gate != GateName.GATE_B and updated_gate == GateName.GATE_B:
+            self._write_gate_b_completion_prompt()
 
     def _handle_gate_c_action(self, action: GateAction, args: list[str]) -> None:
         if action == GateAction.REVISE:

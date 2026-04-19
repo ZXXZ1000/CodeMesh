@@ -75,6 +75,65 @@ def test_stub_executor_returns_success_report() -> None:
     assert report.docs_updated == ("src/codemesh/app/PROCESS.md",)
 
 
+def test_stub_executor_materializes_minimal_package_surface(tmp_path) -> None:
+    request = build_execution_request(
+        build_contract(),
+        mode=ExecutorMode.BUILD,
+        codebase_root=tmp_path,
+    )
+
+    ExecutionService().run(StubExecutor(), request)
+
+    assert (tmp_path / "src" / "codemesh" / "app" / "__init__.py").exists()
+    assert not (tmp_path / "tests" / "app" / "test_bootstrap.py").exists()
+    assert (tmp_path / "src" / "codemesh" / "app" / "README.md").exists()
+    assert (tmp_path / "src" / "codemesh" / "app" / "PROCESS.md").exists()
+
+
+def test_stub_executor_creates_owned_test_directory_without_placeholder_files(tmp_path) -> None:
+    contract = build_contract().model_copy(
+        update={
+            "tests": ("tests/app/",),
+            "filesystem_scope": FilesystemScope(
+                owned_paths=("src/codemesh/app/", "tests/app/"),
+                readable_paths=("src/codemesh/shared/",),
+            ),
+        }
+    )
+    request = build_execution_request(
+        contract,
+        mode=ExecutorMode.BUILD,
+        codebase_root=tmp_path,
+    )
+
+    ExecutionService().run(StubExecutor(), request)
+
+    test_root = tmp_path / "tests" / "app"
+    assert test_root.exists()
+    assert tuple(test_root.iterdir()) == ()
+
+
+def test_stub_executor_does_not_materialize_owned_test_file_placeholders(tmp_path) -> None:
+    contract = build_contract().model_copy(
+        update={
+            "filesystem_scope": FilesystemScope(
+                owned_paths=("src/codemesh/app/", "tests/app/"),
+                readable_paths=("src/codemesh/shared/",),
+            ),
+        }
+    )
+    request = build_execution_request(
+        contract,
+        mode=ExecutorMode.BUILD,
+        codebase_root=tmp_path,
+    )
+
+    ExecutionService().run(StubExecutor(), request)
+
+    assert (tmp_path / "tests" / "app").exists()
+    assert not (tmp_path / "tests" / "app" / "test_bootstrap.py").exists()
+
+
 def test_stub_executor_can_return_blocked_report() -> None:
     request = build_execution_request(build_contract(), mode=ExecutorMode.VERIFY)
 

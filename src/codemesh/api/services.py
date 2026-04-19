@@ -52,11 +52,29 @@ class MissionApiService(Protocol):
     def get_brief(self, mission_id: str) -> Any:
         """Return the mission brief payload."""
 
+    def get_goal_brief(self, mission_id: str) -> Any:
+        """Return the goal brief payload derived from the mission brief."""
+
+    def get_organization_blueprint(self) -> Any:
+        """Return the runtime organization blueprint and role contract tree."""
+
+    def get_product_document(self, mission_id: str) -> Any:
+        """Return the converged product document payload for Gate A review."""
+
+    def get_architecture_document(self, mission_id: str) -> Any:
+        """Return the approved architecture document payload after Gate A approval."""
+
     def get_cards(self, mission_id: str) -> Any:
         """Return the serialized viewpoint cards payload."""
 
     def get_option_memo(self, mission_id: str) -> Any:
         """Return the option memo payload."""
+
+    def get_brainstorm_markdown(self, mission_id: str) -> Any:
+        """Return the human-readable brainstorm markdown for a mission."""
+
+    def get_gate_markdown(self, mission_id: str, gate_name: Any) -> Any:
+        """Return the human-readable markdown for a gate review package."""
 
     def get_acceptance(self, mission_id: str) -> Any:
         """Return the mission acceptance payload."""
@@ -91,11 +109,17 @@ class MissionApiService(Protocol):
     def get_branch_acceptance_reports(self, mission_id: str) -> Any:
         """Return serialized branch acceptance reports."""
 
+    def get_module_delivery_bundles(self, mission_id: str) -> Any:
+        """Return serialized module delivery bundles."""
+
     def get_repository_qa_report(self, mission_id: str) -> Any:
         """Return the serialized repository qa report."""
 
     def get_task_interventions(self, mission_id: str) -> Any:
         """Return serialized task intervention records for a mission."""
+
+    def get_upward_review_chain(self, mission_id: str) -> Any:
+        """Return the serialized L4/L3/L2 upward review chain for a mission."""
 
     def get_runtime_health(self, mission_id: str) -> Any:
         """Return runtime/state consistency diagnostics for one mission."""
@@ -234,6 +258,91 @@ def invoke_workspace_recovery(
     )
 
 
+_BRAINSTORM_MARKDOWN_METHOD_NAMES = (
+    "get_brainstorm_markdown",
+    "get_brainstorm_doc",
+    "get_brainstorm_document",
+)
+_GATE_MARKDOWN_METHOD_NAMES = (
+    "get_gate_markdown",
+    "get_gate_review_markdown",
+    "get_gate_doc",
+)
+
+
+def invoke_brainstorm_markdown(
+    service: MissionApiService,
+    mission_id: str,
+) -> str:
+    return _invoke_markdown_method(
+        service,
+        method_names=_BRAINSTORM_MARKDOWN_METHOD_NAMES,
+        positional_args=(mission_id,),
+        unavailable_message=(
+            "brainstorm markdown is not available for this mission/runtime yet; "
+            "run 'inspect targets' for supported selectors"
+        ),
+    )
+
+
+def invoke_gate_markdown(
+    service: MissionApiService,
+    mission_id: str,
+    gate_name: Any,
+) -> str:
+    return _invoke_markdown_method(
+        service,
+        method_names=_GATE_MARKDOWN_METHOD_NAMES,
+        positional_args=(mission_id, gate_name),
+        unavailable_message=(
+            "gate markdown is not available for this mission/runtime yet; "
+            "run 'inspect targets' for supported selectors"
+        ),
+    )
+
+
+def _invoke_markdown_method(
+    service: MissionApiService,
+    *,
+    method_names: tuple[str, ...],
+    positional_args: tuple[Any, ...],
+    unavailable_message: str,
+) -> str:
+    for method_name in method_names:
+        candidate = getattr(service, method_name, None)
+        if callable(candidate):
+            return _normalize_markdown_payload(candidate(*positional_args))
+    raise MissionControlError(unavailable_message)
+
+
+def _normalize_markdown_payload(result: Any) -> str:
+    payload = _to_payload(result)
+    if isinstance(payload, str):
+        normalized = payload.strip()
+        if normalized:
+            return normalized
+    if isinstance(payload, dict):
+        for key in ("markdown", "content", "document"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    raise MissionControlError(
+        "markdown artifact payload is invalid; expected raw markdown text or a markdown field"
+    )
+
+
+def _to_payload(value: Any) -> Any:
+    if hasattr(value, "model_dump"):
+        return value.model_dump(mode="json")
+    if isinstance(value, tuple):
+        return [_to_payload(item) for item in value]
+    if isinstance(value, list):
+        return [_to_payload(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _to_payload(item) for key, item in value.items()}
+    return value
+
+
 def _call_workspace_recovery_method(
     method: Callable[..., Any],
     *,
@@ -297,11 +406,20 @@ def invoke_task_intervention(
             comments=guidance,
             decided_by=decided_by,
         )
+        intervention_payload = _record_task_intervention_if_supported(
+            service,
+            mission_id=mission_id,
+            task_id=task_id,
+            action=action,
+            guidance=guidance,
+            decided_by=decided_by,
+        )
         return {
             "task_id": task_id,
             "action": action,
             "guidance": guidance,
             "workspace": workspace_payload,
+            "intervention": intervention_payload,
         }
 
     if action == "manual_fix":

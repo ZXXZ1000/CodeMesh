@@ -22,9 +22,10 @@ class MissionPhase(StrEnum):
     UNDERSTANDING = "understanding"
     DECIDING = "deciding"
     GATE_A_PENDING = "gate_a_pending"
+    ARCHITECTING = "architecting"
+    GATE_B_PENDING = "gate_b_pending"
     PLANNING = "planning"
     EXECUTING = "executing"
-    GATE_B_PENDING = "gate_b_pending"
     GOVERNING = "governing"
     COMPLETED = "completed"
     REJECTED = "rejected"
@@ -54,15 +55,25 @@ class MissionSnapshot(StrictModel):
 
 
 class MissionArtifactRefs(StrictModel):
+    strategic_intent_id: str | None = None
+    strategic_viewpoint_cards_id: str | None = None
     mission_brief_id: str | None = None
+    product_document_id: str | None = None
+    architecture_document_id: str | None = None
+    architecture_viewpoint_cards_id: str | None = None
+    oss_leverage_memo_id: str | None = None
+    goal_brief_id: str | None = None
     viewpoint_cards_id: str | None = None
     option_memo_id: str | None = None
+    gate_a_markdown_id: str | None = None
     task_tree_id: str | None = None
     task_contract_ids: tuple[str, ...] = ()
     execution_report_ids: tuple[str, ...] = ()
     qa_report_ids: tuple[str, ...] = ()
     branch_acceptance_report_ids: tuple[str, ...] = ()
+    module_delivery_bundle_ids: tuple[str, ...] = ()
     repository_qa_report_id: str | None = None
+    gate_b_markdown_id: str | None = None
 
 
 class TaskInterventionRecord(StrictModel):
