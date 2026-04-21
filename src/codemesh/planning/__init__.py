@@ -16,16 +16,27 @@ from codemesh.planning.models import (
     PlanTemplate,
     PlanTemplateSelection,
     PlanTemplateSelector,
+    ProductExecutionMapping,
+    ProductExecutionMappingEntry,
+    ProductExecutionMappingStatus,
+    RollbackPlan,
     SharedModulePolicy,
     TaskContextContract,
     TaskContract,
     TaskNode,
     TaskNodeType,
+    TaskPhase,
     TaskTree,
     Traceability,
 )
 from codemesh.planning.selectors import DeterministicPlanTemplateSelector
 from codemesh.planning.service import PlanningService
+from codemesh.shared.types import (
+    TerminationContract,
+    TerminationKind,
+    TerminationObservation,
+    TerminationSignal,
+)
 
 __all__ = [
     "ArchitectureDocument",
@@ -47,11 +58,20 @@ __all__ = [
     "PlanTemplateSelector",
     "PlanningError",
     "PlanningService",
+    "ProductExecutionMapping",
+    "ProductExecutionMappingEntry",
+    "ProductExecutionMappingStatus",
+    "RollbackPlan",
     "SharedModulePolicy",
     "TaskContract",
     "TaskContextContract",
+    "TaskPhase",
     "TaskNode",
     "TaskNodeType",
     "TaskTree",
+    "TerminationContract",
+    "TerminationKind",
+    "TerminationObservation",
+    "TerminationSignal",
     "Traceability",
 ]

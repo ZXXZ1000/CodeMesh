@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from codemesh.app import build_runtime
 from codemesh.execution import StubExecutor
 from codemesh.gates import GateAction, GateDecision, GateName
@@ -97,13 +99,24 @@ def test_runtime_restores_persisted_planning_modules(tmp_path) -> None:
         MissionPhase.GOVERNING,
     }
     assert gate_b_record.mission_snapshot.current_gate in {None, GateName.GATE_B, GateName.GATE_C}
-    assert tuple(
-        contract.module
+    assert all(
+        contract.module == "qa"
         for contract in reloaded_runtime.mission_control_service.get_task_contracts(mission_id)
-    ) == ("qa", "qa")
+    )
 
 
-def test_runtime_restores_persisted_planning_template(tmp_path) -> None:
+@pytest.mark.parametrize(
+    ("raw_template", "expected_template"),
+    (
+        ("backend_crud", PlanTemplate.BACKEND_CRUD),
+        ("contract_freeze", PlanTemplate.CONTRACT_FREEZE),
+    ),
+)
+def test_runtime_restores_persisted_planning_template(
+    tmp_path,
+    raw_template: str,
+    expected_template: PlanTemplate,
+) -> None:
     state_root = tmp_path / "codemesh-state"
     project_root = tmp_path / "project"
     project_root.mkdir()
@@ -111,7 +124,7 @@ def test_runtime_restores_persisted_planning_template(tmp_path) -> None:
     runtime = build_runtime(project_root=project_root, state_root=state_root)
     created = runtime.mission_control_service.create_mission(
         "Build a user service",
-        plan_template="backend_crud",
+        plan_template=raw_template,
     )
     mission_id = created.mission_snapshot.mission_id
 
@@ -122,10 +135,10 @@ def test_runtime_restores_persisted_planning_template(tmp_path) -> None:
         GateDecision(gate=GateName.GATE_A, action=GateAction.APPROVE),
     )
 
-    assert restored.planning_template == PlanTemplate.BACKEND_CRUD
-    assert gate_a_record.planning_template == PlanTemplate.BACKEND_CRUD
+    assert restored.planning_template == expected_template
+    assert gate_a_record.planning_template == expected_template
     assert all(
-        contract.plan_template == PlanTemplate.BACKEND_CRUD
+        contract.plan_template == expected_template
         for contract in reloaded_runtime.mission_control_service.get_task_contracts(mission_id)
     )
 

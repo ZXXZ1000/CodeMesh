@@ -163,6 +163,7 @@ def test_collect_viewpoints_builds_all_four_roles_and_renders_missing_markdown()
     assert "latest comment" in critic_prompt
     assert critic_system_prompt is not None
     assert "You are the Business-Risk Analyst." in critic_system_prompt
+    assert "user trigger" in provider.calls[1][1]
 
 
 def test_collect_viewpoints_normalizes_stringified_list_fields() -> None:
@@ -241,6 +242,93 @@ def test_collect_viewpoints_normalizes_stringified_list_fields() -> None:
     assert cards[0].risks == ("scope drift", "contract leaks")
 
 
+def test_collect_viewpoints_normalizes_markdown_arrays_and_escaped_newlines() -> None:
+    provider = FakeProvider(
+        [
+            json.dumps(
+                {
+                    "summary": "Bound the slice.",
+                    "recommendation": "Start with contracts.",
+                    "position": "Keep it small.",
+                    "proposal": "Ship the minimum spine.",
+                    "implementation_path": ["Define contracts", "Implement provider"],
+                    "critical_analysis": "Big rewrites are noise.",
+                    "convergence_advice": "Approve the smallest slice.",
+                    "response_markdown": [
+                        "# Product Strategist View",
+                        "",
+                        "## Summary",
+                        "Bound the slice.",
+                    ],
+                    "evidence": ["raw_request"],
+                    "risks": ["scope drift"],
+                }
+            ),
+            json.dumps(
+                {
+                    "summary": "Stay typed.",
+                    "recommendation": "Use conservative Python boundaries.",
+                    "position": "Typed modules win.",
+                    "proposal": (
+                        "When an operator starts the flow, I want explicit types, "
+                        "so I can trust the output."
+                    ),
+                    "implementation_path": ["Model outputs", "Validate JSON"],
+                    "critical_analysis": "Skipping types leaks bugs.",
+                    "convergence_advice": "Keep interfaces explicit.",
+                    "response_markdown": (
+                        "# JTBD Analyst View\\n\\n## Job Story\\n"
+                        "When the operator starts, I want typed outputs, "
+                        "so I can trust the result."
+                    ),
+                    "evidence": ["coding_profile"],
+                    "risks": ["typing drift"],
+                }
+            ),
+            json.dumps(
+                {
+                    "summary": "Leave room for growth.",
+                    "recommendation": "Keep extension seams at module boundaries.",
+                    "position": "Future hooks, not future code.",
+                    "proposal": "Keep adapters swappable.",
+                    "implementation_path": ["Stabilize contract", "Add hooks later"],
+                    "critical_analysis": "Speculative code expands scope.",
+                    "convergence_advice": "Document seams only.",
+                    "evidence": ["deliverables"],
+                    "risks": ["future coupling"],
+                }
+            ),
+            json.dumps(
+                {
+                    "summary": "Expose merge risks early.",
+                    "recommendation": "Lock ownership and JSON contracts.",
+                    "position": "Unclear ownership is a blocker.",
+                    "proposal": "Validate every role output.",
+                    "implementation_path": ["Name risks", "Reject invalid payloads"],
+                    "critical_analysis": "Hidden coupling will break later.",
+                    "convergence_advice": "Review critic output before execution.",
+                    "evidence": ["prior cards"],
+                    "risks": ["merge hazards"],
+                }
+            ),
+        ]
+    )
+    strategy = LlmDecisionStrategy(provider)
+    brief = MissionBrief(
+        goal="Implement the LLM decision loop",
+        constraints=("tests_required",),
+        deliverables=("viewpoint cards",),
+        acceptance_criteria=("structured outputs",),
+        coding_profile=CodingProfile(language="python", runtime="3.11"),
+    )
+
+    cards = strategy.collect_viewpoints(brief)
+
+    assert cards[0].response_markdown == "# Product Strategist View\n## Summary\nBound the slice."
+    assert "## Job Story" in cards[1].response_markdown
+    assert "\\n" not in cards[1].response_markdown
+
+
 def test_decide_parses_option_memo_and_includes_viewpoint_context() -> None:
     provider = FakeProvider(
         [
@@ -275,9 +363,52 @@ def test_decide_parses_option_memo_and_includes_viewpoint_context() -> None:
     assert memo.modules == ("decision", "llm")
     prompt, system_prompt = provider.calls[0]
     assert "Viewpoint cards:" in prompt
+    assert "Module output contract:" in prompt
+    assert "stable `snake_case` identifiers only" in prompt
+    assert "Do not elevate internal control or approval infrastructure" in prompt
     assert "latest note" in prompt
     assert system_prompt is not None
     assert "You are the Product Integrator." in system_prompt
+    assert "reuse existing surface names" in system_prompt
+    assert "do not promote internal control or approval infrastructure" in system_prompt
+    assert (
+        "Do not turn product approval vocabulary into architecture decomposition "
+        "vocabulary." in system_prompt
+    )
+
+
+def test_decide_filters_architecture_only_module_labels() -> None:
+    provider = FakeProvider(
+        [
+            json.dumps(
+                {
+                    "recommended_option": "llm_decision_slice",
+                    "rationale": "Keep the slice grounded in user-visible surfaces.",
+                    "risks": ["json drift", "scope drift", "scope drift"],
+                    "modules": [
+                        "decision",
+                        "canonical_selector_registry",
+                        "verification_tests_and_docs_sync",
+                        "llm",
+                    ],
+                    "rejected_options": ["rule_only_fallback"],
+                }
+            )
+        ]
+    )
+    strategy = LlmDecisionStrategy(provider)
+    brief = MissionBrief(
+        goal="Implement the LLM decision loop",
+        constraints=("tests_required",),
+        deliverables=("mission brief", "option memo"),
+        acceptance_criteria=("structured outputs",),
+        coding_profile=CodingProfile(language="python", runtime="3.11"),
+    )
+
+    memo = strategy.decide(brief, _build_cards())
+
+    assert memo.modules == ("decision", "llm")
+    assert memo.risks == ("json drift", "scope drift")
 
 
 def test_strategy_wraps_provider_failure_in_decision_error() -> None:
@@ -475,6 +606,8 @@ def test_build_bundle_stream_yields_role_events_and_final_bundle() -> None:
     assert bundle.strategic_intent.goal == "Implement the LLM decision loop"
     assert bundle.option_memo.recommended_option == "llm_decision_slice"
     assert bundle.product_document.recommended_option == "llm_decision_slice"
+    assert bundle.product_document.product_narrative
+    assert len(bundle.product_document.user_stories) == 3
     assert bundle.product_document.viewpoints
     assert tuple(card.role for card in bundle.cards) == (
         ViewpointRole.PRODUCT_STRATEGIST,

@@ -434,6 +434,7 @@ def test_interactive_shell_inspect_targets_lists_supported_selectors() -> None:
     assert '"operations-diagnosis"' in output
     assert '"runtime-health"' in output
     assert '"runtime-layout"' in output
+    assert '"gate-markdown-audit"' in output
     assert '"operation-trace <trace_id>"' in output
 
 
@@ -545,6 +546,44 @@ def test_interactive_resume_shell_can_inspect_gate_packet_and_brief(tmp_path, ca
     assert '"artifact_type": "mission_brief"' in output
     assert '"summary": "repository checks passed (' in output
     assert '"name": "python_file_line_limit"' in output
+
+
+def test_interactive_resume_shell_can_inspect_gate_markdown_audit(tmp_path, capsys) -> None:
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    state_root = tmp_path / "codemesh-state"
+    create_exit_code = main(
+        [
+            "mission",
+            "create",
+            "Build a user service",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            str(state_root),
+        ]
+    )
+    created_payload = capsys.readouterr().out
+    mission_id = json.loads(created_payload)["mission"]["mission_snapshot"]["mission_id"]
+    stdout = StringIO()
+    commands = iter(["inspect gate-markdown-audit", "quit"])
+
+    resume_exit_code = _run_resume(
+        mission_id,
+        project_root=str(project_root),
+        state_root=str(state_root),
+        executor_command=None,
+        out=stdout,
+        prompt_input=lambda _prompt: next(commands),
+    )
+
+    assert create_exit_code == 0
+    assert resume_exit_code == 0
+    output = stdout.getvalue()
+    assert "# Gate A Review -" in output
+    assert "#### Role System Prompt" in output
+    assert "You are the Product Strategist." in output
 
 
 def test_interactive_resume_shell_can_open_workspace_when_available(tmp_path, capsys) -> None:

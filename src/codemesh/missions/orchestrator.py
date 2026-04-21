@@ -8,7 +8,7 @@ from codemesh.governance import GovernanceService, GovernanceSummary
 from codemesh.missions.models import Mission, MissionSnapshot
 from codemesh.missions.service import MissionService
 from codemesh.missions.workflow import MissionWorkflowService, MissionWorkflowSummary
-from codemesh.planning import ArchitectureDocument, PlanningService
+from codemesh.planning import ArchitectureDocument, PlanningService, ProductExecutionMapping
 from codemesh.qa import QAReport
 from codemesh.shared import StrictModel
 
@@ -83,9 +83,21 @@ class MissionOrchestrator:
             architecture_document_id,
             architecture_document,
         )
+        product_execution_mapping = self._planning_service.build_product_execution_mapping(
+            architecture_document=architecture_document,
+            architecture_document_ref=architecture_document_id,
+        )
+        product_execution_mapping_id = f"product_execution_mapping:{mission.mission_id}"
+        mission = self._store_artifact_with_id(
+            mission,
+            product_execution_mapping_id,
+            product_execution_mapping,
+        )
         goal_brief = self._build_goal_brief(
             decision_bundle=decision_bundle,
             architecture_document=architecture_document,
+            product_execution_mapping=product_execution_mapping,
+            product_execution_mapping_ref=product_execution_mapping_id,
         )
         goal_brief_id = f"goal_brief:{mission.mission_id}"
         mission = self._store_artifact_with_id(mission, goal_brief_id, goal_brief)
@@ -104,6 +116,7 @@ class MissionOrchestrator:
             goal_brief_ref=goal_brief_id,
             architecture_document=architecture_document,
             architecture_document_ref=architecture_document_id,
+            product_execution_mapping_ref=product_execution_mapping_id,
         )
         workflow_summary = self._workflow_service.execute_foundation(
             planned.mission,
@@ -133,6 +146,7 @@ class MissionOrchestrator:
                 f"viewpoint_cards:{mission.mission_id}",
                 f"product_document:{mission.mission_id}",
                 architecture_document_id,
+                product_execution_mapping_id,
                 goal_brief_id,
                 f"option_memo:{mission.mission_id}",
                 *planned.task_contract_ids,
@@ -174,6 +188,8 @@ class MissionOrchestrator:
         *,
         decision_bundle: DecisionBundle,
         architecture_document: ArchitectureDocument,
+        product_execution_mapping: ProductExecutionMapping,
+        product_execution_mapping_ref: str | None = None,
     ) -> GoalBrief:
         brief = decision_bundle.mission_brief
         product_document = decision_bundle.product_document
@@ -192,11 +208,17 @@ class MissionOrchestrator:
                 (
                     *product_document.in_scope,
                     *(
-                        f"approved module: {module}"
-                        for module in architecture_document.recommended_modules
+                        f"execution module: {module}"
+                        for module in product_execution_mapping.execution_modules
                     ),
                 )
             )
+        )
+        module_traceability = tuple(
+            f"{entry.execution_module} -> "
+            f"{', '.join(entry.product_scope_refs) if entry.product_scope_refs else 'none'} "
+            f"({entry.status.value})"
+            for entry in product_execution_mapping.entries
         )
         return GoalBrief(
             goal=product_document.goal,
@@ -204,6 +226,10 @@ class MissionOrchestrator:
             out_of_scope=product_document.out_of_scope,
             acceptance_criteria=product_document.acceptance_criteria,
             risk_boundaries=risk_boundaries,
+            approved_product_modules=product_execution_mapping.approved_product_modules,
+            execution_modules=product_execution_mapping.execution_modules,
+            module_traceability=module_traceability,
+            product_execution_mapping_ref=product_execution_mapping_ref,
             coding_profile=brief.coding_profile,
         )
 

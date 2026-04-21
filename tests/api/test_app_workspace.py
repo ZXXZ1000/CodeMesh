@@ -3,9 +3,9 @@ from __future__ import annotations
 import subprocess
 
 from fastapi.testclient import TestClient
-from test_app import FakeMissionService, FakeRuntime
 
 from codemesh.api import create_app
+from tests.api.test_app import FakeMissionService, FakeRuntime
 
 
 def test_codebase_endpoint_returns_directory_and_file_views(tmp_path) -> None:

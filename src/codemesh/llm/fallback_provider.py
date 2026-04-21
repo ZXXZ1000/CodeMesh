@@ -15,10 +15,14 @@ from codemesh.llm.provider import LlmProvider, LlmProviderConfig
 logger = logging.getLogger(__name__)
 
 ENV_CODEX_MODEL = "CODEMESH_CODEX_MODEL"
+ENV_LLM_TIMEOUT_SECONDS = "CODEMESH_LLM_TIMEOUT_SECONDS"
+ENV_CODEX_TIMEOUT_SECONDS = "CODEMESH_CODEX_TIMEOUT_SECONDS"
 ENV_GEMINI_API_KEY = "GEMINI_API_KEY"
 ENV_ANTHROPIC_API_KEY = "ANTHROPIC_API_KEY"
 ENV_GEMINI_MODEL = "CODEMESH_GEMINI_MODEL"
 ENV_ANTHROPIC_MODEL = "CODEMESH_ANTHROPIC_MODEL"
+ENV_GEMINI_TIMEOUT_SECONDS = "CODEMESH_GEMINI_TIMEOUT_SECONDS"
+ENV_ANTHROPIC_TIMEOUT_SECONDS = "CODEMESH_ANTHROPIC_TIMEOUT_SECONDS"
 DEFAULT_CODEX_MODEL = "gpt-5.4"
 DEFAULT_GEMINI_MODEL = "gemini-2.0-flash"
 DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-20250514"
@@ -304,9 +308,27 @@ def build_default_provider_chain(
     codex_model = active_environ.get(ENV_CODEX_MODEL, DEFAULT_CODEX_MODEL).strip()
     gemini_model = active_environ.get(ENV_GEMINI_MODEL, DEFAULT_GEMINI_MODEL).strip()
     anthropic_model = active_environ.get(ENV_ANTHROPIC_MODEL, DEFAULT_ANTHROPIC_MODEL).strip()
-    resolved_codex_config = codex_config or LlmProviderConfig(model=codex_model)
-    resolved_gemini_config = gemini_config or LlmProviderConfig(model=gemini_model)
-    resolved_anthropic_config = anthropic_config or LlmProviderConfig(model=anthropic_model)
+    resolved_codex_config = codex_config or LlmProviderConfig(
+        model=codex_model,
+        timeout=_resolve_timeout(
+            active_environ,
+            specific_key=ENV_CODEX_TIMEOUT_SECONDS,
+        ),
+    )
+    resolved_gemini_config = gemini_config or LlmProviderConfig(
+        model=gemini_model,
+        timeout=_resolve_timeout(
+            active_environ,
+            specific_key=ENV_GEMINI_TIMEOUT_SECONDS,
+        ),
+    )
+    resolved_anthropic_config = anthropic_config or LlmProviderConfig(
+        model=anthropic_model,
+        timeout=_resolve_timeout(
+            active_environ,
+            specific_key=ENV_ANTHROPIC_TIMEOUT_SECONDS,
+        ),
+    )
 
     available: dict[str, _ProviderEntry] = {
         "codex": _ProviderEntry(
@@ -341,6 +363,27 @@ def build_default_provider_chain(
         raise ValueError("default provider chain resolved to zero configured providers")
 
     return FallbackProvider(*(entry for entry in providers))
+
+
+def _resolve_timeout(
+    environ: Mapping[str, str],
+    *,
+    specific_key: str,
+) -> int:
+    for key in (specific_key, ENV_LLM_TIMEOUT_SECONDS):
+        raw_value = environ.get(key, "").strip()
+        if not raw_value:
+            continue
+        try:
+            parsed = int(raw_value)
+        except ValueError:
+            logger.warning("ignoring non-integer LLM timeout override %s=%r", key, raw_value)
+            continue
+        if parsed <= 0:
+            logger.warning("ignoring non-positive LLM timeout override %s=%r", key, raw_value)
+            continue
+        return parsed
+    return LlmProviderConfig(model=DEFAULT_CODEX_MODEL).timeout
 
 
 def _load_json_response(

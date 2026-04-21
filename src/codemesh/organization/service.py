@@ -663,7 +663,7 @@ class OrganizationService:
                     runtime_notes=(
                         "ArchitectureService now runs the six existing L3 architecture roles through live LLM viewpoint generation and feeds them into Gate B.",
                         "The organization blueprint now also freezes a mandatory Open-Source Leverage Analyst checkpoint before architecture freeze.",
-                        "The runtime still builds the base ArchitectureDocument from a deterministic skeleton and has not yet wired the OSS leverage checkpoint into live L3 execution.",
+                        "The OSS leverage checkpoint is now wired into live L3 convergence and emits a reviewed OSS Leverage Memo before architecture freeze.",
                     ),
                 ),
                 OrganizationLayer(
@@ -873,7 +873,7 @@ class OrganizationService:
                     runtime_notes=(
                         "BranchAcceptance and ModuleDeliveryBundle runtime artifacts now exist and non-passing bundles emit retry_with_guidance records.",
                         "Mission read surfaces now expose module-delivery bundles, task interventions, and failure-registry evidence for L5 decisions.",
-                        "T9 still needs a full end-to-end proof that these L5 send-back paths behave correctly under a real mission.",
+                        "T9-E proved the passing bundle path through upward review on a real mission; failing send-back branches are still covered mainly by targeted tests rather than a live failing mission.",
                     ),
                 ),
                 OrganizationLayer(
@@ -924,7 +924,7 @@ class OrganizationService:
                     runtime_notes=(
                         "ExecutionService and Codex adapters already exist and the mainline no longer falls back to StubExecutor.",
                         "QA now fails closed when PROCESS.md evidence is missing, so code without cycle records cannot masquerade as a completed delivery.",
-                        "T9 still needs a full real-AI mission run that proves L6 output survives upward review without slipping back into demo behavior.",
+                        "T9-E real-AI mission run proved that L6 delivery can survive QA, module bundling, repository QA, and upward review without falling back to demo behavior.",
                     ),
                 ),
             ),
@@ -959,7 +959,7 @@ class OrganizationService:
             ),
             current_gaps=(
                 "L1 strategic intent roles are defined but not yet wired into runtime.",
-                "The Open-Source Leverage Analyst is now part of the target L3 blueprint but is not yet wired into live architecture convergence.",
-                "T9 is still unfinished: the full real-AI path from vague strategic input through upward review has not yet been exercised end to end.",
+                "Planning still needs stronger semantic template selection for contract-freeze slices beyond the cases already covered by current heuristics.",
+                "Real failing-mission send-back coverage still needs a true end-to-end replay instead of relying mostly on targeted tests.",
             ),
         )

@@ -368,12 +368,14 @@ class QAService:
         python_files: tuple[Path, ...],
         init_files: tuple[Path, ...],
         config: RepositoryCheckConfig | None = None,
+        touched_python_files: tuple[Path, ...] | None = None,
     ) -> RepositoryQAReport:
         return self._repository_checks.evaluate_repository(
             test_files=test_files,
             python_files=python_files,
             init_files=init_files,
             config=config,
+            touched_python_files=touched_python_files,
         )
 
     def build_repository_config(

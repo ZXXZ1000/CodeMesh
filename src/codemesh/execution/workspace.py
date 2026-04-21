@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 import shutil
 import subprocess
@@ -839,10 +840,211 @@ def _build_workspace_visible_paths(
             *tests,
         )
     )
+    visible = _expand_internal_python_dependencies(
+        project_root=project_root,
+        visible_paths=visible,
+    )
     runtime_files = tuple(
         filename for filename in ROOT_RUNTIME_FILES if (project_root / filename).is_file()
     )
     return _normalize_workspace_paths((*visible, *runtime_files))
+
+
+def _expand_internal_python_dependencies(
+    *,
+    project_root: Path,
+    visible_paths: tuple[str, ...],
+) -> tuple[str, ...]:
+    expanded = list(_normalize_workspace_paths(visible_paths))
+    seen_files: set[Path] = set()
+
+    while True:
+        discovered: list[str] = []
+        for python_file in _iter_visible_python_files(
+            project_root=project_root,
+            visible_paths=tuple(expanded),
+        ):
+            if python_file in seen_files:
+                continue
+            seen_files.add(python_file)
+            for dependency_path in _extract_internal_dependency_paths(
+                project_root=project_root,
+                python_file=python_file,
+            ):
+                if dependency_path not in expanded and dependency_path not in discovered:
+                    discovered.append(dependency_path)
+        if not discovered:
+            break
+        expanded.extend(discovered)
+
+    return _normalize_workspace_paths(tuple(expanded))
+
+
+def _iter_visible_python_files(
+    *,
+    project_root: Path,
+    visible_paths: tuple[str, ...],
+) -> tuple[Path, ...]:
+    python_files: list[Path] = []
+    for visible_path in visible_paths:
+        normalized_path = visible_path.rstrip("/")
+        if not normalized_path:
+            continue
+        source_path = project_root / normalized_path
+        if source_path.is_file():
+            if source_path.suffix == ".py":
+                python_files.append(source_path)
+            continue
+        if not source_path.is_dir():
+            continue
+        for candidate in source_path.rglob("*.py"):
+            if candidate.is_file() and not _is_ignored_path(candidate.relative_to(source_path)):
+                python_files.append(candidate)
+    return tuple(dict.fromkeys(python_files))
+
+
+def _extract_internal_dependency_paths(
+    *,
+    project_root: Path,
+    python_file: Path,
+) -> tuple[str, ...]:
+    try:
+        module = ast.parse(python_file.read_text(encoding="utf-8"), filename=str(python_file))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return ()
+
+    current_module_parts = _python_module_parts(project_root=project_root, python_file=python_file)
+    current_package_parts = _python_package_parts(
+        current_module_parts=current_module_parts,
+        python_file=python_file,
+    )
+    dependencies: list[str] = []
+
+    for node in ast.walk(module):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                dependency_path = _resolve_internal_module_visible_path(
+                    project_root=project_root,
+                    module_parts=tuple(part for part in alias.name.split(".") if part),
+                )
+                if dependency_path and dependency_path not in dependencies:
+                    dependencies.append(dependency_path)
+            continue
+        if not isinstance(node, ast.ImportFrom):
+            continue
+
+        base_module_parts = _resolve_import_from_module_parts(
+            current_package_parts=current_package_parts,
+            level=node.level,
+            module_name=node.module,
+        )
+        if base_module_parts:
+            dependency_path = _resolve_internal_module_visible_path(
+                project_root=project_root,
+                module_parts=base_module_parts,
+            )
+            if dependency_path and dependency_path not in dependencies:
+                dependencies.append(dependency_path)
+        for alias in node.names:
+            if alias.name == "*":
+                continue
+            alias_parts = tuple(part for part in alias.name.split(".") if part)
+            candidate_parts = (*base_module_parts, *alias_parts)
+            dependency_path = _resolve_internal_module_visible_path(
+                project_root=project_root,
+                module_parts=candidate_parts,
+            )
+            if dependency_path and dependency_path not in dependencies:
+                dependencies.append(dependency_path)
+
+    return tuple(dependencies)
+
+
+def _python_module_parts(*, project_root: Path, python_file: Path) -> tuple[str, ...]:
+    try:
+        relative_parts = python_file.relative_to(project_root).parts
+    except ValueError:
+        return ()
+    if not relative_parts:
+        return ()
+
+    module_parts = list(relative_parts)
+    if module_parts[0] == "src" and len(module_parts) > 1:
+        module_parts = module_parts[1:]
+    filename = module_parts[-1]
+    if filename == "__init__.py":
+        return tuple(module_parts[:-1])
+    if filename.endswith(".py"):
+        module_parts[-1] = filename[:-3]
+        return tuple(module_parts)
+    return ()
+
+
+def _python_package_parts(
+    *,
+    current_module_parts: tuple[str, ...],
+    python_file: Path,
+) -> tuple[str, ...]:
+    if not current_module_parts:
+        return ()
+    if python_file.name == "__init__.py":
+        return current_module_parts
+    return current_module_parts[:-1]
+
+
+def _resolve_import_from_module_parts(
+    *,
+    current_package_parts: tuple[str, ...],
+    level: int,
+    module_name: str | None,
+) -> tuple[str, ...]:
+    if level <= 0:
+        return tuple(part for part in (module_name or "").split(".") if part)
+
+    if not current_package_parts:
+        return ()
+
+    base_length = len(current_package_parts) - (level - 1)
+    if base_length < 0:
+        return ()
+    relative_parts = current_package_parts[:base_length]
+    if not module_name:
+        return relative_parts
+    return (*relative_parts, *tuple(part for part in module_name.split(".") if part))
+
+
+def _resolve_internal_module_visible_path(
+    *,
+    project_root: Path,
+    module_parts: tuple[str, ...],
+) -> str | None:
+    if not module_parts:
+        return None
+
+    search_roots = (
+        project_root / "src",
+        project_root,
+    )
+    for root in search_roots:
+        module_dir = root.joinpath(*module_parts)
+        package_init = module_dir / "__init__.py"
+        if package_init.is_file():
+            return _module_visible_path(project_root=project_root, module_path=module_dir)
+        module_file = root.joinpath(*module_parts[:-1], f"{module_parts[-1]}.py")
+        if module_file.is_file():
+            return _module_visible_path(project_root=project_root, module_path=module_file)
+    return None
+
+
+def _module_visible_path(*, project_root: Path, module_path: Path) -> str:
+    relative_path = module_path.relative_to(project_root)
+    relative_parts = relative_path.parts
+    if relative_parts[:2] == ("src", "codemesh"):
+        if len(relative_parts) >= 3 and relative_parts[2] != "__init__.py":
+            return Path("src", "codemesh", relative_parts[2]).as_posix() + "/"
+    if module_path.is_dir():
+        return relative_path.as_posix().rstrip("/") + "/"
+    return relative_path.as_posix()
 
 
 def _copy_workspace_scope(

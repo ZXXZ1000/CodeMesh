@@ -1,14 +1,23 @@
 from __future__ import annotations
 
+import difflib
 import json
+import re
 from pathlib import Path
 
 from codemesh.architecture import (
+    ArchitectureApprovalVerdict,
+    ArchitectureRole,
     ArchitectureService,
     ArchitectureViewpointCard,
     OssLeverageMemo,
 )
-from codemesh.artifacts import ArtifactEnvelope, ArtifactNotFoundError, ArtifactStore
+from codemesh.artifacts import (
+    ArtifactEnvelope,
+    ArtifactNotFoundError,
+    ArtifactRecord,
+    ArtifactStore,
+)
 from codemesh.decision import (
     DecisionBundle,
     DecisionService,
@@ -95,6 +104,7 @@ from codemesh.planning import (
     ArchitectureDocument,
     PlanningService,
     PlanTemplate,
+    ProductExecutionMapping,
     TaskContract,
     TaskNode,
     TaskNodeType,
@@ -128,6 +138,123 @@ _AUTOMATIC_SEND_BACK_DECIDER = "module_delivery_lead"
 _AUTOMATIC_SEND_BACK_FAILURE_SOURCE_PREFIX = "module_send_back:"
 _RETRY_WITH_GUIDANCE_ACTION = "retry_with_guidance"
 _GATE_RELEVANT_INTERVENTION_ACTIONS = frozenset({"skip", "abort_branch"})
+_INTERNAL_PRODUCT_SCOPE_MODULES = frozenset(
+    {
+        "architecture",
+        "artifacts",
+        "decision",
+        "execution",
+        "gates",
+        "governance",
+        "llm",
+        "organization",
+        "planning",
+        "qa",
+    }
+)
+_PRODUCT_SCOPE_EXPLICIT_ALIASES: dict[str, tuple[str, ...]] = {
+    "api": ("api", "apis", "http", "endpoint", "endpoints"),
+    "app": ("app", "apps", "runtime"),
+    "architecture": ("architecture", "boundary", "boundaries", "interface", "interfaces"),
+    "artifacts": ("artifact", "artifacts", "schema", "schemas"),
+    "decision": ("decision", "decisions", "brief", "memo", "prompt", "prompts"),
+    "execution": ("execution", "executor", "executors", "workspace", "workspaces", "patch"),
+    "gates": ("gate", "gates", "gate_a", "gate_b", "gate_c"),
+    "governance": ("governance", "policy", "policies", "rule", "rules"),
+    "llm": ("llm", "model", "models", "provider", "providers"),
+    "missions": ("mission", "missions", "workflow", "workflows", "orchestrator"),
+    "observability": (
+        "observability",
+        "signal",
+        "signals",
+        "event",
+        "events",
+        "observe",
+        "observation",
+        "trace",
+        "traces",
+        "telemetry",
+    ),
+    "organization": ("organization", "role", "roles", "blueprint"),
+    "planning": ("plan", "plans", "planning", "task", "tasks", "contract", "contracts"),
+    "presentation": ("presentation", "presenter", "view", "views", "screen", "screens", "ui"),
+    "qa": ("qa", "test", "tests", "testing", "coverage", "pytest"),
+    "shell": ("shell", "cli", "command", "commands", "terminal"),
+    "tui": ("tui",),
+}
+_MODULE_GROUNDING_ALIASES: dict[str, tuple[str, ...]] = {
+    "api": ("api",),
+    "http": ("api",),
+    "service": ("api",),
+    "app": ("app",),
+    "runtime": ("app",),
+    "mission": ("missions",),
+    "missions": ("missions",),
+    "workflow": ("missions",),
+    "orchestrator": ("missions",),
+    "decision": ("decision",),
+    "brief": ("decision",),
+    "memo": ("decision",),
+    "prompt": ("decision",),
+    "context": ("decision",),
+    "architecture": ("architecture",),
+    "boundary": ("architecture",),
+    "interface": ("architecture",),
+    "reliability": ("architecture",),
+    "security": ("architecture",),
+    "task": ("planning",),
+    "tasks": ("planning",),
+    "plan": ("planning",),
+    "planning": ("planning",),
+    "contract": ("planning",),
+    "contracts": ("planning",),
+    "execute": ("execution",),
+    "execution": ("execution",),
+    "executor": ("execution",),
+    "codex": ("execution",),
+    "workspace": ("execution",),
+    "patch": ("execution",),
+    "merge": ("execution",),
+    "qa": ("qa",),
+    "test": ("qa",),
+    "tests": ("qa",),
+    "pytest": ("qa",),
+    "coverage": ("qa",),
+    "governance": ("governance",),
+    "policy": ("governance",),
+    "rule": ("governance",),
+    "rules": ("governance",),
+    "gate": ("gates",),
+    "gates": ("gates",),
+    "approval": ("gates", "governance"),
+    "approve": ("gates", "governance"),
+    "artifact": ("artifacts",),
+    "artifacts": ("artifacts",),
+    "schema": ("artifacts",),
+    "model": ("llm",),
+    "llm": ("llm",),
+    "provider": ("llm",),
+    "signal": ("observability",),
+    "watch": ("observability",),
+    "trace": ("observability",),
+    "event": ("observability",),
+    "events": ("observability",),
+    "observe": ("observability",),
+    "observation": ("observability",),
+    "shell": ("shell",),
+    "cli": ("shell",),
+    "command": ("shell",),
+    "terminal": ("shell",),
+    "tui": ("tui",),
+    "ui": ("presentation",),
+    "view": ("presentation",),
+    "screen": ("presentation",),
+    "presenter": ("presentation",),
+    "presentation": ("presentation",),
+    "organization": ("organization",),
+    "role": ("organization",),
+    "blueprint": ("organization",),
+}
 
 
 class MissionControlService:
@@ -227,6 +354,277 @@ class MissionControlService:
                 )
         return record.model_copy(deep=True)
 
+    def _repo_module_inventory(self) -> tuple[str, ...]:
+        source_root = self._workflow_service.codebase_root / "src" / "codemesh"
+        if not source_root.exists() or not source_root.is_dir():
+            return ()
+        modules: list[str] = []
+        for entry in sorted(source_root.iterdir(), key=lambda item: item.name):
+            if not entry.is_dir() or entry.name.startswith("__"):
+                continue
+            if (entry / "__init__.py").is_file():
+                modules.append(entry.name)
+        return tuple(modules)
+
+    def _ground_decision_bundle_modules(
+        self,
+        *,
+        bundle: DecisionBundle,
+        raw_request: str,
+        requested_modules: tuple[str, ...] | None,
+    ) -> DecisionBundle:
+        if requested_modules:
+            return bundle
+        inventory = self._repo_module_inventory()
+        if not inventory or not bundle.option_memo.modules:
+            return bundle
+        grounded_modules = self._ground_modules_to_inventory(
+            bundle.option_memo.modules,
+            raw_request=raw_request,
+            inventory=inventory,
+        )
+        product_scope_anchor = " ".join(
+            (
+                raw_request,
+                bundle.mission_brief.goal,
+                *bundle.mission_brief.in_scope,
+                *bundle.mission_brief.acceptance_criteria,
+                *bundle.strategic_intent.revision_comments,
+                *bundle.product_document.revision_comments,
+                *bundle.product_document.in_scope,
+                *bundle.product_document.acceptance_criteria,
+            )
+        )
+        explicit_product_modules = self._explicit_product_scope_modules(
+            anchor_text=product_scope_anchor,
+            inventory=inventory,
+        )
+        grounded_modules, deferred_modules = self._filter_internal_product_modules(
+            grounded_modules,
+            explicit_product_modules=explicit_product_modules,
+            anchor_text=product_scope_anchor,
+            inventory=inventory,
+        )
+        grounding_note = (
+            "Repo-grounded modules selected from the current codebase inventory: "
+            + ", ".join(grounded_modules)
+        )
+        if deferred_modules:
+            grounding_note = (
+                f"{grounding_note}. Deferred non-surface or internal modules until architecture "
+                f"proves explicit product traceability: {', '.join(deferred_modules)}"
+            )
+        constraint_note = (
+            "Repo-grounded module selection: use only modules confirmed in the current "
+            "codebase inventory."
+        )
+        if deferred_modules:
+            constraint_note = (
+                "Repo-grounded product scope selection: defer internal or non-surface modules "
+                "until architecture proves explicit product traceability."
+            )
+
+        if grounded_modules == bundle.option_memo.modules:
+            return bundle
+        grounded_brief = bundle.mission_brief.model_copy(
+            update={
+                "constraints": tuple(
+                    dict.fromkeys(
+                        (*bundle.mission_brief.constraints, constraint_note)
+                    )
+                )
+            }
+        )
+        grounded_memo = bundle.option_memo.model_copy(
+            update={
+                "modules": grounded_modules,
+                "rationale": f"{bundle.option_memo.rationale} {grounding_note}".strip(),
+            }
+        )
+        grounded_product_document = bundle.product_document.model_copy(
+            update={
+                "constraints": tuple(
+                    dict.fromkeys(
+                        (*bundle.product_document.constraints, constraint_note)
+                    )
+                ),
+                "recommended_modules": grounded_modules,
+                "decision_rationale": (
+                    f"{bundle.product_document.decision_rationale} {grounding_note}".strip()
+                ),
+            }
+        )
+        return bundle.model_copy(
+            update={
+                "mission_brief": grounded_brief,
+                "option_memo": grounded_memo,
+                "product_document": grounded_product_document,
+            }
+        )
+
+    def _apply_requested_modules_override(
+        self,
+        *,
+        bundle: DecisionBundle,
+        requested_modules: tuple[str, ...] | None,
+    ) -> DecisionBundle:
+        if not requested_modules:
+            return bundle
+        return bundle.model_copy(
+            update={
+                "option_memo": bundle.option_memo.model_copy(
+                    update={
+                        "modules": requested_modules,
+                    }
+                ),
+                "product_document": bundle.product_document.model_copy(
+                    update={
+                        "recommended_modules": requested_modules,
+                    }
+                ),
+            }
+        )
+
+    def _ground_modules_to_inventory(
+        self,
+        candidate_modules: tuple[str, ...],
+        *,
+        raw_request: str,
+        inventory: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        grounded: list[str] = []
+        for candidate in candidate_modules:
+            normalized = self._normalize_module_token(candidate)
+            if not normalized:
+                continue
+            if normalized in inventory:
+                grounded.append(normalized)
+                continue
+            matches = self._match_repo_modules(
+                candidate=normalized,
+                raw_request=raw_request,
+                inventory=inventory,
+            )
+            if matches:
+                grounded.extend(matches)
+            else:
+                grounded.append(normalized)
+        return tuple(dict.fromkeys(grounded))
+
+    def _explicit_product_scope_modules(
+        self,
+        *,
+        anchor_text: str,
+        inventory: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        anchor_tokens = set(self._module_tokens(anchor_text))
+        if not anchor_tokens:
+            return ()
+        explicit: list[str] = []
+        for module_name in inventory:
+            aliases = _PRODUCT_SCOPE_EXPLICIT_ALIASES.get(
+                module_name,
+                (module_name, module_name.rstrip("s")),
+            )
+            alias_tokens = {
+                self._normalize_module_token(alias)
+                for alias in aliases
+                if self._normalize_module_token(alias)
+            }
+            if alias_tokens & anchor_tokens:
+                explicit.append(module_name)
+        return tuple(dict.fromkeys(explicit))
+
+    def _filter_internal_product_modules(
+        self,
+        grounded_modules: tuple[str, ...],
+        *,
+        explicit_product_modules: tuple[str, ...],
+        anchor_text: str,
+        inventory: tuple[str, ...],
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        if not grounded_modules:
+            return grounded_modules, ()
+        explicit_set = set(explicit_product_modules)
+        if not explicit_set:
+            return grounded_modules, ()
+        inventory_set = set(inventory)
+        filtered: list[str] = []
+        deferred: list[str] = []
+        for module_name in grounded_modules:
+            explicitly_requested = self._module_is_explicitly_requested(module_name, anchor_text)
+            if module_name in explicit_set or explicitly_requested:
+                filtered.append(module_name)
+                continue
+            if module_name in inventory_set and module_name not in _INTERNAL_PRODUCT_SCOPE_MODULES:
+                filtered.append(module_name)
+                continue
+            deferred.append(module_name)
+        if filtered:
+            return tuple(dict.fromkeys(filtered)), tuple(dict.fromkeys(deferred))
+        return grounded_modules, ()
+
+    def _module_is_explicitly_requested(self, module_name: str, anchor_text: str) -> bool:
+        explicit_modules = self._explicit_product_scope_modules(
+            anchor_text=anchor_text,
+            inventory=(module_name,),
+        )
+        return module_name in explicit_modules
+
+    def _match_repo_modules(
+        self,
+        *,
+        candidate: str,
+        raw_request: str,
+        inventory: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        candidate_tokens = self._module_tokens(candidate)
+        if not candidate_tokens:
+            return ()
+        request_tokens = self._module_tokens(raw_request)
+        inventory_set = set(inventory)
+        scores = {module_name: 0 for module_name in inventory}
+        positions = {module_name: len(candidate_tokens) + 1 for module_name in inventory}
+
+        for index, token in enumerate(candidate_tokens):
+            for mapped_module in _MODULE_GROUNDING_ALIASES.get(token, ()):
+                if mapped_module in inventory_set:
+                    scores[mapped_module] += 3
+                    positions[mapped_module] = min(positions[mapped_module], index)
+
+        for module_name in inventory:
+            module_tokens = {module_name, module_name.rstrip("s")}
+            for index, token in enumerate(candidate_tokens):
+                token_variants = {token, token.rstrip("s"), f"{token}s"}
+                if module_tokens & token_variants:
+                    scores[module_name] += 4
+                    positions[module_name] = min(positions[module_name], index)
+                elif len(token) >= 4 and (token in module_name or module_name in token):
+                    scores[module_name] += 2
+                    positions[module_name] = min(positions[module_name], index)
+            if module_name in request_tokens or module_name.rstrip("s") in request_tokens:
+                scores[module_name] += 1
+
+        matched = [
+            module_name
+            for module_name, score in sorted(
+                scores.items(),
+                key=lambda item: (-item[1], positions[item[0]], item[0]),
+            )
+            if score >= 3
+        ]
+        return tuple(matched[:3])
+
+    def _module_tokens(self, value: str) -> tuple[str, ...]:
+        normalized = self._normalize_module_token(value)
+        if not normalized:
+            return ()
+        return tuple(token for token in normalized.split("_") if token)
+
+    def _normalize_module_token(self, value: str) -> str:
+        normalized = re.sub(r"[^a-z0-9]+", "_", value.strip().lower())
+        return normalized.strip("_")
+
     def create_mission(
         self,
         requirement: str,
@@ -240,9 +638,98 @@ class MissionControlService:
 
         mission = self._mission_service.create_mission(normalized_request)
         mission = self._mission_service.start_deciding(mission)
-        bundle = self._decision_service.build_bundle(normalized_request)
         requested_modules = self._resolve_requested_modules(module=module, modules=modules)
         requested_template = self._resolve_requested_plan_template(plan_template)
+        placeholder_record = MissionRecord(
+            mission_snapshot=self._mission_service.snapshot(mission),
+            raw_request=normalized_request,
+            planning_modules=requested_modules,
+            planning_template=requested_template,
+            acceptance_summary=AcceptanceSummary(
+                accepted=False,
+                notes=("strategy and product convergence in progress",),
+            ),
+            governance_summary=GovernanceSummary(),
+            artifact_refs=MissionArtifactRefs(),
+        )
+        self._missions[mission.mission_id] = mission
+        self._records[mission.mission_id] = placeholder_record
+        self._record_event(
+            mission.mission_id,
+            "mission:created",
+            {
+                "requirement": normalized_request,
+                "module": module,
+                "modules": requested_modules,
+                "plan_template": (
+                    requested_template.value if requested_template is not None else None
+                ),
+            },
+        )
+        self._record_phase_changed(mission)
+        self._emit_stage_started(
+            mission.mission_id,
+            stage_id="strategy_product_convergence",
+            stage_kind="convergence",
+            summary="Strategy and product convergence has started.",
+            next_action="wait_for_gate_a_review_package",
+            api_path=f"/api/v1/missions/{mission.mission_id}/gates/{GateName.GATE_A.value}",
+            phase=mission.phase.value,
+        )
+        self._persist_mission_state(mission.mission_id)
+
+        def progress_callback(progress: dict[str, str]) -> None:
+            role_id = progress.get("role_id", "unknown_role")
+            role_name = progress.get("role_name", role_id)
+            progress_status = progress.get("status", "started")
+            self._emit_stage_progress(
+                mission.mission_id,
+                stage_id="strategy_product_convergence",
+                stage_kind="convergence",
+                role_id=role_id,
+                role_name=role_name,
+                progress_status=progress_status,
+                summary=(
+                    f"{role_name} {progress_status} during strategy/product convergence."
+                ),
+                next_action="wait_for_gate_a_review_package",
+                api_path=f"/api/v1/missions/{mission.mission_id}/gates/{GateName.GATE_A.value}",
+                phase=mission.phase.value,
+            )
+            self._persist_mission_state(mission.mission_id)
+
+        try:
+            bundle = self._decision_service.build_bundle(
+                normalized_request,
+                progress_callback=progress_callback,
+            )
+        except Exception:
+            self._emit_stage_progress(
+                mission.mission_id,
+                stage_id="strategy_product_convergence",
+                stage_kind="convergence",
+                role_id="strategy_product_convergence",
+                role_name="Strategy/Product Convergence",
+                progress_status="failed",
+                summary=(
+                    "Strategy and product convergence failed before the Gate A review "
+                    "package was ready."
+                ),
+                next_action="inspect_failure_reason",
+                api_path=f"/api/v1/missions/{mission.mission_id}/timeline",
+                phase=mission.phase.value,
+            )
+            self._persist_mission_state(mission.mission_id)
+            raise
+        bundle = self._ground_decision_bundle_modules(
+            bundle=bundle,
+            raw_request=normalized_request,
+            requested_modules=requested_modules,
+        )
+        bundle = self._apply_requested_modules_override(
+            bundle=bundle,
+            requested_modules=requested_modules,
+        )
         mission = self._store_artifact(
             mission,
             "strategic_intent",
@@ -272,6 +759,7 @@ class MissionControlService:
         mission = self._store_gate_markdown(
             mission,
             artifact_id=f"gate_a_review_markdown:{mission.mission_id}",
+            audit_artifact_id=f"gate_a_review_markdown_audit:{mission.mission_id}",
             gate=GateName.GATE_A,
             markdown=self._render_gate_a_markdown(
                 mission_id=mission.mission_id,
@@ -282,6 +770,20 @@ class MissionControlService:
                 cards=bundle.cards,
                 option_memo=bundle.option_memo,
                 revision_comments=(),
+                include_role_prompts=False,
+                include_pending_placeholders=False,
+            ),
+            audit_markdown=self._render_gate_a_markdown(
+                mission_id=mission.mission_id,
+                strategic_intent=bundle.strategic_intent,
+                strategic_cards=bundle.strategic_cards,
+                product_document=bundle.product_document,
+                brief=bundle.mission_brief,
+                cards=bundle.cards,
+                option_memo=bundle.option_memo,
+                revision_comments=(),
+                include_role_prompts=True,
+                include_pending_placeholders=True,
             ),
         )
         mission = self._mission_service.open_gate(mission, GateName.GATE_A)
@@ -304,23 +806,13 @@ class MissionControlService:
                 viewpoint_cards_id=f"viewpoint_cards:{mission.mission_id}",
                 option_memo_id=f"option_memo:{mission.mission_id}",
                 gate_a_markdown_id=f"gate_a_review_markdown:{mission.mission_id}",
+                gate_a_markdown_audit_id=(
+                    f"gate_a_review_markdown_audit:{mission.mission_id}"
+                ),
             ),
         )
         self._missions[mission.mission_id] = mission
         self._records[mission.mission_id] = record
-        self._record_event(
-            mission.mission_id,
-            "mission:created",
-            {
-                "requirement": normalized_request,
-                "module": module,
-                "modules": requested_modules,
-                "plan_template": (
-                    requested_template.value if requested_template is not None else None
-                ),
-            },
-        )
-        self._record_phase_changed(mission)
         self._record_event(
             mission.mission_id,
             "strategy:converged",
@@ -335,10 +827,48 @@ class MissionControlService:
             "decision:converged",
             {"option_memo_ready": True},
         )
+        gate_a_artifact_refs = self._gate_review_artifact_refs(
+            GateName.GATE_A,
+            record.artifact_refs,
+        )
+        self._emit_artifact_ready(
+            mission.mission_id,
+            artifact_kind="gate_a_review_package",
+            summary="Gate A review package is ready.",
+            artifact_refs=gate_a_artifact_refs,
+            next_action="review_gate_a",
+            requires_human=True,
+            inspect_target="gate-package",
+            api_path=f"/api/v1/missions/{mission.mission_id}/gates/{GateName.GATE_A.value}",
+            phase=mission.phase.value,
+            payload={"gate_id": GateName.GATE_A.value},
+        )
+        self._emit_stage_completed(
+            mission.mission_id,
+            stage_id="strategy_product_convergence",
+            stage_kind="convergence",
+            summary="Strategic intent, product document, and Gate A review package are complete.",
+            artifact_refs=gate_a_artifact_refs,
+            next_action="review_gate_a",
+            requires_human=True,
+            inspect_target="gate-package",
+            api_path=f"/api/v1/missions/{mission.mission_id}/gates/{GateName.GATE_A.value}",
+            phase=mission.phase.value,
+        )
         self._record_event(
             mission.mission_id,
             "gate:pending",
             {"gate_id": GateName.GATE_A.value},
+        )
+        self._emit_approval_requested(
+            mission.mission_id,
+            gate=GateName.GATE_A,
+            summary="Gate A is waiting for human approval.",
+            artifact_refs=gate_a_artifact_refs,
+            next_action="approve_revise_or_reject_gate_a",
+            inspect_target="gate-package",
+            api_path=f"/api/v1/missions/{mission.mission_id}/gates/{GateName.GATE_A.value}",
+            phase=mission.phase.value,
         )
         self._persist_mission_state(mission.mission_id)
         return record.model_copy(deep=True)
@@ -352,6 +882,21 @@ class MissionControlService:
         module: str | None = None,
         modules: tuple[str, ...] | None = None,
     ) -> MissionRecord:
+        existing_record = self.get_mission(mission_id)
+        if decision.gate == GateName.GATE_B and decision.action == GateAction.APPROVE:
+            review_package = self._build_gate_review_package(mission_id, GateName.GATE_B)
+            if not isinstance(review_package, GateBReviewPackage):
+                raise MissionControlError(
+                    f"mission {mission_id!r} does not have a valid Gate B review package"
+                )
+            ready_for_approval, blockers = self._evaluate_gate_b_readiness(
+                review_package.gate_b_checklist
+            )
+            if not ready_for_approval:
+                raise MissionControlError(
+                    "Gate B approval is blocked by unresolved checklist items: "
+                    + "; ".join(blockers)
+                )
         previous_mission = self._get_mission_state(mission_id)
         mission = previous_mission
         mission = self._mission_service.apply_gate_decision(mission, decision)
@@ -367,6 +912,34 @@ class MissionControlService:
             },
         )
         self._record_phase_changed(mission, previous_phase=previous_mission.phase.value)
+        approval_summary, next_action, next_stage_id = self._approval_resolution_signal(decision)
+        signal_refs = self._gate_review_artifact_refs(decision.gate, existing_record.artifact_refs)
+        self._emit_approval_resolved(
+            mission_id,
+            gate=decision.gate,
+            action=decision.action,
+            summary=approval_summary,
+            artifact_refs=signal_refs,
+            next_action=next_action,
+            phase=mission.phase.value,
+            payload={"comments": decision.comments},
+        )
+        if next_stage_id is not None:
+            stage_kind = (
+                "planning"
+                if next_stage_id == "planning_contracts_ready"
+                else "convergence"
+            )
+            self._emit_stage_started(
+                mission_id,
+                stage_id=next_stage_id,
+                stage_kind=stage_kind,
+                summary=f"{next_stage_id.replace('_', ' ')} has started.",
+                artifact_refs=signal_refs,
+                next_action=next_action,
+                phase=mission.phase.value,
+            )
+        self._persist_mission_state(mission_id)
 
         if decision.gate == GateName.GATE_A and decision.action == GateAction.REVISE:
             return self._rebuild_after_gate_a_revision(
@@ -551,6 +1124,854 @@ class MissionControlService:
             suggested_queries=suggested_queries,
         )
 
+    def get_stage_statuses(self, mission_id: str) -> dict[str, object]:
+        record = self.get_mission(mission_id)
+        current_stage_id = self._current_stage_code(record)
+        current_stage_index = self._stage_index(current_stage_id)
+        blocked_by = self._pending_stage_blocker(record)
+        stages: list[dict[str, object]] = []
+
+        for index, (stage_id, stage_name) in enumerate(self._stage_definitions()):
+            stage_status = self._stage_status_for_index(
+                record,
+                stage_id=stage_id,
+                stage_index=index,
+                current_stage_index=current_stage_index,
+            )
+            stage_blocker = (
+                blocked_by
+                if blocked_by is not None
+                and stage_status == "not_started"
+                and index > current_stage_index
+                else None
+            )
+            stages.append(
+                {
+                    "stage": stage_id,
+                    "name": stage_name,
+                    "status": stage_status,
+                    "main_artifact_id": self._stage_main_artifact_id(
+                        record.artifact_refs,
+                        stage_id=stage_id,
+                    ),
+                    "approval_id": self._stage_approval_id(
+                        mission_id=mission_id,
+                        current_gate=record.mission_snapshot.current_gate,
+                        stage_id=stage_id,
+                        stage_status=stage_status,
+                    ),
+                    "blocked_by": stage_blocker,
+                }
+            )
+
+        return {
+            "mission_id": mission_id,
+            "stages": tuple(stages),
+        }
+
+    def list_approvals(
+        self,
+        *,
+        status: str | None = None,
+        mission_id: str | None = None,
+    ) -> dict[str, object]:
+        requested_status = status.strip() if isinstance(status, str) else None
+        items: list[dict[str, object]] = []
+
+        records = (
+            (self.get_mission(mission_id),)
+            if mission_id is not None
+            else self.list_missions()
+        )
+        for record in records:
+            for gate in self._approval_gates_for_record(record):
+                summary = self._build_approval_summary(record, gate)
+                if summary is None:
+                    continue
+                if (
+                    requested_status is not None
+                    and summary.get("status") != requested_status
+                ):
+                    continue
+                items.append(summary)
+
+        ordered = sorted(
+            items,
+            key=lambda item: (
+                item.get("mission_id", ""),
+                item.get("stage", ""),
+                item.get("approval_id", ""),
+            ),
+        )
+        return {"items": tuple(ordered)}
+
+    def get_approval(self, approval_id: str) -> dict[str, object]:
+        mission_id, gate = self._parse_gate_approval_id(approval_id)
+        record = self.get_mission(mission_id)
+        summary = self._build_approval_summary(record, gate)
+        if summary is None:
+            raise MissionNotFoundError(f"approval {approval_id!r} not found")
+
+        packet = self.get_gate_packet(mission_id, gate)
+        checklist = self._build_approval_checklist(packet)
+        return {
+            **summary,
+            "summary": packet.summary,
+            "artifact_type": self._approval_artifact_type(gate),
+            "artifact_refs": self._gate_review_artifact_refs(gate, record.artifact_refs),
+            "allowed_decisions": tuple(action.value for action in packet.allowed_actions),
+            "checklist": checklist,
+        }
+
+    def get_execution_summary(self, mission_id: str) -> dict[str, object]:
+        record = self.get_mission(mission_id)
+        task_tree = self._safe_task_tree(mission_id)
+        contracts = self._safe_task_contracts(mission_id)
+        execution_reports = self._safe_execution_reports(mission_id)
+        qa_reports = self._safe_qa_reports(mission_id)
+
+        nodes_by_id = {
+            node.task_id: node
+            for node in task_tree.nodes
+        } if task_tree is not None else {}
+        contracts_by_id = {contract.task_id: contract for contract in contracts}
+        execution_by_id = {report.task_id: report for report in execution_reports}
+        qa_by_id = {report.task_id: report for report in qa_reports}
+
+        leaf_task_ids = tuple(
+            node.task_id
+            for node in nodes_by_id.values()
+            if node.node_type == TaskNodeType.LEAF
+        ) or tuple(contracts_by_id)
+        task_rows: list[dict[str, object]] = []
+        counts = {
+            "completed": 0,
+            "running": 0,
+            "blocked": 0,
+            "failed": 0,
+            "not_started": 0,
+        }
+
+        for task_id in leaf_task_ids:
+            contract = contracts_by_id.get(task_id)
+            task_status = self._execution_task_status(
+                record=record,
+                execution_report=execution_by_id.get(task_id),
+                qa_report=qa_by_id.get(task_id),
+            )
+            counts[task_status] += 1
+            node = nodes_by_id.get(task_id)
+            task_rows.append(
+                {
+                    "task_id": task_id,
+                    "title": (
+                        contract.title
+                        if contract is not None
+                        else node.name
+                        if node is not None
+                        else task_id
+                    ),
+                    "module": contract.module if contract is not None else None,
+                    "status": task_status,
+                }
+            )
+
+        total_tasks = len(leaf_task_ids)
+        overall_status = self._overall_execution_status(total_tasks=total_tasks, counts=counts)
+        current_tasks = tuple(
+            task
+            for task in task_rows
+            if task["status"] != "completed"
+        )
+        summary = self._execution_summary_text(total_tasks=total_tasks, counts=counts)
+        return {
+            "mission_id": mission_id,
+            "status": overall_status,
+            "summary": summary,
+            "total_tasks": total_tasks,
+            **counts,
+            "current_tasks": current_tasks,
+        }
+
+    def get_integrity_summary(self, mission_id: str) -> dict[str, object]:
+        runtime_health = self.get_runtime_health(mission_id)
+        executor_kind = self._configured_executor_kind()
+        mock_or_stub_detected = executor_kind == "stub"
+        silent_fallback_detected = False
+        issues: list[str] = []
+
+        if mock_or_stub_detected:
+            issues.append(
+                "configured executor is a stub; "
+                "front-end integrity is not production-grade"
+            )
+        elif executor_kind in {"disabled", "unconfigured"}:
+            issues.append("no real executor is configured for this runtime")
+
+        if runtime_health.severity == RuntimeHealthSeverity.CRITICAL:
+            issues.append(runtime_health.summary)
+            status = "failed"
+        elif mock_or_stub_detected or silent_fallback_detected:
+            status = "failed"
+        elif (
+            executor_kind in {"disabled", "unconfigured"}
+            or runtime_health.severity == RuntimeHealthSeverity.WARNING
+        ):
+            if runtime_health.severity == RuntimeHealthSeverity.WARNING:
+                issues.append(runtime_health.summary)
+            status = "warning"
+        else:
+            status = "passed"
+
+        summary = (
+            "; ".join(issues)
+            if issues
+            else "real executor configured and runtime health is within acceptable bounds"
+        )
+        return {
+            "mission_id": mission_id,
+            "real_ai_required": True,
+            "mock_or_stub_detected": mock_or_stub_detected,
+            "silent_fallback_detected": silent_fallback_detected,
+            "status": status,
+            "runtime_health_severity": runtime_health.severity.value,
+            "configured_executor_kind": executor_kind,
+            "summary": summary,
+            "issues": tuple(issues),
+        }
+
+    def list_artifact_library(
+        self,
+        mission_id: str,
+        *,
+        artifact_type: str | None = None,
+    ) -> dict[str, object]:
+        record = self.get_mission(mission_id)
+        current_artifact_ids = self._signal_artifact_refs(
+            *record.artifact_refs.model_dump(mode="python").values()
+        )
+        items = [
+            self._build_artifact_library_item(
+                record.mission_snapshot.mission_id,
+                artifact_id,
+                current_artifact_ids=current_artifact_ids,
+            )
+            for artifact_id in record.mission_snapshot.artifact_ids
+            if self._artifact_store.exists(artifact_id)
+        ]
+        if artifact_type is not None:
+            normalized_type = artifact_type.strip()
+            items = [
+                item for item in items if item["artifact_type"] == normalized_type
+            ]
+        ordered = tuple(
+            sorted(
+                items,
+                key=lambda item: (item["created_at"], item["artifact_id"]),
+                reverse=True,
+            )
+        )
+        return {"mission_id": mission_id, "items": ordered}
+
+    def get_artifact_detail(self, artifact_id: str) -> dict[str, object]:
+        artifact_record = self._artifact_record(artifact_id)
+        mission_id = self._artifact_owner_mission_id(artifact_id)
+        current_artifact_ids = (
+            self._current_artifact_ids_for_mission(mission_id)
+            if mission_id is not None
+            else ()
+        )
+        content_format = self._artifact_content_format(artifact_record.artifact.content)
+        return {
+            "artifact_id": artifact_id,
+            "mission_id": mission_id,
+            "artifact_type": artifact_record.artifact.artifact_type,
+            "title": self._artifact_title(
+                artifact_record.artifact.artifact_type,
+                artifact_record.artifact.content,
+                artifact_id=artifact_id,
+            ),
+            "lineage_id": self._artifact_lineage_id(artifact_id),
+            "lineage_version": self._artifact_lineage_version(artifact_id),
+            "current": artifact_id in current_artifact_ids,
+            "produced_by": artifact_record.artifact.produced_by,
+            "created_at": artifact_record.artifact.created_at,
+            "content_format": content_format,
+            "content": artifact_record.artifact.content,
+        }
+
+    def get_artifact_versions(self, artifact_id: str) -> dict[str, object]:
+        mission_id = self._artifact_owner_mission_id(artifact_id)
+        versions = self._artifact_lineage_versions(artifact_id, mission_id=mission_id)
+        return {
+            "artifact_id": artifact_id,
+            "mission_id": mission_id,
+            "lineage_id": self._artifact_lineage_id(artifact_id),
+            "versions": versions,
+        }
+
+    def export_artifact(self, artifact_id: str, *, format: str = "json") -> dict[str, object]:
+        detail = self.get_artifact_detail(artifact_id)
+        export_format = format.strip().lower() or "json"
+        content, media_type = self._export_artifact_content(
+            artifact_id=artifact_id,
+            detail=detail,
+            format=export_format,
+        )
+        return {
+            "artifact_id": artifact_id,
+            "mission_id": detail["mission_id"],
+            "format": export_format,
+            "media_type": media_type,
+            "content": content,
+        }
+
+    def get_artifact_diff(
+        self,
+        artifact_id: str,
+        *,
+        from_version: int | None = None,
+        to_version: int | None = None,
+    ) -> dict[str, object]:
+        mission_id = self._artifact_owner_mission_id(artifact_id)
+        lineage_members = self._artifact_lineage_members(artifact_id, mission_id=mission_id)
+        if not lineage_members:
+            raise MissionArtifactError(f"artifact {artifact_id!r} is missing from the store")
+
+        available_versions = {
+            self._artifact_lineage_version(member.artifact.artifact_id): member
+            for member in lineage_members
+        }
+        if from_version is None or to_version is None:
+            ordered_versions = sorted(available_versions)
+            if len(ordered_versions) < 2:
+                version = ordered_versions[0]
+                return {
+                    "artifact_id": artifact_id,
+                    "mission_id": mission_id,
+                    "lineage_id": self._artifact_lineage_id(artifact_id),
+                    "from_version": version,
+                    "to_version": version,
+                    "diff_format": "unified",
+                    "diff": "",
+                    "summary": "artifact lineage has only one version",
+                }
+            from_version = ordered_versions[-2]
+            to_version = ordered_versions[-1]
+
+        if from_version not in available_versions or to_version not in available_versions:
+            raise MissionArtifactError(
+                "artifact diff requested unknown lineage version"
+            )
+
+        from_record = available_versions[from_version]
+        to_record = available_versions[to_version]
+        from_lines = self._artifact_json_lines(from_record.artifact.content)
+        to_lines = self._artifact_json_lines(to_record.artifact.content)
+        diff = "\n".join(
+            difflib.unified_diff(
+                from_lines,
+                to_lines,
+                fromfile=from_record.artifact.artifact_id,
+                tofile=to_record.artifact.artifact_id,
+                lineterm="",
+            )
+        )
+        return {
+            "artifact_id": artifact_id,
+            "mission_id": mission_id,
+            "lineage_id": self._artifact_lineage_id(artifact_id),
+            "from_version": from_version,
+            "to_version": to_version,
+            "diff_format": "unified",
+            "diff": diff,
+            "summary": (
+                f"diff between lineage version {from_version} and {to_version}"
+            ),
+        }
+
+    def get_reviews_summary(self, mission_id: str) -> dict[str, object]:
+        chain = self.get_upward_review_chain(mission_id)
+        governance = self.get_governance(mission_id)
+        integrity = self.get_integrity_summary(mission_id)
+        items = [
+            {
+                "review_id": f"{mission_id}:{layer.layer_id}",
+                "type": layer.review_kind.value,
+                "status": self._review_status_from_upward(layer.status),
+                "title": layer.role,
+                "summary": layer.summary,
+                "artifact_refs": layer.artifact_refs,
+            }
+            for layer in chain.layers
+        ]
+        pending_proposals = tuple(
+            proposal for proposal in governance.proposals if proposal.status.value == "pending"
+        )
+        if governance.proposals:
+            items.append(
+                {
+                    "review_id": f"{mission_id}:governance",
+                    "type": "governance",
+                    "status": (
+                        "blocked" if pending_proposals else "passed"
+                    ),
+                    "title": "Governance Review",
+                    "summary": (
+                        f"{len(pending_proposals)} pending governance proposals"
+                        if pending_proposals
+                        else "governance proposals have been resolved"
+                    ),
+                    "artifact_refs": tuple(
+                        proposal.proposal_id for proposal in governance.proposals
+                    ),
+                }
+            )
+        status = self._review_summary_status(
+            chain=chain,
+            integrity_status=str(integrity["status"]),
+            has_pending_governance=bool(pending_proposals),
+        )
+        return {
+            "mission_id": mission_id,
+            "status": status,
+            "final_decision": self._strategic_final_decision(
+                chain=chain,
+                integrity_status=str(integrity["status"]),
+                has_pending_governance=bool(pending_proposals),
+            ),
+            "items": tuple(items),
+        }
+
+    def get_strategic_validation(self, mission_id: str) -> dict[str, object]:
+        chain = self.get_upward_review_chain(mission_id)
+        integrity = self.get_integrity_summary(mission_id)
+        governance = self.get_governance(mission_id)
+        layer_map = {layer.layer_id: layer for layer in chain.layers}
+        l4 = layer_map.get("L4")
+        l3 = layer_map.get("L3")
+        l2 = layer_map.get("L2")
+        repository_report = self._safe_repository_qa_report(mission_id)
+        pending_proposals = any(
+            proposal.status.value == "pending" for proposal in governance.proposals
+        )
+
+        verification_summary = {
+            "all_task_contracts_satisfied": (
+                l4 is not None and l4.status == ReviewStatus.PASS
+            ),
+            "all_required_tests_present": (
+                repository_report is None or repository_report.status == QAStatus.PASS
+            ),
+            "all_required_docs_present": (
+                repository_report is None or repository_report.status == QAStatus.PASS
+            ),
+        }
+        validation_summary = {
+            "matches_strategic_intent": (
+                l2 is not None and l2.status == ReviewStatus.PASS
+            ),
+            "matches_product_document": (
+                l2 is not None and l2.status == ReviewStatus.PASS
+            ),
+            "matches_architecture_document": (
+                l3 is not None and l3.status == ReviewStatus.PASS
+            ),
+            "mock_or_stub_detected": bool(integrity["mock_or_stub_detected"]),
+        }
+        status = self._review_summary_status(
+            chain=chain,
+            integrity_status=str(integrity["status"]),
+            has_pending_governance=pending_proposals,
+        )
+        return {
+            "mission_id": mission_id,
+            "status": status,
+            "final_decision": self._strategic_final_decision(
+                chain=chain,
+                integrity_status=str(integrity["status"]),
+                has_pending_governance=pending_proposals,
+            ),
+            "verification_summary": verification_summary,
+            "validation_summary": validation_summary,
+        }
+
+    def _build_artifact_library_item(
+        self,
+        mission_id: str,
+        artifact_id: str,
+        *,
+        current_artifact_ids: tuple[str, ...],
+    ) -> dict[str, object]:
+        artifact_record = self._artifact_record(artifact_id)
+        artifact = artifact_record.artifact
+        return {
+            "artifact_id": artifact_id,
+            "mission_id": mission_id,
+            "artifact_type": artifact.artifact_type,
+            "title": self._artifact_title(
+                artifact.artifact_type,
+                artifact.content,
+                artifact_id=artifact_id,
+            ),
+            "stage": self._artifact_stage_code(
+                artifact.artifact_type,
+                artifact.content,
+                artifact_id=artifact_id,
+            ),
+            "lineage_id": self._artifact_lineage_id(artifact_id),
+            "lineage_version": self._artifact_lineage_version(artifact_id),
+            "status": (
+                "current"
+                if artifact_id in current_artifact_ids
+                else "superseded"
+            ),
+            "produced_by": artifact.produced_by,
+            "created_at": artifact.created_at,
+        }
+
+    def _artifact_record(self, artifact_id: str) -> ArtifactRecord:
+        try:
+            return self._artifact_store.get(artifact_id)
+        except ArtifactNotFoundError as exc:
+            raise MissionArtifactError(
+                f"artifact {artifact_id!r} is missing from the store"
+            ) from exc
+
+    def _artifact_owner_mission_id(self, artifact_id: str) -> str | None:
+        for mission_id, record in self._records.items():
+            if artifact_id in record.mission_snapshot.artifact_ids:
+                return mission_id
+        return None
+
+    def _current_artifact_ids_for_mission(self, mission_id: str) -> tuple[str, ...]:
+        record = self._records.get(mission_id)
+        if record is None:
+            return ()
+        return self._signal_artifact_refs(
+            *record.artifact_refs.model_dump(mode="python").values()
+        )
+
+    def _artifact_content_format(self, content: dict[str, object]) -> str:
+        format_name = content.get("format")
+        if format_name == "markdown" or isinstance(content.get("markdown"), str):
+            return "markdown"
+        return "json"
+
+    def _artifact_stage_code(
+        self,
+        artifact_type: str,
+        content: dict[str, object],
+        *,
+        artifact_id: str,
+    ) -> str | None:
+        if artifact_type == "strategic_intent":
+            return "S0"
+        if artifact_type in {
+            "mission_brief",
+            "product_document",
+            "option_memo",
+        }:
+            return "S1"
+        if artifact_type in {
+            "architecture_document",
+            "product_execution_mapping",
+            "oss_leverage_memo",
+        }:
+            return "S2"
+        if artifact_type in {"goal_brief", "task_tree", "task_contract"}:
+            return "S3"
+        if artifact_type in {"execution_report", "qa_report"}:
+            return "S4"
+        if artifact_type in {
+            "repository_qa_report",
+            "branch_acceptance_report",
+            "module_delivery_bundle",
+            "acceptance_note",
+            "skill_proposal",
+        }:
+            return "S5"
+        if artifact_id.startswith("strategic_viewpoint_cards:"):
+            return "S0"
+        if artifact_id.startswith("viewpoint_cards:") or artifact_id.startswith(
+            "gate_a_review_markdown:"
+        ):
+            return "S1"
+        if artifact_id.startswith("architecture_viewpoint_cards:") or artifact_id.startswith(
+            "gate_b_review_markdown:"
+        ):
+            return "S2"
+        gate = content.get("gate")
+        if gate == GateName.GATE_A.value:
+            return "S1"
+        if gate == GateName.GATE_B.value:
+            return "S2"
+        if gate == GateName.GATE_C.value:
+            return "S5"
+        return None
+
+    def _artifact_title(
+        self,
+        artifact_type: str,
+        content: dict[str, object],
+        *,
+        artifact_id: str,
+    ) -> str:
+        explicit_title = content.get("title")
+        if isinstance(explicit_title, str) and explicit_title.strip():
+            return explicit_title.strip()
+
+        if artifact_type == "strategic_intent":
+            return "Strategic Intent"
+        if artifact_type == "mission_brief":
+            return "Mission Brief"
+        if artifact_type == "goal_brief":
+            return "Goal Brief"
+        if artifact_type == "product_document":
+            return "Product Document"
+        if artifact_type == "architecture_document":
+            return "Architecture Document"
+        if artifact_type == "product_execution_mapping":
+            return "Product Execution Mapping"
+        if artifact_type == "oss_leverage_memo":
+            return "OSS Leverage Memo"
+        if artifact_type == "option_memo":
+            return "Option Memo"
+        if artifact_type == "task_tree":
+            return "Task Tree"
+        if artifact_type == "task_contract":
+            task_id = content.get("task_id")
+            if isinstance(task_id, str) and task_id.strip():
+                return f"Task Contract {task_id.strip()}"
+            return "Task Contract"
+        if artifact_type == "execution_report":
+            task_id = content.get("task_id")
+            if isinstance(task_id, str) and task_id.strip():
+                return f"Execution Report {task_id.strip()}"
+            return "Execution Report"
+        if artifact_type == "qa_report":
+            task_id = content.get("task_id")
+            if isinstance(task_id, str) and task_id.strip():
+                return f"QA Report {task_id.strip()}"
+            return "QA Report"
+        if artifact_type == "repository_qa_report":
+            return "Repository QA Report"
+        if artifact_type == "branch_acceptance_report":
+            branch_task_id = content.get("branch_task_id")
+            if isinstance(branch_task_id, str) and branch_task_id.strip():
+                return f"Branch Acceptance {branch_task_id.strip()}"
+            return "Branch Acceptance Report"
+        if artifact_type == "module_delivery_bundle":
+            module_name = content.get("module")
+            if isinstance(module_name, str) and module_name.strip():
+                return f"Module Delivery Bundle {module_name.strip()}"
+            return "Module Delivery Bundle"
+        if artifact_type == "acceptance_note":
+            return "Acceptance Note"
+        if artifact_type == "skill_proposal":
+            proposal_title = content.get("title")
+            if isinstance(proposal_title, str) and proposal_title.strip():
+                return proposal_title.strip()
+            return "Governance Proposal"
+
+        if artifact_id.startswith("strategic_viewpoint_cards:"):
+            return "Strategic Viewpoint Cards"
+        if artifact_id.startswith("viewpoint_cards:"):
+            return "Product Viewpoint Cards"
+        if artifact_id.startswith("architecture_viewpoint_cards:"):
+            return "Architecture Viewpoint Cards"
+
+        gate = content.get("gate")
+        view = content.get("view")
+        if isinstance(gate, str) and gate.strip():
+            gate_label = gate.strip().replace("_", " ").title()
+            if isinstance(view, str) and view.strip():
+                return f"{gate_label} {view.strip().title()} Markdown"
+            return f"{gate_label} Markdown"
+        return artifact_type.replace("_", " ").title()
+
+    def _artifact_lineage_id(self, artifact_id: str) -> str:
+        return re.sub(r":rev:\d+$", "", artifact_id)
+
+    def _artifact_lineage_version(self, artifact_id: str) -> int:
+        match = re.search(r":rev:(\d+)$", artifact_id)
+        if match is None:
+            return 1
+        return int(match.group(1)) + 1
+
+    def _artifact_lineage_members(
+        self,
+        artifact_id: str,
+        *,
+        mission_id: str | None = None,
+    ) -> tuple[ArtifactRecord, ...]:
+        lineage_id = self._artifact_lineage_id(artifact_id)
+        candidate_ids: tuple[str, ...]
+        if mission_id is not None and mission_id in self._records:
+            record = self._records[mission_id]
+            candidate_ids = tuple(
+                item
+                for item in record.mission_snapshot.artifact_ids
+                if self._artifact_lineage_id(item) == lineage_id
+                and self._artifact_store.exists(item)
+            )
+        else:
+            candidate_ids = tuple(
+                record.artifact.artifact_id
+                for record in self._artifact_store.list()
+                if self._artifact_lineage_id(record.artifact.artifact_id) == lineage_id
+            )
+
+        members = [self._artifact_record(candidate_id) for candidate_id in candidate_ids]
+        ordered = sorted(
+            members,
+            key=lambda member: (
+                self._artifact_lineage_version(member.artifact.artifact_id),
+                member.artifact.created_at,
+                member.artifact.artifact_id,
+            ),
+        )
+        return tuple(ordered)
+
+    def _artifact_lineage_versions(
+        self,
+        artifact_id: str,
+        *,
+        mission_id: str | None = None,
+    ) -> tuple[dict[str, object], ...]:
+        members = self._artifact_lineage_members(artifact_id, mission_id=mission_id)
+        if not members:
+            raise MissionArtifactError(f"artifact {artifact_id!r} is missing from the store")
+
+        if mission_id is not None:
+            current_artifact_ids = set(self._current_artifact_ids_for_mission(mission_id))
+        else:
+            latest_version = max(
+                self._artifact_lineage_version(member.artifact.artifact_id)
+                for member in members
+            )
+            current_artifact_ids = {
+                member.artifact.artifact_id
+                for member in members
+                if self._artifact_lineage_version(member.artifact.artifact_id)
+                == latest_version
+            }
+
+        return tuple(
+            {
+                "artifact_id": member.artifact.artifact_id,
+                "lineage_version": self._artifact_lineage_version(
+                    member.artifact.artifact_id
+                ),
+                "status": (
+                    "current"
+                    if member.artifact.artifact_id in current_artifact_ids
+                    else "superseded"
+                ),
+                "created_at": member.artifact.created_at,
+            }
+            for member in members
+        )
+
+    def _export_artifact_content(
+        self,
+        *,
+        artifact_id: str,
+        detail: dict[str, object],
+        format: str,
+    ) -> tuple[str, str]:
+        if format == "json":
+            return (
+                json.dumps(
+                    detail["content"],
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                    default=str,
+                ),
+                "application/json",
+            )
+
+        if format != "markdown":
+            raise MissionArtifactError("artifact export format must be json or markdown")
+
+        content = detail["content"]
+        if (
+            detail["content_format"] == "markdown"
+            and isinstance(content, dict)
+            and isinstance(content.get("markdown"), str)
+        ):
+            return content["markdown"], "text/markdown"
+
+        rendered = [
+            f"# {detail['title']}",
+            "",
+            f"- Artifact ID: `{artifact_id}`",
+            f"- Artifact Type: `{detail['artifact_type']}`",
+            "",
+            "```json",
+            json.dumps(content, ensure_ascii=False, indent=2, sort_keys=True, default=str),
+            "```",
+        ]
+        return "\n".join(rendered), "text/markdown"
+
+    def _artifact_json_lines(self, content: dict[str, object]) -> list[str]:
+        return json.dumps(
+            content,
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+            default=str,
+        ).splitlines()
+
+    def _review_status_from_upward(self, status: ReviewStatus) -> str:
+        if status == ReviewStatus.PASS:
+            return "passed"
+        if status == ReviewStatus.FAIL:
+            return "failed"
+        return "blocked"
+
+    def _review_summary_status(
+        self,
+        *,
+        chain: UpwardReviewChain,
+        integrity_status: str,
+        has_pending_governance: bool,
+    ) -> str:
+        if has_pending_governance:
+            return "blocked"
+        if chain.overall_status == ReviewStatus.FAIL or integrity_status == "failed":
+            return "failed"
+        if chain.overall_status == ReviewStatus.BLOCKED:
+            return "blocked"
+        if integrity_status == "warning":
+            return "warning"
+        return "passed"
+
+    def _strategic_final_decision(
+        self,
+        *,
+        chain: UpwardReviewChain,
+        integrity_status: str,
+        has_pending_governance: bool,
+    ) -> str:
+        if has_pending_governance or chain.overall_status == ReviewStatus.BLOCKED:
+            return "blocked"
+        if chain.overall_status == ReviewStatus.FAIL or integrity_status == "failed":
+            return "rework_required"
+        if integrity_status == "warning":
+            return "review_required"
+        return "strategically_accepted"
+
+    def _safe_repository_qa_report(
+        self,
+        mission_id: str,
+    ) -> RepositoryQAReport | None:
+        try:
+            return self.get_repository_qa_report(mission_id)
+        except MissionArtifactError:
+            return None
+
     def get_runtime_layout(self, mission_id: str) -> RuntimeLayoutReport:
         self.get_mission(mission_id)
         state_repository = self._state_repository
@@ -646,6 +2067,444 @@ class MissionControlService:
             state_root=str(state_root) if state_root is not None else None,
             entries=entries,
         )
+
+    def _stage_definitions(self) -> tuple[tuple[str, str], ...]:
+        return (
+            ("S0", "Strategic Input"),
+            ("S1", "Product Convergence"),
+            ("S2", "Architecture Convergence"),
+            ("S3", "Planning & Contracts"),
+            ("S4", "Atomic Execution"),
+            ("S5", "Review & Strategic Acceptance"),
+        )
+
+    def _stage_index(self, stage_id: str) -> int:
+        for index, (candidate, _) in enumerate(self._stage_definitions()):
+            if candidate == stage_id:
+                return index
+        raise MissionControlError(f"unknown stage id {stage_id!r}")
+
+    def _current_stage_code(self, record: MissionRecord) -> str:
+        phase = record.mission_snapshot.phase.value
+        if phase == "understanding":
+            return "S0"
+        if phase in {"deciding", "gate_a_pending"}:
+            return "S1"
+        if phase in {"architecting", "gate_b_pending"}:
+            return "S2"
+        if phase == "planning":
+            return "S3"
+        if phase == "executing":
+            return "S4"
+        return "S5"
+
+    def _stage_status_for_index(
+        self,
+        record: MissionRecord,
+        *,
+        stage_id: str,
+        stage_index: int,
+        current_stage_index: int,
+    ) -> str:
+        mission_status = record.mission_snapshot.status.value
+        phase = record.mission_snapshot.phase.value
+        current_gate = record.mission_snapshot.current_gate
+        if mission_status == "completed":
+            return "completed"
+        if mission_status == "rejected":
+            return "failed" if stage_index >= current_stage_index else "completed"
+        if stage_index < current_stage_index:
+            return "completed"
+        if stage_index > current_stage_index:
+            return "not_started"
+        if (
+            (stage_id == "S1" and current_gate == GateName.GATE_A)
+            or (stage_id == "S2" and current_gate == GateName.GATE_B)
+            or (stage_id == "S5" and current_gate == GateName.GATE_C)
+        ):
+            return "waiting_human_approval"
+        if phase == "completed":
+            return "completed"
+        return "running"
+
+    def _pending_stage_blocker(self, record: MissionRecord) -> str | None:
+        current_gate = record.mission_snapshot.current_gate
+        if current_gate == GateName.GATE_A:
+            return "product_document_approval_required"
+        if current_gate == GateName.GATE_B:
+            return "architecture_document_approval_required"
+        if current_gate == GateName.GATE_C:
+            return "governance_approval_required"
+        return None
+
+    def _stage_main_artifact_id(
+        self,
+        artifact_refs: MissionArtifactRefs,
+        *,
+        stage_id: str,
+    ) -> str | None:
+        if stage_id == "S0":
+            return artifact_refs.strategic_intent_id or artifact_refs.mission_brief_id
+        if stage_id == "S1":
+            return artifact_refs.product_document_id
+        if stage_id == "S2":
+            return artifact_refs.architecture_document_id
+        if stage_id == "S3":
+            return artifact_refs.goal_brief_id or artifact_refs.task_tree_id
+        if stage_id == "S4":
+            return (
+                artifact_refs.execution_report_ids[0]
+                if artifact_refs.execution_report_ids
+                else artifact_refs.task_tree_id
+            )
+        return (
+            artifact_refs.repository_qa_report_id
+            or (
+                artifact_refs.module_delivery_bundle_ids[0]
+                if artifact_refs.module_delivery_bundle_ids
+                else None
+            )
+        )
+
+    def _stage_approval_id(
+        self,
+        *,
+        mission_id: str,
+        current_gate: GateName | None,
+        stage_id: str,
+        stage_status: str,
+    ) -> str | None:
+        if stage_status != "waiting_human_approval" or current_gate is None:
+            return None
+        if stage_id == "S1" and current_gate == GateName.GATE_A:
+            return f"{mission_id}:{current_gate.value}"
+        if stage_id == "S2" and current_gate == GateName.GATE_B:
+            return f"{mission_id}:{current_gate.value}"
+        if stage_id == "S5" and current_gate == GateName.GATE_C:
+            return f"{mission_id}:{current_gate.value}"
+        return None
+
+    def _approval_gates_for_record(self, record: MissionRecord) -> tuple[GateName, ...]:
+        seen: list[GateName] = []
+        for decision in record.mission_snapshot.gate_history:
+            if decision.gate not in seen:
+                seen.append(decision.gate)
+        current_gate = record.mission_snapshot.current_gate
+        if current_gate is not None and current_gate not in seen:
+            seen.append(current_gate)
+        return tuple(seen)
+
+    def _approval_summary_status(
+        self,
+        record: MissionRecord,
+        gate: GateName,
+    ) -> str | None:
+        if record.mission_snapshot.current_gate == gate:
+            return "pending"
+        decisions = [
+            decision
+            for decision in record.mission_snapshot.gate_history
+            if decision.gate == gate
+        ]
+        if not decisions:
+            return None
+        decision = decisions[-1]
+        if decision.action == GateAction.APPROVE:
+            return "approved"
+        if decision.action == GateAction.REVISE:
+            return "revision_requested"
+        return "rejected"
+
+    def _build_approval_summary(
+        self,
+        record: MissionRecord,
+        gate: GateName,
+    ) -> dict[str, object] | None:
+        approval_status = self._approval_summary_status(record, gate)
+        if approval_status is None:
+            return None
+        mission_id = record.mission_snapshot.mission_id
+        return {
+            "approval_id": f"{mission_id}:{gate.value}",
+            "mission_id": mission_id,
+            "type": self._approval_type(gate),
+            "status": approval_status,
+            "gate": gate.value,
+            "stage": self._approval_stage(gate),
+            "title": self._approval_title(gate),
+            "artifact_id": self._approval_artifact_id(record.artifact_refs, gate),
+        }
+
+    def _approval_type(self, gate: GateName) -> str:
+        if gate == GateName.GATE_A:
+            return "product_document_approval"
+        if gate == GateName.GATE_B:
+            return "architecture_document_approval"
+        return "governance_approval"
+
+    def _approval_stage(self, gate: GateName) -> str:
+        if gate == GateName.GATE_A:
+            return "S1"
+        if gate == GateName.GATE_B:
+            return "S2"
+        return "S5"
+
+    def _approval_title(self, gate: GateName) -> str:
+        if gate == GateName.GATE_A:
+            return "Approve Product Document"
+        if gate == GateName.GATE_B:
+            return "Approve Architecture Document"
+        return "Approve Governance Review"
+
+    def _approval_artifact_id(
+        self,
+        artifact_refs: MissionArtifactRefs,
+        gate: GateName,
+    ) -> str | None:
+        if gate == GateName.GATE_A:
+            return artifact_refs.product_document_id
+        if gate == GateName.GATE_B:
+            return artifact_refs.architecture_document_id
+        return artifact_refs.goal_brief_id or artifact_refs.repository_qa_report_id
+
+    def _approval_artifact_type(self, gate: GateName) -> str:
+        if gate == GateName.GATE_A:
+            return "product_document"
+        if gate == GateName.GATE_B:
+            return "architecture_document"
+        return "governance_review"
+
+    def _parse_gate_approval_id(self, approval_id: str) -> tuple[str, GateName]:
+        mission_id, separator, gate_value = approval_id.rpartition(":")
+        if not separator or not mission_id or not gate_value:
+            raise MissionNotFoundError(f"approval {approval_id!r} not found")
+        try:
+            return mission_id, GateName(gate_value)
+        except ValueError as exc:
+            raise MissionNotFoundError(f"approval {approval_id!r} not found") from exc
+
+    def _build_approval_checklist(
+        self,
+        packet: GatePacket,
+    ) -> tuple[dict[str, object], ...]:
+        review_package = packet.review_package
+        if isinstance(review_package, GateAReviewPackage):
+            product_document = review_package.product_document
+            return (
+                {
+                    "key": "product_narrative",
+                    "label": "产品叙事清楚",
+                    "status": "passed" if product_document.product_narrative else "missing",
+                    "detail": product_document.product_narrative,
+                },
+                {
+                    "key": "user_stories",
+                    "label": "用户故事完整",
+                    "status": "passed" if product_document.user_stories else "missing",
+                    "detail": (
+                        f"user stories={len(product_document.user_stories)}"
+                        if product_document.user_stories
+                        else "no user story was generated"
+                    ),
+                },
+                {
+                    "key": "out_of_scope",
+                    "label": "非目标明确",
+                    "status": "passed" if product_document.out_of_scope else "attention",
+                    "detail": (
+                        " | ".join(product_document.out_of_scope)
+                        if product_document.out_of_scope
+                        else "out_of_scope is empty"
+                    ),
+                },
+                {
+                    "key": "acceptance_criteria",
+                    "label": "成功标准明确",
+                    "status": "passed" if product_document.acceptance_criteria else "missing",
+                    "detail": (
+                        " | ".join(product_document.acceptance_criteria)
+                        if product_document.acceptance_criteria
+                        else "acceptance_criteria is empty"
+                    ),
+                },
+                {
+                    "key": "key_risks",
+                    "label": "风险约束明确",
+                    "status": "passed" if product_document.key_risks else "attention",
+                    "detail": (
+                        " | ".join(product_document.key_risks)
+                        if product_document.key_risks
+                        else "key_risks is empty"
+                    ),
+                },
+            )
+        if isinstance(review_package, GateBReviewPackage):
+            checklist = review_package.gate_b_checklist
+            goal_alignment_ready = all(
+                item.status == CoverageStatus.COVERED
+                for item in checklist.goal_alignment
+            )
+            requirement_coverage_ready = all(
+                item.status == CoverageStatus.COVERED
+                for item in checklist.requirement_coverage
+            )
+            docs_ready = all(
+                item.status == DocumentationStatus.PASS
+                for item in checklist.documentation_check
+            )
+            risk_count = len(checklist.risk_assessment)
+            return (
+                {
+                    "key": "goal_alignment",
+                    "label": "目标对齐完成",
+                    "status": "passed" if goal_alignment_ready else "attention",
+                    "detail": f"items={len(checklist.goal_alignment)}",
+                },
+                {
+                    "key": "requirement_coverage",
+                    "label": "需求覆盖完成",
+                    "status": "passed" if requirement_coverage_ready else "attention",
+                    "detail": f"items={len(checklist.requirement_coverage)}",
+                },
+                {
+                    "key": "documentation_check",
+                    "label": "文档约束通过",
+                    "status": "passed" if docs_ready else "attention",
+                    "detail": f"items={len(checklist.documentation_check)}",
+                },
+                {
+                    "key": "risk_assessment",
+                    "label": "风险已显式暴露",
+                    "status": "passed" if risk_count == 0 else "attention",
+                    "detail": f"open risks={risk_count}",
+                },
+            )
+        if isinstance(review_package, GateCReviewPackage):
+            pending_proposals = [
+                proposal
+                for proposal in review_package.proposals
+                if proposal.status.value == "pending"
+            ]
+            upward_review_status = (
+                review_package.upward_review_chain.overall_status.value
+                if review_package.upward_review_chain is not None
+                else "blocked"
+            )
+            return (
+                {
+                    "key": "upward_review_chain",
+                    "label": "逐层审核已收口",
+                    "status": upward_review_status,
+                    "detail": (
+                        review_package.upward_review_chain.overall_summary
+                        if review_package.upward_review_chain is not None
+                        else "upward review chain is unavailable"
+                    ),
+                },
+                {
+                    "key": "pending_proposals",
+                    "label": "治理提案待决数量",
+                    "status": "passed" if not pending_proposals else "attention",
+                    "detail": f"pending proposals={len(pending_proposals)}",
+                },
+            )
+        return ()
+
+    def _safe_task_tree(self, mission_id: str) -> TaskTree | None:
+        try:
+            return self.get_task_tree(mission_id)
+        except MissionArtifactError:
+            return None
+
+    def _safe_task_contracts(self, mission_id: str) -> tuple[TaskContract, ...]:
+        try:
+            return self.get_task_contracts(mission_id)
+        except MissionArtifactError:
+            return ()
+
+    def _safe_execution_reports(self, mission_id: str) -> tuple[ExecutionReport, ...]:
+        try:
+            return self.get_execution_reports(mission_id)
+        except MissionArtifactError:
+            return ()
+
+    def _safe_qa_reports(self, mission_id: str) -> tuple[QAReport, ...]:
+        try:
+            return self.get_qa_reports(mission_id)
+        except MissionArtifactError:
+            return ()
+
+    def _execution_task_status(
+        self,
+        *,
+        record: MissionRecord,
+        execution_report: ExecutionReport | None,
+        qa_report: QAReport | None,
+    ) -> str:
+        if qa_report is not None:
+            if qa_report.status == QAStatus.FAIL:
+                return "failed"
+            if qa_report.status == QAStatus.BLOCKED:
+                return "blocked"
+        if execution_report is not None:
+            if execution_report.status == ExecutionStatus.FAILED:
+                return "failed"
+            if execution_report.status == ExecutionStatus.BLOCKED:
+                return "blocked"
+            if execution_report.status == ExecutionStatus.SUCCEEDED:
+                if qa_report is None or qa_report.status == QAStatus.PASS:
+                    return "completed"
+                return "running"
+        if record.mission_snapshot.phase.value in {"executing", "governing", "completed"}:
+            return "running"
+        return "not_started"
+
+    def _overall_execution_status(
+        self,
+        *,
+        total_tasks: int,
+        counts: dict[str, int],
+    ) -> str:
+        if total_tasks == 0:
+            return "not_started"
+        if counts["failed"] > 0:
+            return "failed"
+        if counts["blocked"] > 0:
+            return "blocked"
+        if counts["completed"] == total_tasks:
+            return "completed"
+        return "running"
+
+    def _execution_summary_text(
+        self,
+        *,
+        total_tasks: int,
+        counts: dict[str, int],
+    ) -> str:
+        if total_tasks == 0:
+            return "execution has not started because planning artifacts are not ready yet"
+        return (
+            f"{counts['completed']}/{total_tasks} tasks completed; "
+            f"{counts['running']} running, "
+            f"{counts['blocked']} blocked, "
+            f"{counts['failed']} failed, "
+            f"{counts['not_started']} not started"
+        )
+
+    def _configured_executor_kind(self) -> str:
+        executor = self._default_executor
+        if executor is None:
+            return "unconfigured"
+        executor_name = executor.__class__.__name__
+        if executor_name == "StubExecutor":
+            return "stub"
+        if isinstance(executor, UnavailableExecutor):
+            return "disabled"
+        if executor_name == "CommandCodexExecutor":
+            return "external_command"
+        if executor_name == "CodexCliExecutor":
+            return "codex_cli"
+        return re.sub(r"(?<!^)(?=[A-Z])", "_", executor_name).lower()
 
     def get_operation_traces(
         self,
@@ -830,6 +2689,22 @@ class MissionControlService:
             f"mission {mission_id!r} does not have an approved architecture document yet"
         )
 
+    def get_product_execution_mapping(self, mission_id: str) -> ProductExecutionMapping:
+        record = self.get_mission(mission_id)
+        artifact_id = record.artifact_refs.product_execution_mapping_id
+        if artifact_id:
+            try:
+                return ProductExecutionMapping.model_validate(
+                    self._get_artifact_content(artifact_id)
+                )
+            except MissionArtifactError:
+                pass
+        return self._planning_service.build_product_execution_mapping(
+            architecture_document=self.get_architecture_document(mission_id),
+            product_document_ref=record.artifact_refs.product_document_id,
+            architecture_document_ref=record.artifact_refs.architecture_document_id,
+        )
+
     def get_architecture_cards(
         self,
         mission_id: str,
@@ -878,11 +2753,31 @@ class MissionControlService:
         return self.get_gate_markdown(mission_id, GateName.GATE_A)
 
     def get_gate_markdown(self, mission_id: str, gate: GateName) -> str:
+        return self._get_gate_markdown_variant(mission_id, gate, audit=False)
+
+    def get_gate_markdown_audit(self, mission_id: str, gate: GateName) -> str:
+        return self._get_gate_markdown_variant(mission_id, gate, audit=True)
+
+    def _get_gate_markdown_variant(
+        self,
+        mission_id: str,
+        gate: GateName,
+        *,
+        audit: bool,
+    ) -> str:
         record = self.get_mission(mission_id)
         if gate == GateName.GATE_A:
-            artifact_id = record.artifact_refs.gate_a_markdown_id
+            artifact_id = (
+                record.artifact_refs.gate_a_markdown_audit_id
+                if audit
+                else record.artifact_refs.gate_a_markdown_id
+            )
         elif gate == GateName.GATE_B:
-            artifact_id = record.artifact_refs.gate_b_markdown_id
+            artifact_id = (
+                record.artifact_refs.gate_b_markdown_audit_id
+                if audit
+                else record.artifact_refs.gate_b_markdown_id
+            )
         elif gate == GateName.GATE_C:
             review_package = self._build_gate_review_package(mission_id, gate)
             if not isinstance(review_package, GateCReviewPackage):
@@ -2246,6 +4141,23 @@ class MissionControlService:
                 "action": action.value,
             },
         )
+        gate_c_artifact_refs = self._gate_review_artifact_refs(
+            GateName.GATE_C,
+            record.artifact_refs,
+        )
+        self._emit_approval_resolved(
+            mission_id,
+            gate=GateName.GATE_C,
+            action=action,
+            summary="Gate C proposal decision recorded.",
+            artifact_refs=gate_c_artifact_refs,
+            next_action="watch_remaining_gate_c_proposals",
+            phase=mission.phase.value,
+            payload={
+                "proposal_id": proposal_id,
+                "comments": comments,
+            },
+        )
 
         pending_proposals = tuple(
             proposal for proposal in updated_proposals if proposal.status == "pending"
@@ -2269,6 +4181,44 @@ class MissionControlService:
         )
         self._records[mission_id] = updated
         self._persist_mission_state(mission_id)
+        if not pending_proposals:
+            upward_review_artifact_refs = self._signal_artifact_refs(
+                updated.artifact_refs.goal_brief_id,
+                updated.artifact_refs.module_delivery_bundle_ids,
+                updated.artifact_refs.repository_qa_report_id,
+            )
+            self._emit_artifact_ready(
+                mission_id,
+                artifact_kind="upward_review_chain",
+                summary="Upward review chain is complete after Gate C decisions.",
+                artifact_refs=upward_review_artifact_refs,
+                next_action="inspect_acceptance_summary",
+                inspect_target="upward-review-chain",
+                api_path=f"/api/v1/missions/{mission_id}/upward-review-chain",
+                phase=mission.phase.value,
+            )
+            self._emit_stage_completed(
+                mission_id,
+                stage_id="upward_review",
+                stage_kind="validation",
+                summary="Upward review completed after Gate C decisions.",
+                artifact_refs=upward_review_artifact_refs,
+                next_action="inspect_acceptance_summary",
+                inspect_target="upward-review-chain",
+                api_path=f"/api/v1/missions/{mission_id}/upward-review-chain",
+                phase=mission.phase.value,
+            )
+            self._emit_mission_completed(
+                mission_id,
+                summary="Mission completed after all Gate C proposals were resolved.",
+                artifact_refs=self._signal_artifact_refs(
+                    updated.artifact_refs.goal_brief_id,
+                    updated.artifact_refs.module_delivery_bundle_ids,
+                    updated.artifact_refs.repository_qa_report_id,
+                ),
+                next_action="inspect_snapshot_and_delivery",
+                phase=mission.phase.value,
+            )
         return updated.model_copy(deep=True)
 
     def _advance_after_gate_a(
@@ -2294,14 +4244,54 @@ class MissionControlService:
         if not planned_modules:
             raise MissionControlError("mission option memo does not define any modules")
 
-        architecture_bundle = self._architecture_service.build_bundle(
-            product_document=product_document,
-            mission_brief=brief,
-            option_memo=memo,
-            modules=planned_modules,
-            product_document_ref=existing_record.artifact_refs.product_document_id,
-            plan_template=existing_record.planning_template,
-        )
+        def progress_callback(progress: dict[str, str]) -> None:
+            role_id = progress.get("role_id", "unknown_role")
+            role_name = progress.get("role_name", role_id)
+            progress_status = progress.get("status", "started")
+            self._emit_stage_progress(
+                mission.mission_id,
+                stage_id="architecture_convergence",
+                stage_kind="convergence",
+                role_id=role_id,
+                role_name=role_name,
+                progress_status=progress_status,
+                summary=(
+                    f"{role_name} {progress_status} during architecture convergence."
+                ),
+                next_action="wait_for_gate_b_review_package",
+                api_path=f"/api/v1/missions/{mission.mission_id}/gates/{GateName.GATE_B.value}",
+                phase=mission.phase.value,
+            )
+            self._persist_mission_state(mission.mission_id)
+
+        try:
+            architecture_bundle = self._architecture_service.build_bundle(
+                product_document=product_document,
+                mission_brief=brief,
+                option_memo=memo,
+                modules=planned_modules,
+                product_document_ref=existing_record.artifact_refs.product_document_id,
+                plan_template=existing_record.planning_template,
+                progress_callback=progress_callback,
+            )
+        except Exception:
+            self._emit_stage_progress(
+                mission.mission_id,
+                stage_id="architecture_convergence",
+                stage_kind="convergence",
+                role_id="architecture_convergence",
+                role_name="Architecture Convergence",
+                progress_status="failed",
+                summary=(
+                    "Architecture convergence failed before the Gate B review package "
+                    "was ready."
+                ),
+                next_action="inspect_failure_reason",
+                api_path=f"/api/v1/missions/{mission.mission_id}/timeline",
+                phase=mission.phase.value,
+            )
+            self._persist_mission_state(mission.mission_id)
+            raise
         architecture_document_id = f"architecture_document:{mission.mission_id}"
         architecture_cards_id = f"architecture_viewpoint_cards:{mission.mission_id}"
         oss_leverage_memo_id = f"oss_leverage_memo:{mission.mission_id}"
@@ -2322,15 +4312,30 @@ class MissionControlService:
             artifact_id=architecture_cards_id,
             cards=architecture_bundle.cards,
         )
+        product_execution_mapping = self._planning_service.build_product_execution_mapping(
+            architecture_document=architecture_bundle.architecture_document,
+            product_document_ref=existing_record.artifact_refs.product_document_id,
+            architecture_document_ref=architecture_document_id,
+        )
+        product_execution_mapping_id = f"product_execution_mapping:{mission.mission_id}"
+        mission = self._store_artifact_with_id(
+            mission,
+            artifact_id=product_execution_mapping_id,
+            model=product_execution_mapping,
+            produced_by="planning_service",
+        )
         goal_brief_preview = self._build_goal_brief_from_approved_docs(
             brief=brief,
             product_document=product_document,
             architecture_document=architecture_bundle.architecture_document,
+            product_execution_mapping=product_execution_mapping,
+            product_execution_mapping_ref=product_execution_mapping_id,
         )
         gate_b_checklist = self._build_gate_b_checklist(
             mission_id=mission.mission_id,
             product_document=product_document,
             architecture_document=architecture_bundle.architecture_document,
+            product_execution_mapping=product_execution_mapping,
             brief=brief,
             option_memo=memo,
             goal_brief_preview=goal_brief_preview,
@@ -2340,17 +4345,33 @@ class MissionControlService:
         mission = self._store_gate_markdown(
             mission,
             artifact_id=gate_b_markdown_id,
+            audit_artifact_id=f"gate_b_review_markdown_audit:{mission.mission_id}",
             gate=GateName.GATE_B,
             markdown=self._render_gate_b_markdown(
                 mission_id=mission.mission_id,
                 product_document=product_document,
                 oss_leverage_memo=architecture_bundle.oss_leverage_memo,
                 architecture_document=architecture_bundle.architecture_document,
+                product_execution_mapping=product_execution_mapping,
                 brief=brief,
                 option_memo=memo,
                 goal_brief_preview=goal_brief_preview,
                 cards=architecture_bundle.cards,
                 gate_b_checklist=gate_b_checklist,
+                include_role_prompts=False,
+            ),
+            audit_markdown=self._render_gate_b_markdown(
+                mission_id=mission.mission_id,
+                product_document=product_document,
+                oss_leverage_memo=architecture_bundle.oss_leverage_memo,
+                architecture_document=architecture_bundle.architecture_document,
+                product_execution_mapping=product_execution_mapping,
+                brief=brief,
+                option_memo=memo,
+                goal_brief_preview=goal_brief_preview,
+                cards=architecture_bundle.cards,
+                gate_b_checklist=gate_b_checklist,
+                include_role_prompts=True,
             ),
         )
         mission = self._mission_service.open_gate(mission, GateName.GATE_B)
@@ -2383,12 +4404,54 @@ class MissionControlService:
                 "artifact_refs": existing_record.artifact_refs.model_copy(
                     update={
                         "architecture_document_id": architecture_document_id,
+                        "product_execution_mapping_id": product_execution_mapping_id,
                         "architecture_viewpoint_cards_id": architecture_cards_id,
                         "oss_leverage_memo_id": oss_leverage_memo_id,
                         "gate_b_markdown_id": gate_b_markdown_id,
+                        "gate_b_markdown_audit_id": (
+                            f"gate_b_review_markdown_audit:{mission.mission_id}"
+                        ),
                     }
                 ),
             }
+        )
+        gate_b_artifact_refs = self._gate_review_artifact_refs(
+            GateName.GATE_B,
+            record.artifact_refs,
+        )
+        self._emit_artifact_ready(
+            mission.mission_id,
+            artifact_kind="gate_b_review_package",
+            summary="Gate B review package is ready.",
+            artifact_refs=gate_b_artifact_refs,
+            next_action="review_gate_b",
+            requires_human=True,
+            inspect_target="gate-package",
+            api_path=f"/api/v1/missions/{mission.mission_id}/gates/{GateName.GATE_B.value}",
+            phase=mission.phase.value,
+            payload={"gate_id": GateName.GATE_B.value},
+        )
+        self._emit_stage_completed(
+            mission.mission_id,
+            stage_id="architecture_convergence",
+            stage_kind="convergence",
+            summary="Architecture convergence completed and Gate B review package is ready.",
+            artifact_refs=gate_b_artifact_refs,
+            next_action="review_gate_b",
+            requires_human=True,
+            inspect_target="gate-package",
+            api_path=f"/api/v1/missions/{mission.mission_id}/gates/{GateName.GATE_B.value}",
+            phase=mission.phase.value,
+        )
+        self._emit_approval_requested(
+            mission.mission_id,
+            gate=GateName.GATE_B,
+            summary="Gate B is waiting for human approval.",
+            artifact_refs=gate_b_artifact_refs,
+            next_action="approve_revise_or_reject_gate_b",
+            inspect_target="gate-package",
+            api_path=f"/api/v1/missions/{mission.mission_id}/gates/{GateName.GATE_B.value}",
+            phase=mission.phase.value,
         )
         self._records[mission.mission_id] = record
         self._persist_mission_state(mission.mission_id)
@@ -2411,6 +4474,11 @@ class MissionControlService:
             mission.raw_request,
             coding_profile=current_brief.coding_profile,
             revision_comments=revision_comments,
+        )
+        regenerated_bundle = self._ground_decision_bundle_modules(
+            bundle=regenerated_bundle,
+            raw_request=mission.raw_request,
+            requested_modules=requested_modules,
         )
 
         strategic_intent_artifact_id = self._decision_revision_artifact_id(
@@ -2485,6 +4553,11 @@ class MissionControlService:
         mission = self._store_gate_markdown(
             mission,
             artifact_id=markdown_artifact_id,
+            audit_artifact_id=self._decision_revision_artifact_id(
+                "gate_a_review_markdown_audit",
+                mission.mission_id,
+                revision_iteration,
+            ),
             gate=GateName.GATE_A,
             markdown=self._render_gate_a_markdown(
                 mission_id=mission.mission_id,
@@ -2495,6 +4568,20 @@ class MissionControlService:
                 cards=regenerated_bundle.cards,
                 option_memo=regenerated_bundle.option_memo,
                 revision_comments=revision_comments,
+                include_role_prompts=False,
+                include_pending_placeholders=False,
+            ),
+            audit_markdown=self._render_gate_a_markdown(
+                mission_id=mission.mission_id,
+                strategic_intent=regenerated_bundle.strategic_intent,
+                strategic_cards=regenerated_bundle.strategic_cards,
+                product_document=regenerated_bundle.product_document,
+                brief=regenerated_bundle.mission_brief,
+                cards=regenerated_bundle.cards,
+                option_memo=regenerated_bundle.option_memo,
+                revision_comments=revision_comments,
+                include_role_prompts=True,
+                include_pending_placeholders=True,
             ),
         )
         previous_phase = mission.phase.value
@@ -2546,9 +4633,53 @@ class MissionControlService:
                         "viewpoint_cards_id": cards_artifact_id,
                         "option_memo_id": memo_artifact_id,
                         "gate_a_markdown_id": markdown_artifact_id,
+                        "gate_a_markdown_audit_id": self._decision_revision_artifact_id(
+                            "gate_a_review_markdown_audit",
+                            mission.mission_id,
+                            revision_iteration,
+                        ),
                     }
                 ),
             }
+        )
+        gate_a_artifact_refs = self._gate_review_artifact_refs(
+            GateName.GATE_A,
+            updated_record.artifact_refs,
+        )
+        self._emit_artifact_ready(
+            mission.mission_id,
+            artifact_kind="gate_a_review_package",
+            summary="Gate A review package was regenerated after revision.",
+            artifact_refs=gate_a_artifact_refs,
+            next_action="review_gate_a",
+            requires_human=True,
+            inspect_target="gate-package",
+            api_path=f"/api/v1/missions/{mission.mission_id}/gates/{GateName.GATE_A.value}",
+            phase=mission.phase.value,
+            payload={"gate_id": GateName.GATE_A.value},
+        )
+        self._emit_stage_completed(
+            mission.mission_id,
+            stage_id="strategy_product_convergence",
+            stage_kind="convergence",
+            summary="Strategy and product reconvergence completed after Gate A revision.",
+            artifact_refs=gate_a_artifact_refs,
+            next_action="review_gate_a",
+            requires_human=True,
+            inspect_target="gate-package",
+            api_path=f"/api/v1/missions/{mission.mission_id}/gates/{GateName.GATE_A.value}",
+            phase=mission.phase.value,
+        )
+        self._emit_approval_requested(
+            mission.mission_id,
+            gate=GateName.GATE_A,
+            summary="Gate A is waiting for renewed human approval.",
+            artifact_refs=gate_a_artifact_refs,
+            next_action="approve_revise_or_reject_gate_a",
+            inspect_target="gate-package",
+            api_path=f"/api/v1/missions/{mission.mission_id}/gates/{GateName.GATE_A.value}",
+            phase=mission.phase.value,
+            payload={"revision_iteration": revision_iteration},
         )
         self._records[mission.mission_id] = updated_record
         self._persist_mission_state(mission.mission_id)
@@ -2578,15 +4709,55 @@ class MissionControlService:
 
         revision_comments = self._collect_gate_revision_comments(mission, GateName.GATE_B)
         revision_iteration = len(revision_comments)
-        regenerated_bundle = self._architecture_service.build_bundle(
-            product_document=product_document,
-            mission_brief=brief,
-            option_memo=memo,
-            modules=planned_modules,
-            product_document_ref=existing_record.artifact_refs.product_document_id,
-            plan_template=existing_record.planning_template,
-            revision_comments=revision_comments,
-        )
+        def progress_callback(progress: dict[str, str]) -> None:
+            role_id = progress.get("role_id", "unknown_role")
+            role_name = progress.get("role_name", role_id)
+            progress_status = progress.get("status", "started")
+            self._emit_stage_progress(
+                mission.mission_id,
+                stage_id="architecture_convergence",
+                stage_kind="convergence",
+                role_id=role_id,
+                role_name=role_name,
+                progress_status=progress_status,
+                summary=(
+                    f"{role_name} {progress_status} during architecture reconvergence."
+                ),
+                next_action="wait_for_gate_b_review_package",
+                api_path=f"/api/v1/missions/{mission.mission_id}/gates/{GateName.GATE_B.value}",
+                phase=mission.phase.value,
+            )
+            self._persist_mission_state(mission.mission_id)
+
+        try:
+            regenerated_bundle = self._architecture_service.build_bundle(
+                product_document=product_document,
+                mission_brief=brief,
+                option_memo=memo,
+                modules=planned_modules,
+                product_document_ref=existing_record.artifact_refs.product_document_id,
+                plan_template=existing_record.planning_template,
+                revision_comments=revision_comments,
+                progress_callback=progress_callback,
+            )
+        except Exception:
+            self._emit_stage_progress(
+                mission.mission_id,
+                stage_id="architecture_convergence",
+                stage_kind="convergence",
+                role_id="architecture_convergence",
+                role_name="Architecture Convergence",
+                progress_status="failed",
+                summary=(
+                    "Architecture reconvergence failed before the Gate B review package "
+                    "was regenerated."
+                ),
+                next_action="inspect_failure_reason",
+                api_path=f"/api/v1/missions/{mission.mission_id}/timeline",
+                phase=mission.phase.value,
+            )
+            self._persist_mission_state(mission.mission_id)
+            raise
         architecture_document_artifact_id = self._decision_revision_artifact_id(
             "architecture_document",
             mission.mission_id,
@@ -2624,15 +4795,34 @@ class MissionControlService:
             artifact_id=architecture_cards_artifact_id,
             cards=regenerated_bundle.cards,
         )
+        product_execution_mapping = self._planning_service.build_product_execution_mapping(
+            architecture_document=regenerated_bundle.architecture_document,
+            product_document_ref=existing_record.artifact_refs.product_document_id,
+            architecture_document_ref=architecture_document_artifact_id,
+        )
+        product_execution_mapping_artifact_id = self._decision_revision_artifact_id(
+            "product_execution_mapping",
+            mission.mission_id,
+            revision_iteration,
+        )
+        mission = self._store_artifact_with_id(
+            mission,
+            artifact_id=product_execution_mapping_artifact_id,
+            model=product_execution_mapping,
+            produced_by="planning_service",
+        )
         goal_brief_preview = self._build_goal_brief_from_approved_docs(
             brief=brief,
             product_document=product_document,
             architecture_document=regenerated_bundle.architecture_document,
+            product_execution_mapping=product_execution_mapping,
+            product_execution_mapping_ref=product_execution_mapping_artifact_id,
         )
         gate_b_checklist = self._build_gate_b_checklist(
             mission_id=mission.mission_id,
             product_document=product_document,
             architecture_document=regenerated_bundle.architecture_document,
+            product_execution_mapping=product_execution_mapping,
             brief=brief,
             option_memo=memo,
             goal_brief_preview=goal_brief_preview,
@@ -2641,17 +4831,37 @@ class MissionControlService:
         mission = self._store_gate_markdown(
             mission,
             artifact_id=markdown_artifact_id,
+            audit_artifact_id=self._decision_revision_artifact_id(
+                "gate_b_review_markdown_audit",
+                mission.mission_id,
+                revision_iteration,
+            ),
             gate=GateName.GATE_B,
             markdown=self._render_gate_b_markdown(
                 mission_id=mission.mission_id,
                 product_document=product_document,
                 oss_leverage_memo=regenerated_bundle.oss_leverage_memo,
                 architecture_document=regenerated_bundle.architecture_document,
+                product_execution_mapping=product_execution_mapping,
                 brief=brief,
                 option_memo=memo,
                 goal_brief_preview=goal_brief_preview,
                 cards=regenerated_bundle.cards,
                 gate_b_checklist=gate_b_checklist,
+                include_role_prompts=False,
+            ),
+            audit_markdown=self._render_gate_b_markdown(
+                mission_id=mission.mission_id,
+                product_document=product_document,
+                oss_leverage_memo=regenerated_bundle.oss_leverage_memo,
+                architecture_document=regenerated_bundle.architecture_document,
+                product_execution_mapping=product_execution_mapping,
+                brief=brief,
+                option_memo=memo,
+                goal_brief_preview=goal_brief_preview,
+                cards=regenerated_bundle.cards,
+                gate_b_checklist=gate_b_checklist,
+                include_role_prompts=True,
             ),
         )
         previous_phase = mission.phase.value
@@ -2686,6 +4896,7 @@ class MissionControlService:
                 "artifact_refs": existing_record.artifact_refs.model_copy(
                     update={
                         "architecture_document_id": architecture_document_artifact_id,
+                        "product_execution_mapping_id": product_execution_mapping_artifact_id,
                         "architecture_viewpoint_cards_id": architecture_cards_artifact_id,
                         "oss_leverage_memo_id": oss_leverage_memo_artifact_id,
                         "goal_brief_id": None,
@@ -2697,9 +4908,53 @@ class MissionControlService:
                         "module_delivery_bundle_ids": (),
                         "repository_qa_report_id": None,
                         "gate_b_markdown_id": markdown_artifact_id,
+                        "gate_b_markdown_audit_id": self._decision_revision_artifact_id(
+                            "gate_b_review_markdown_audit",
+                            mission.mission_id,
+                            revision_iteration,
+                        ),
                     }
                 ),
             }
+        )
+        gate_b_artifact_refs = self._gate_review_artifact_refs(
+            GateName.GATE_B,
+            updated_record.artifact_refs,
+        )
+        self._emit_artifact_ready(
+            mission.mission_id,
+            artifact_kind="gate_b_review_package",
+            summary="Gate B review package was regenerated after revision.",
+            artifact_refs=gate_b_artifact_refs,
+            next_action="review_gate_b",
+            requires_human=True,
+            inspect_target="gate-package",
+            api_path=f"/api/v1/missions/{mission.mission_id}/gates/{GateName.GATE_B.value}",
+            phase=mission.phase.value,
+            payload={"gate_id": GateName.GATE_B.value},
+        )
+        self._emit_stage_completed(
+            mission.mission_id,
+            stage_id="architecture_convergence",
+            stage_kind="convergence",
+            summary="Architecture reconvergence completed after Gate B revision.",
+            artifact_refs=gate_b_artifact_refs,
+            next_action="review_gate_b",
+            requires_human=True,
+            inspect_target="gate-package",
+            api_path=f"/api/v1/missions/{mission.mission_id}/gates/{GateName.GATE_B.value}",
+            phase=mission.phase.value,
+        )
+        self._emit_approval_requested(
+            mission.mission_id,
+            gate=GateName.GATE_B,
+            summary="Gate B is waiting for renewed human approval.",
+            artifact_refs=gate_b_artifact_refs,
+            next_action="approve_revise_or_reject_gate_b",
+            inspect_target="gate-package",
+            api_path=f"/api/v1/missions/{mission.mission_id}/gates/{GateName.GATE_B.value}",
+            phase=mission.phase.value,
+            payload={"revision_iteration": revision_iteration},
         )
         self._records[mission.mission_id] = updated_record
         self._persist_mission_state(mission.mission_id)
@@ -2747,21 +5002,35 @@ class MissionControlService:
                 f"unsupported plan_template {plan_template!r}; expected one of: {supported}"
             ) from exc
 
+    @staticmethod
+    def _dedupe_text_items(values: tuple[str, ...]) -> tuple[str, ...]:
+        seen: set[str] = set()
+        ordered: list[str] = []
+        for value in values:
+            normalized = re.sub(r"\s+", " ", value.strip())
+            if not normalized:
+                continue
+            key = normalized.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            ordered.append(normalized)
+        return tuple(ordered)
+
     def _build_goal_brief_from_approved_docs(
         self,
         *,
         brief: MissionBrief,
         product_document: ProductDocument,
         architecture_document: ArchitectureDocument,
+        product_execution_mapping: ProductExecutionMapping,
+        product_execution_mapping_ref: str | None = None,
     ) -> GoalBrief:
-        risk_boundaries = tuple(
-            dict.fromkeys(
-                (
-                    *brief.risk_boundaries,
-                    *product_document.key_risks,
-                    *architecture_document.implementation_constraints,
-                    *(rule.rule for rule in architecture_document.boundary_rules),
-                )
+        risk_boundaries = self._dedupe_text_items(
+            (
+                *brief.risk_boundaries,
+                *product_document.key_risks,
+                *architecture_document.review_risks,
             )
         )
         in_scope = tuple(
@@ -2769,11 +5038,14 @@ class MissionControlService:
                 (
                     *product_document.in_scope,
                     *(
-                        f"approved module: {module}"
-                        for module in architecture_document.recommended_modules
+                        f"execution module: {module}"
+                        for module in product_execution_mapping.execution_modules
                     ),
                 )
             )
+        )
+        module_traceability = tuple(
+            self._build_gate_b_mapping_lines(product_execution_mapping)
         )
         return GoalBrief(
             goal=product_document.goal,
@@ -2781,6 +5053,10 @@ class MissionControlService:
             out_of_scope=product_document.out_of_scope,
             acceptance_criteria=product_document.acceptance_criteria,
             risk_boundaries=risk_boundaries,
+            approved_product_modules=product_execution_mapping.approved_product_modules,
+            execution_modules=product_execution_mapping.execution_modules,
+            module_traceability=module_traceability,
+            product_execution_mapping_ref=product_execution_mapping_ref,
             coding_profile=brief.coding_profile,
         )
 
@@ -2829,6 +5105,8 @@ class MissionControlService:
             brief=brief,
             product_document=product_document,
             architecture_document=architecture_document,
+            product_execution_mapping=self.get_product_execution_mapping(mission.mission_id),
+            product_execution_mapping_ref=existing_record.artifact_refs.product_execution_mapping_id,
         )
         goal_brief_id = f"goal_brief:{mission.mission_id}"
         mission = self._store_artifact_with_id(
@@ -2836,6 +5114,20 @@ class MissionControlService:
             artifact_id=goal_brief_id,
             model=goal_brief,
             produced_by="goal_brief_compiler",
+        )
+        goal_brief_refs = self._signal_artifact_refs(
+            goal_brief_id,
+            existing_record.artifact_refs.product_execution_mapping_id,
+        )
+        self._emit_artifact_ready(
+            mission.mission_id,
+            artifact_kind="goal_brief",
+            summary="Goal Brief is ready after Gate B approval.",
+            artifact_refs=goal_brief_refs,
+            next_action="inspect_goal_brief",
+            inspect_target="goal-brief",
+            api_path=f"/api/v1/missions/{mission.mission_id}/goal-brief",
+            phase=mission.phase.value,
         )
 
         planned = self._workflow_service.plan_foundation(
@@ -2847,8 +5139,71 @@ class MissionControlService:
             goal_brief_ref=goal_brief_id,
             architecture_document=architecture_document,
             architecture_document_ref=existing_record.artifact_refs.architecture_document_id,
+            product_execution_mapping_ref=existing_record.artifact_refs.product_execution_mapping_id,
             plan_template=existing_record.planning_template,
         )
+        planning_artifact_refs = self._signal_artifact_refs(
+            goal_brief_id,
+            planned.task_tree_artifact_id,
+            planned.task_contract_ids,
+        )
+        self._emit_artifact_ready(
+            mission.mission_id,
+            artifact_kind="planning_contract_bundle",
+            summary="Task tree and task contracts are ready for execution.",
+            artifact_refs=planning_artifact_refs,
+            next_action="inspect_task_contracts",
+            inspect_target="task-contracts",
+            api_path=f"/api/v1/missions/{mission.mission_id}/task-contracts",
+            phase=mission.phase.value,
+        )
+        self._emit_stage_completed(
+            mission.mission_id,
+            stage_id="planning_contracts_ready",
+            stage_kind="planning",
+            summary="Planning completed and execution contracts are ready.",
+            artifact_refs=planning_artifact_refs,
+            next_action="watch_execution_delivery",
+            inspect_target="task-contracts",
+            api_path=f"/api/v1/missions/{mission.mission_id}/task-contracts",
+            phase=mission.phase.value,
+        )
+        self._emit_stage_started(
+            mission.mission_id,
+            stage_id="execution_delivery",
+            stage_kind="execution",
+            summary="Execution delivery has started.",
+            artifact_refs=planning_artifact_refs,
+            next_action="watch_execution_delivery",
+            inspect_target="module-delivery-bundles",
+            api_path=(
+                f"/api/v1/missions/{mission.mission_id}/module-delivery-bundles"
+            ),
+            phase=mission.phase.value,
+        )
+        planning_checkpoint_record = existing_record.model_copy(
+            update={
+                "mission_snapshot": self._mission_service.snapshot(planned.mission),
+                "planning_modules": planned_modules,
+                "acceptance_summary": AcceptanceSummary(
+                    accepted=False,
+                    notes=(
+                        "goal brief and execution contracts are persisted",
+                        "execution delivery is in progress",
+                    ),
+                ),
+                "artifact_refs": existing_record.artifact_refs.model_copy(
+                    update={
+                        "goal_brief_id": goal_brief_id,
+                        "task_tree_id": planned.task_tree_artifact_id,
+                        "task_contract_ids": planned.task_contract_ids,
+                    }
+                ),
+            }
+        )
+        self._missions[mission.mission_id] = planned.mission
+        self._records[mission.mission_id] = planning_checkpoint_record
+        self._persist_mission_state(mission.mission_id)
         task_contracts = planned.contracts
         workflow_summary = self._workflow_service.execute_foundation(
             planned.mission,
@@ -3086,11 +5441,74 @@ class MissionControlService:
             module_delivery_bundles=module_delivery_bundles,
             bundle_artifact_ids=workflow_summary.module_delivery_bundle_ids,
         )
+        execution_artifact_refs = self._signal_artifact_refs(
+            workflow_summary.execution_report_ids,
+            workflow_summary.qa_report_ids,
+            workflow_summary.branch_acceptance_report_ids,
+            workflow_summary.module_delivery_bundle_ids,
+            workflow_summary.repository_qa_report_id,
+        )
+        self._emit_artifact_ready(
+            mission.mission_id,
+            artifact_kind="execution_delivery_bundle",
+            summary="Execution reports, QA evidence, and module delivery bundles are ready.",
+            artifact_refs=execution_artifact_refs,
+            next_action=(
+                "inspect_upward_review_chain"
+                if workflow_summary.ready_for_gate_b
+                else "inspect_module_delivery_bundles"
+            ),
+            requires_human=not workflow_summary.ready_for_gate_b,
+            inspect_target="module-delivery-bundles",
+            api_path=(
+                f"/api/v1/missions/{mission.mission_id}/module-delivery-bundles"
+            ),
+            phase=mission.phase.value,
+        )
+        self._emit_stage_completed(
+            mission.mission_id,
+            stage_id="execution_delivery",
+            stage_kind="execution",
+            summary=(
+                "Execution delivery finished and upward review can proceed."
+                if workflow_summary.ready_for_gate_b
+                else "Execution delivery finished with blocked items that need review."
+            ),
+            artifact_refs=execution_artifact_refs,
+            next_action=(
+                "inspect_upward_review_chain"
+                if workflow_summary.ready_for_gate_b
+                else "inspect_module_delivery_bundles"
+            ),
+            requires_human=not workflow_summary.ready_for_gate_b,
+            inspect_target=(
+                "upward-review-chain"
+                if workflow_summary.ready_for_gate_b
+                else "module-delivery-bundles"
+            ),
+            api_path=(
+                f"/api/v1/missions/{mission.mission_id}/upward-review-chain"
+                if workflow_summary.ready_for_gate_b
+                else f"/api/v1/missions/{mission.mission_id}/module-delivery-bundles"
+            ),
+            phase=mission.phase.value,
+        )
         self._records[mission.mission_id] = updated_record
         self._persist_mission_state(mission.mission_id)
 
         if not workflow_summary.ready_for_gate_b:
             return updated_record.model_copy(deep=True)
+        self._emit_stage_started(
+            mission.mission_id,
+            stage_id="upward_review",
+            stage_kind="validation",
+            summary="Upward review has started.",
+            artifact_refs=execution_artifact_refs,
+            next_action="watch_governance_review",
+            inspect_target="upward-review-chain",
+            api_path=f"/api/v1/missions/{mission.mission_id}/upward-review-chain",
+            phase=mission.phase.value,
+        )
         return self._finalize_governance_after_execution(mission)
 
     def _finalize_governance_after_execution(self, mission: Mission) -> MissionRecord:
@@ -3140,6 +5558,11 @@ class MissionControlService:
             decisions=(decision_entry,),
             failures=failures,
         )
+        upward_review_artifact_refs = self._signal_artifact_refs(
+            current_record.artifact_refs.goal_brief_id,
+            current_record.artifact_refs.module_delivery_bundle_ids,
+            current_record.artifact_refs.repository_qa_report_id,
+        )
         if governance_summary.proposals:
             mission = self._mission_service.open_gate(mission, GateName.GATE_C)
             for proposal in governance_summary.proposals:
@@ -3156,9 +5579,66 @@ class MissionControlService:
                 "gate:pending",
                 {"gate_id": GateName.GATE_C.value},
             )
+            gate_c_artifact_refs = self._gate_review_artifact_refs(
+                GateName.GATE_C,
+                current_record.artifact_refs,
+            )
+            self._emit_artifact_ready(
+                mission.mission_id,
+                artifact_kind="upward_review_chain",
+                summary="Upward review chain is ready for inspection.",
+                artifact_refs=upward_review_artifact_refs,
+                next_action="inspect_upward_review_chain",
+                inspect_target="upward-review-chain",
+                api_path=f"/api/v1/missions/{mission.mission_id}/upward-review-chain",
+                phase=mission.phase.value,
+            )
+            self._emit_artifact_ready(
+                mission.mission_id,
+                artifact_kind="gate_c_review_package",
+                summary="Gate C review package is ready.",
+                artifact_refs=gate_c_artifact_refs,
+                next_action="review_gate_c",
+                requires_human=True,
+                inspect_target="gate-package",
+                api_path=f"/api/v1/missions/{mission.mission_id}/gates/{GateName.GATE_C.value}",
+                phase=mission.phase.value,
+                payload={"gate_id": GateName.GATE_C.value},
+            )
+            self._emit_approval_requested(
+                mission.mission_id,
+                gate=GateName.GATE_C,
+                summary="Gate C is waiting for human governance approval.",
+                artifact_refs=gate_c_artifact_refs,
+                next_action="approve_or_reject_gate_c_proposals",
+                inspect_target="gate-package",
+                api_path=f"/api/v1/missions/{mission.mission_id}/gates/{GateName.GATE_C.value}",
+                phase=mission.phase.value,
+            )
         else:
             mission = self._mission_service.close_governance(mission)
             self._record_phase_changed(mission, previous_phase=previous_phase)
+            self._emit_artifact_ready(
+                mission.mission_id,
+                artifact_kind="upward_review_chain",
+                summary="Upward review chain is complete.",
+                artifact_refs=upward_review_artifact_refs,
+                next_action="inspect_acceptance_summary",
+                inspect_target="upward-review-chain",
+                api_path=f"/api/v1/missions/{mission.mission_id}/upward-review-chain",
+                phase=mission.phase.value,
+            )
+            self._emit_stage_completed(
+                mission.mission_id,
+                stage_id="upward_review",
+                stage_kind="validation",
+                summary="Upward review completed with no pending governance proposals.",
+                artifact_refs=upward_review_artifact_refs,
+                next_action="inspect_acceptance_summary",
+                inspect_target="upward-review-chain",
+                api_path=f"/api/v1/missions/{mission.mission_id}/upward-review-chain",
+                phase=mission.phase.value,
+            )
         self._missions[mission.mission_id] = mission
 
         record = self.get_mission(mission.mission_id).model_copy(
@@ -3169,6 +5649,18 @@ class MissionControlService:
         )
         self._records[mission.mission_id] = record
         self._persist_mission_state(mission.mission_id)
+        if not governance_summary.proposals:
+            self._emit_mission_completed(
+                mission.mission_id,
+                summary="Mission completed and governance closed.",
+                artifact_refs=self._signal_artifact_refs(
+                    record.artifact_refs.goal_brief_id,
+                    record.artifact_refs.module_delivery_bundle_ids,
+                    record.artifact_refs.repository_qa_report_id,
+                ),
+                next_action="inspect_snapshot_and_delivery",
+                phase=mission.phase.value,
+            )
         return record.model_copy(deep=True)
 
     def _get_mission_state(self, mission_id: str) -> Mission:
@@ -3287,14 +5779,37 @@ class MissionControlService:
         mission: Mission,
         *,
         artifact_id: str,
+        audit_artifact_id: str | None = None,
         gate: GateName,
         markdown: str,
+        audit_markdown: str | None = None,
     ) -> Mission:
         doc_path = self._write_markdown_doc(
             mission_id=mission.mission_id,
             artifact_id=artifact_id,
             markdown=markdown,
         )
+        if audit_artifact_id is not None and audit_markdown is not None:
+            audit_doc_path = self._write_markdown_doc(
+                mission_id=mission.mission_id,
+                artifact_id=audit_artifact_id,
+                markdown=audit_markdown,
+            )
+            self._artifact_store.put(
+                ArtifactEnvelope(
+                    artifact_id=audit_artifact_id,
+                    artifact_type="generic",
+                    produced_by="missions",
+                    content={
+                        "gate": gate.value,
+                        "format": "markdown",
+                        "view": "audit",
+                        "markdown": audit_markdown,
+                        "doc_path": audit_doc_path,
+                    },
+                )
+            )
+            mission = self._mission_service.attach_artifact(mission, audit_artifact_id)
         self._artifact_store.put(
             ArtifactEnvelope(
                 artifact_id=artifact_id,
@@ -3303,6 +5818,7 @@ class MissionControlService:
                 content={
                     "gate": gate.value,
                     "format": "markdown",
+                    "view": "human",
                     "markdown": markdown,
                     "doc_path": doc_path,
                 },
@@ -3490,6 +6006,17 @@ class MissionControlService:
         )
 
     def _render_goal_brief_section(self, goal_brief: GoalBrief) -> list[str]:
+        return self._render_goal_brief_section_with_options(
+            goal_brief,
+            include_pending_placeholders=True,
+        )
+
+    def _render_goal_brief_section_with_options(
+        self,
+        goal_brief: GoalBrief,
+        *,
+        include_pending_placeholders: bool,
+    ) -> list[str]:
         lines = [
             "## Goal Brief",
             f"- Goal: {goal_brief.goal}",
@@ -3498,22 +6025,45 @@ class MissionControlService:
         if goal_brief.in_scope:
             lines.extend(f"  - {item}" for item in goal_brief.in_scope)
         else:
-            lines.append("  - none")
+            lines.append("  - No in-scope items were recorded.")
         lines.append("- Out of scope:")
         if goal_brief.out_of_scope:
             lines.extend(f"  - {item}" for item in goal_brief.out_of_scope)
         else:
-            lines.append("  - none")
+            lines.append("  - No out-of-scope items were recorded.")
         lines.append("- Acceptance criteria:")
         if goal_brief.acceptance_criteria:
             lines.extend(f"  - {item}" for item in goal_brief.acceptance_criteria)
         else:
-            lines.append("  - none")
+            lines.append("  - No acceptance criteria were recorded.")
         lines.append("- Risk boundaries:")
         if goal_brief.risk_boundaries:
             lines.extend(f"  - {item}" for item in goal_brief.risk_boundaries)
         else:
-            lines.append("  - none")
+            lines.append("  - No execution risk boundaries were recorded.")
+        if goal_brief.approved_product_modules or include_pending_placeholders:
+            lines.append("- Approved product modules:")
+        if goal_brief.approved_product_modules:
+            lines.extend(f"  - {item}" for item in goal_brief.approved_product_modules)
+        elif include_pending_placeholders:
+            lines.append("  - No approved product modules are available yet.")
+        if goal_brief.execution_modules or include_pending_placeholders:
+            lines.append("- Execution modules:")
+        if goal_brief.execution_modules:
+            lines.extend(f"  - {item}" for item in goal_brief.execution_modules)
+        elif include_pending_placeholders:
+            lines.append("  - No execution modules are available yet.")
+        if goal_brief.module_traceability or include_pending_placeholders:
+            lines.append("- Module traceability:")
+        if goal_brief.module_traceability:
+            lines.extend(f"  - {item}" for item in goal_brief.module_traceability)
+        elif include_pending_placeholders:
+            lines.append("  - No product-to-execution traceability is available yet.")
+        if goal_brief.product_execution_mapping_ref or include_pending_placeholders:
+            lines.append(
+                "- Product execution mapping ref: "
+                + (goal_brief.product_execution_mapping_ref or "not generated yet")
+            )
         return lines
 
     def _render_product_document_section(
@@ -3540,7 +6090,7 @@ class MissionControlService:
                 "- Modules: "
                 + ", ".join(product_document.recommended_modules)
                 if product_document.recommended_modules
-                else "- Modules: none"
+                else "- Modules: no recommended modules were recorded."
             ),
             f"- Rationale: {product_document.decision_rationale}",
         ]
@@ -3585,7 +6135,7 @@ class MissionControlService:
             for viewpoint in product_document.viewpoints:
                 lines.append(f"- {viewpoint.role.display_name}: {viewpoint.recommendation}")
         else:
-            lines.append("- None")
+            lines.append("- No viewpoint summaries were recorded.")
         return lines
 
     def _render_architecture_document_section(
@@ -3604,16 +6154,26 @@ class MissionControlService:
                 "- Approved product modules: "
                 + ", ".join(approved_product_modules)
                 if approved_product_modules
-                else "- Approved product modules: none"
+                else "- Approved product modules: no approved product modules were recorded."
             ),
             (
                 "- Execution modules: "
                 + ", ".join(architecture_document.recommended_modules)
                 if architecture_document.recommended_modules
-                else "- Execution modules: none"
+                else "- Execution modules: no execution modules were recorded."
             ),
             f"- Decision rationale: {architecture_document.decision_rationale}",
         ]
+        termination_contract = architecture_document.termination_contract
+        if termination_contract is not None:
+            lines.extend(
+                (
+                    f"- Canonical termination contract: {termination_contract.contract_name}",
+                    "- Termination kinds: "
+                    + ", ".join(kind.value for kind in termination_contract.terminal_kinds),
+                    "- Polling policy: " + termination_contract.polling_policy,
+                )
+            )
         self._append_named_item_section(
             lines,
             title="Module Responsibilities",
@@ -3651,6 +6211,32 @@ class MissionControlService:
                 for rule in architecture_document.boundary_rules
             ),
         )
+        if termination_contract is not None:
+            self._append_named_item_section(
+                lines,
+                title="Unified Termination Contract",
+                items=(
+                    f"Summary: {termination_contract.summary}",
+                    f"Kind relationship: {termination_contract.kind_relationship}",
+                    "Canonical fields: "
+                    + ", ".join(termination_contract.canonical_fields),
+                    "Polling policy: " + termination_contract.polling_policy,
+                    "Evidence policy: " + termination_contract.evidence_policy,
+                )
+                + tuple(
+                    (
+                        f"Observation[{observation.surface}]: {observation.direct_fact} | "
+                        "kinds="
+                        + ", ".join(
+                            kind.value for kind in observation.supported_kinds
+                        )
+                        + " | "
+                        + f"source_ref={observation.source_ref} | "
+                        + f"evidence_ref={observation.evidence_ref}"
+                    )
+                    for observation in termination_contract.observations
+                ),
+            )
         self._append_named_item_section(
             lines,
             title="Task Decomposition Rules",
@@ -3683,12 +6269,13 @@ class MissionControlService:
         *,
         title: str,
         items: tuple[str, ...],
+        empty_message: str = "No items were recorded.",
     ) -> None:
         lines.extend(["", f"## {title}"])
         if items:
             lines.extend(f"- {item}" for item in items)
         else:
-            lines.append("- None")
+            lines.append(f"- {empty_message}")
 
     @staticmethod
     def _append_named_item_section(
@@ -3696,12 +6283,13 @@ class MissionControlService:
         *,
         title: str,
         items: tuple[str, ...],
+        empty_message: str = "No items were recorded.",
     ) -> None:
         lines.append(f"### {title}")
         if items:
             lines.extend(f"- {item}" for item in items)
         else:
-            lines.append("- None")
+            lines.append(f"- {empty_message}")
 
     @staticmethod
     def _append_consequence_section(
@@ -3715,7 +6303,7 @@ class MissionControlService:
             if bullets:
                 lines.extend(f"- {item}" for item in bullets)
             else:
-                lines.append("- None")
+                lines.append("- No items were recorded.")
 
     def _render_gate_a_markdown(
         self,
@@ -3728,12 +6316,19 @@ class MissionControlService:
         cards: tuple[ViewpointCard, ...],
         option_memo: OptionMemo,
         revision_comments: tuple[str, ...],
+        include_role_prompts: bool,
+        include_pending_placeholders: bool,
     ) -> str:
         goal_brief = brief.as_goal_brief()
         lines = [f"# Gate A Review - {mission_id}", ""]
         lines.extend(self._render_product_document_section(product_document))
         lines.append("")
-        lines.extend(self._render_goal_brief_section(goal_brief))
+        lines.extend(
+            self._render_goal_brief_section_with_options(
+                goal_brief,
+                include_pending_placeholders=include_pending_placeholders,
+            )
+        )
         lines.append("")
         lines.extend(["## Strategic Anchor"])
         if strategic_intent is None:
@@ -3757,20 +6352,20 @@ class MissionControlService:
             self._append_named_item_section(
                 lines,
                 title="Success Criteria",
-                items=strategic_intent.success_criteria
-                or ("No explicit strategic success criteria were recorded.",),
+                items=strategic_intent.success_criteria,
+                empty_message="No strategic success criteria were recorded.",
             )
             self._append_named_item_section(
                 lines,
                 title="Non-goals",
-                items=strategic_intent.non_goals
-                or ("No explicit strategic non-goals were recorded.",),
+                items=strategic_intent.non_goals,
+                empty_message="No strategic non-goals were recorded.",
             )
             self._append_named_item_section(
                 lines,
                 title="Hard Constraints",
-                items=strategic_intent.hard_constraints
-                or ("No explicit strategic hard constraints were recorded.",),
+                items=strategic_intent.hard_constraints,
+                empty_message="No strategic hard constraints were recorded.",
             )
         self._append_bullet_section(
             lines,
@@ -3794,18 +6389,21 @@ class MissionControlService:
         lines.extend(["", "## Evidence", "### Strategic Roles"])
         for card in strategic_cards:
             role_label = card.role.display_name
-            system_prompt = self._decision_service.get_strategic_system_prompt(card.role.value)
-            lines.extend(
-                [
-                    f"### {role_label}",
-                    "#### Role System Prompt",
-                    "```text",
-                    system_prompt,
-                    "```",
-                    "",
-                    "#### Role Response",
-                ]
-            )
+            lines.append(f"### {role_label}")
+            if include_role_prompts:
+                system_prompt = self._decision_service.get_strategic_system_prompt(
+                    card.role.value
+                )
+                lines.extend(
+                    [
+                        "#### Role System Prompt",
+                        "```text",
+                        system_prompt,
+                        "```",
+                        "",
+                    ]
+                )
+            lines.append("#### Role Response")
             if card.response_markdown and card.response_markdown.strip():
                 lines.append(card.response_markdown.strip())
             else:
@@ -3837,46 +6435,49 @@ class MissionControlService:
                     lines.extend(f"  - {item}" for item in risks)
             lines.append("")
         lines.extend(["", "### Product Roles"])
-        for card in cards:
-            role_label = card.role.display_name
-            system_prompt = self._decision_service.get_system_prompt(card.role.value)
-            lines.extend(
-                [
-                    f"### {role_label}",
-                    "#### Role System Prompt",
-                    "```text",
-                    system_prompt,
-                    "```",
-                    "",
-                    "#### Role Response",
-                ]
-            )
-            if card.response_markdown and card.response_markdown.strip():
-                lines.append(card.response_markdown.strip())
+        for product_card in cards:
+            role_label = product_card.role.display_name
+            lines.append(f"### {role_label}")
+            if include_role_prompts:
+                system_prompt = self._decision_service.get_system_prompt(
+                    product_card.role.value
+                )
+                lines.extend(
+                    [
+                        "#### Role System Prompt",
+                        "```text",
+                        system_prompt,
+                        "```",
+                        "",
+                    ]
+                )
+            lines.append("#### Role Response")
+            if product_card.response_markdown and product_card.response_markdown.strip():
+                lines.append(product_card.response_markdown.strip())
             else:
                 lines.extend(
                     [
-                        f"- Summary: {card.summary}",
-                        f"- Position: {card.position or card.summary}",
-                        f"- Proposal: {card.proposal or card.recommendation}",
+                        f"- Summary: {product_card.summary}",
+                        f"- Position: {product_card.position or product_card.summary}",
+                        f"- Proposal: {product_card.proposal or product_card.recommendation}",
                         (
                             "- Critical analysis: "
-                            + (card.critical_analysis or "none")
+                            + (product_card.critical_analysis or "none")
                         ),
                         (
                             "- Convergence advice: "
-                            + (card.convergence_advice or "none")
+                            + (product_card.convergence_advice or "none")
                         ),
                     ]
                 )
-                if card.implementation_path:
+                if product_card.implementation_path:
                     lines.append("- Implementation path:")
-                    lines.extend(f"  - {step}" for step in card.implementation_path)
-                evidence = tuple(item for item in card.evidence if item)
+                    lines.extend(f"  - {step}" for step in product_card.implementation_path)
+                evidence = tuple(item for item in product_card.evidence if item)
                 if evidence:
                     lines.append("- Evidence:")
                     lines.extend(f"  - {item}" for item in evidence)
-                risks = tuple(item for item in card.risks if item)
+                risks = tuple(item for item in product_card.risks if item)
                 if risks:
                     lines.append("- Risks:")
                     lines.extend(f"  - {item}" for item in risks)
@@ -3927,16 +6528,19 @@ class MissionControlService:
         product_document: ProductDocument,
         oss_leverage_memo: OssLeverageMemo | None,
         architecture_document: ArchitectureDocument,
+        product_execution_mapping: ProductExecutionMapping,
         brief: MissionBrief,
         option_memo: OptionMemo,
         goal_brief_preview: GoalBrief,
         cards: tuple[ArchitectureViewpointCard, ...],
         gate_b_checklist: GateBChecklist,
+        include_role_prompts: bool,
     ) -> str:
-        approved_product_modules, execution_modules, _ = self._gate_b_scope_modules(
-            product_document=product_document,
-            architecture_document=architecture_document,
-            option_memo=option_memo,
+        approved_product_modules = product_execution_mapping.approved_product_modules
+        execution_modules = product_execution_mapping.execution_modules
+        mapping_lines = self._build_gate_b_mapping_lines(product_execution_mapping)
+        unmapped_execution_modules = self._gate_b_unmapped_execution_modules(
+            product_execution_mapping
         )
         ready_for_approval, blockers = self._evaluate_gate_b_readiness(gate_b_checklist)
         lines = [f"# Gate B Review - {mission_id}", ""]
@@ -3957,29 +6561,34 @@ class MissionControlService:
             self._append_named_item_section(
                 lines,
                 title="Candidate Components",
-                items=oss_leverage_memo.candidate_components
-                or ("No candidate components were recorded.",),
+                items=oss_leverage_memo.candidate_components,
+                empty_message="No candidate components were recorded.",
             )
             self._append_named_item_section(
                 lines,
                 title="License Risks",
-                items=oss_leverage_memo.license_risks
-                or ("No explicit license risks were recorded.",),
+                items=oss_leverage_memo.license_risks,
+                empty_message="No OSS license risks were recorded.",
             )
             self._append_named_item_section(
                 lines,
                 title="Maturity Risks",
-                items=oss_leverage_memo.maturity_risks
-                or ("No explicit maturity risks were recorded.",),
+                items=oss_leverage_memo.maturity_risks,
+                empty_message="No OSS maturity risks were recorded.",
             )
             self._append_named_item_section(
                 lines,
                 title="Extensibility Notes",
-                items=oss_leverage_memo.extensibility_notes
-                or ("No explicit extensibility notes were recorded.",),
+                items=oss_leverage_memo.extensibility_notes,
+                empty_message="No OSS extensibility notes were recorded.",
             )
             lines.append("")
-        lines.extend(self._render_goal_brief_section(goal_brief_preview))
+        lines.extend(
+            self._render_goal_brief_section_with_options(
+                goal_brief_preview,
+                include_pending_placeholders=include_role_prompts,
+            )
+        )
         checklist_summary = (
             "Gate B approval readiness is derived from goal alignment, requirement "
             "coverage, and documentation checks."
@@ -3996,6 +6605,23 @@ class MissionControlService:
                 + (", ".join(approved_product_modules) if approved_product_modules else "none"),
                 "Execution modules: "
                 + (", ".join(execution_modules) if execution_modules else "none"),
+                (
+                    "Mapped execution modules: "
+                    f"{len(execution_modules) - len(unmapped_execution_modules)}/"
+                    f"{len(execution_modules)}"
+                ),
+                "Uncovered approved product modules: "
+                + (
+                    ", ".join(product_execution_mapping.uncovered_product_modules)
+                    if product_execution_mapping.uncovered_product_modules
+                    else "none"
+                ),
+                "Canonical termination contract: "
+                + (
+                    architecture_document.termination_contract.contract_name
+                    if architecture_document.termination_contract is not None
+                    else "none"
+                ),
                 f"Interface contracts: {len(architecture_document.interface_contracts)}",
                 f"Boundary rules: {len(architecture_document.boundary_rules)}",
             ),
@@ -4009,11 +6635,25 @@ class MissionControlService:
                 + (", ".join(approved_product_modules) if approved_product_modules else "none"),
                 "Execution modules: "
                 + (", ".join(execution_modules) if execution_modules else "none"),
+                f"Traceability summary: {product_execution_mapping.summary}",
+                (
+                    "Termination kinds: "
+                    + ", ".join(
+                        kind.value
+                        for kind in architecture_document.termination_contract.terminal_kinds
+                    )
+                    if architecture_document.termination_contract is not None
+                    else "Termination kinds: none"
+                ),
                 f"Mission acceptance targets: {len(brief.acceptance_criteria)}",
                 checklist_summary,
             ),
         )
-        risks = [item.risk for item in gate_b_checklist.risk_assessment]
+        risks = list(
+            self._dedupe_text_items(
+                tuple(item.risk for item in gate_b_checklist.risk_assessment)
+            )
+        )
         failing_docs = [
             item.item
             for item in gate_b_checklist.documentation_check
@@ -4023,6 +6663,17 @@ class MissionControlService:
             risks.append("Documentation gaps remain in: " + ", ".join(failing_docs))
         if blockers:
             risks.append("Blocking checklist items remain in: " + ", ".join(blockers))
+        if unmapped_execution_modules:
+            risks.append(
+                "execution modules without explicit product mapping: "
+                + ", ".join(unmapped_execution_modules)
+            )
+        if product_execution_mapping.uncovered_product_modules:
+            risks.append(
+                "approved product modules not yet covered by execution mapping: "
+                + ", ".join(product_execution_mapping.uncovered_product_modules)
+            )
+        risks = list(self._dedupe_text_items(tuple(risks)))
         if not risks:
             risks.append("No explicit delivery risks were recorded.")
         self._append_bullet_section(
@@ -4058,16 +6709,22 @@ class MissionControlService:
             )
             or ("No explicit architecture coverage evidence was generated.",),
         )
+        self._append_named_item_section(
+            lines,
+            title="Product To Execution Mapping",
+            items=mapping_lines or ("No product-to-execution mapping evidence was generated.",),
+        )
         lines.extend(["### Architecture Roles"])
         for card in cards:
-            lines.extend(
-                [
-                    f"#### {card.role.value}",
-                    "```text",
-                    self._architecture_service.get_system_prompt(card.role),
-                    "```",
-                ]
-            )
+            lines.append(f"#### {card.role.value}")
+            if include_role_prompts:
+                lines.extend(
+                    [
+                        "```text",
+                        self._architecture_service.get_system_prompt(card.role),
+                        "```",
+                    ]
+                )
             if card.response_markdown and card.response_markdown.strip():
                 lines.append(card.response_markdown.strip())
             else:
@@ -4301,6 +6958,7 @@ class MissionControlService:
         if gate == GateName.GATE_B:
             product_document = self.get_product_document(mission_id)
             architecture_document = self.get_architecture_document(mission_id)
+            product_execution_mapping = self.get_product_execution_mapping(mission_id)
             brief = self.get_brief(mission_id)
             option_memo = self.get_option_memo(mission_id)
             cards = self.get_architecture_cards(mission_id)
@@ -4308,11 +6966,16 @@ class MissionControlService:
                 brief=brief,
                 product_document=product_document,
                 architecture_document=architecture_document,
+                product_execution_mapping=product_execution_mapping,
+                product_execution_mapping_ref=(
+                    self.get_mission(mission_id).artifact_refs.product_execution_mapping_id
+                ),
             )
             gate_b_checklist = self._build_gate_b_checklist(
                 mission_id=mission_id,
                 product_document=product_document,
                 architecture_document=architecture_document,
+                product_execution_mapping=product_execution_mapping,
                 brief=brief,
                 option_memo=option_memo,
                 goal_brief_preview=goal_brief_preview,
@@ -4322,6 +6985,7 @@ class MissionControlService:
                 product_document=product_document,
                 oss_leverage_memo=self.get_oss_leverage_memo(mission_id),
                 architecture_document=architecture_document,
+                product_execution_mapping=product_execution_mapping,
                 brief=brief,
                 option_memo=option_memo,
                 goal_brief_preview=goal_brief_preview,
@@ -4346,6 +7010,7 @@ class MissionControlService:
         mission_id: str,
         product_document: ProductDocument,
         architecture_document: ArchitectureDocument,
+        product_execution_mapping: ProductExecutionMapping,
         brief: MissionBrief,
         option_memo: OptionMemo,
         goal_brief_preview: GoalBrief,
@@ -4356,12 +7021,14 @@ class MissionControlService:
                 mission_id=mission_id,
                 product_document=product_document,
                 architecture_document=architecture_document,
+                product_execution_mapping=product_execution_mapping,
                 goal_brief_preview=goal_brief_preview,
                 option_memo=option_memo,
             ),
             requirement_coverage=self._build_gate_b_requirement_coverage_items(
                 product_document=product_document,
                 architecture_document=architecture_document,
+                product_execution_mapping=product_execution_mapping,
                 option_memo=option_memo,
                 brief=brief,
             ),
@@ -4374,6 +7041,29 @@ class MissionControlService:
                 architecture_document=architecture_document,
                 cards=cards,
             ),
+        )
+
+    def _build_gate_b_mapping_lines(
+        self,
+        product_execution_mapping: ProductExecutionMapping,
+    ) -> tuple[str, ...]:
+        return tuple(
+            (
+                f"{entry.execution_module} -> "
+                f"{', '.join(entry.product_scope_refs) if entry.product_scope_refs else 'none'} "
+                f"[{entry.status.value}] | {entry.rationale}"
+            )
+            for entry in product_execution_mapping.entries
+        )
+
+    def _gate_b_unmapped_execution_modules(
+        self,
+        product_execution_mapping: ProductExecutionMapping,
+    ) -> tuple[str, ...]:
+        return tuple(
+            entry.execution_module
+            for entry in product_execution_mapping.entries
+            if not entry.product_scope_refs
         )
 
     def _gate_b_scope_modules(
@@ -4438,42 +7128,56 @@ class MissionControlService:
         mission_id: str,
         product_document: ProductDocument,
         architecture_document: ArchitectureDocument,
+        product_execution_mapping: ProductExecutionMapping,
         goal_brief_preview: GoalBrief,
         option_memo: OptionMemo,
     ) -> tuple[GoalAlignmentItem, ...]:
-        product_modules = set(product_document.recommended_modules or option_memo.modules)
-        approved_product_modules, execution_modules, responsibility_modules = (
-            self._gate_b_scope_modules(
-                product_document=product_document,
-                architecture_document=architecture_document,
-                option_memo=option_memo,
+        product_modules = tuple(
+            dict.fromkeys(
+                module.strip()
+                for module in (product_document.recommended_modules or option_memo.modules)
+                if module.strip()
             )
         )
-        architecture_scope_modules = set(approved_product_modules)
-        execution_scope_modules = set(execution_modules or responsibility_modules)
+        approved_product_modules = product_execution_mapping.approved_product_modules
+        execution_modules = product_execution_mapping.execution_modules
         scope_mismatch = tuple(
-            sorted(product_modules.symmetric_difference(architecture_scope_modules))
+            sorted(set(product_modules).symmetric_difference(set(approved_product_modules)))
         )
-        unmapped_execution_modules = tuple(
-            sorted(execution_scope_modules - architecture_scope_modules)
+        unmapped_execution_modules = self._gate_b_unmapped_execution_modules(
+            product_execution_mapping
         )
         module_status = (
             CoverageStatus.COVERED
-            if not scope_mismatch and not unmapped_execution_modules
+            if approved_product_modules
+            and not scope_mismatch
+            and not unmapped_execution_modules
+            and not product_execution_mapping.uncovered_product_modules
             else CoverageStatus.PARTIAL
         )
-        module_evidence = (
+        module_evidence: tuple[str, ...] = (
             "product-approved modules: "
-            + (", ".join(sorted(product_modules)) if product_modules else "none"),
+            + (", ".join(product_modules) if product_modules else "none"),
             "architecture scope anchors: "
             + (", ".join(approved_product_modules) if approved_product_modules else "none"),
             "execution modules: "
+            + (", ".join(execution_modules) if execution_modules else "none"),
+            "product-to-execution mapping: "
             + (
-                ", ".join(execution_modules or responsibility_modules)
-                if execution_modules or responsibility_modules
+                " ; ".join(self._build_gate_b_mapping_lines(product_execution_mapping))
+                if product_execution_mapping.entries
                 else "none"
             ),
         )
+        if architecture_document.termination_contract is not None:
+            module_evidence += (
+                "termination contract: " + architecture_document.termination_contract.contract_name,
+                "termination observations: "
+                + ", ".join(
+                    observation.surface
+                    for observation in architecture_document.termination_contract.observations
+                ),
+            )
         if scope_mismatch:
             module_evidence += (
                 "scope anchor mismatch detected: " + ", ".join(scope_mismatch),
@@ -4482,6 +7186,11 @@ class MissionControlService:
             module_evidence += (
                 "execution modules without explicit product mapping: "
                 + ", ".join(unmapped_execution_modules),
+            )
+        if product_execution_mapping.uncovered_product_modules:
+            module_evidence += (
+                "approved product modules not yet covered by execution mapping: "
+                + ", ".join(product_execution_mapping.uncovered_product_modules),
             )
 
         goal_status = (
@@ -4517,15 +7226,15 @@ class MissionControlService:
         *,
         product_document: ProductDocument,
         architecture_document: ArchitectureDocument,
+        product_execution_mapping: ProductExecutionMapping,
         option_memo: OptionMemo,
         brief: MissionBrief,
     ) -> tuple[RequirementCoverageItem, ...]:
-        approved_product_modules, execution_modules, responsibility_modules = (
-            self._gate_b_scope_modules(
-                product_document=product_document,
-                architecture_document=architecture_document,
-                option_memo=option_memo,
-            )
+        del option_memo
+        approved_product_modules = product_execution_mapping.approved_product_modules
+        execution_modules = product_execution_mapping.execution_modules
+        unmapped_execution_modules = self._gate_b_unmapped_execution_modules(
+            product_execution_mapping
         )
         product_modules = tuple(product_document.recommended_modules)
         approved_scope_status = (
@@ -4535,11 +7244,9 @@ class MissionControlService:
         )
         execution_trace_status = (
             CoverageStatus.COVERED
-            if responsibility_modules
-            and set(responsibility_modules).issubset(set(approved_product_modules))
-            and set(execution_modules or responsibility_modules).issubset(
-                set(approved_product_modules)
-            )
+            if execution_modules
+            and not unmapped_execution_modules
+            and not product_execution_mapping.uncovered_product_modules
             else CoverageStatus.PARTIAL
         )
         items: list[RequirementCoverageItem] = [
@@ -4562,8 +7269,20 @@ class MissionControlService:
                     + (", ".join(approved_product_modules) or "none"),
                     "execution modules: "
                     + (", ".join(execution_modules) or "none"),
+                    "traceability summary: " + product_execution_mapping.summary,
+                    "product-to-execution mapping: "
+                    + (
+                        " ; ".join(self._build_gate_b_mapping_lines(product_execution_mapping))
+                        or "none"
+                    ),
                     "module responsibilities: "
-                    + (", ".join(responsibility_modules) or "none"),
+                    + (
+                        ", ".join(
+                            module.module
+                            for module in architecture_document.module_responsibilities
+                        )
+                        or "none"
+                    ),
                 ),
                 status=execution_trace_status,
             ),
@@ -4583,6 +7302,37 @@ class MissionControlService:
                 ),
             ),
         ]
+        termination_contract = architecture_document.termination_contract
+        if termination_contract is not None:
+            observed_surfaces = tuple(
+                observation.surface for observation in termination_contract.observations
+            )
+            termination_status = (
+                CoverageStatus.COVERED
+                if {"api", "missions", "shell", "observability"}.issubset(set(observed_surfaces))
+                and {
+                    "completed",
+                    "review_completed",
+                }
+                == {kind.value for kind in termination_contract.terminal_kinds}
+                else CoverageStatus.PARTIAL
+            )
+            items.append(
+                RequirementCoverageItem(
+                    criterion=(
+                        "architecture defines one canonical termination contract across api, "
+                        "missions, shell, and observability"
+                    ),
+                    evidence=(
+                        "termination contract: " + termination_contract.contract_name,
+                        "terminal kinds: "
+                        + ", ".join(kind.value for kind in termination_contract.terminal_kinds),
+                        "observed surfaces: " + ", ".join(observed_surfaces),
+                        "polling policy: " + termination_contract.polling_policy,
+                    ),
+                    status=termination_status,
+                )
+            )
         for criterion in brief.acceptance_criteria:
             lowered = criterion.lower()
             evidence: list[str] = []
@@ -4600,6 +7350,21 @@ class MissionControlService:
                 evidence.append(
                     "task decomposition rules: "
                     f"{len(architecture_document.task_decomposition_rules)}"
+                )
+            if (
+                ("termination" in lowered or "completion" in lowered or "approval" in lowered)
+                and termination_contract is not None
+            ):
+                evidence.append(
+                    "termination contract kinds: "
+                    + ", ".join(kind.value for kind in termination_contract.terminal_kinds)
+                )
+                evidence.append(
+                    "termination contract observations: "
+                    + ", ".join(
+                        observation.surface
+                        for observation in termination_contract.observations
+                    )
                 )
             if not evidence:
                 evidence.append(
@@ -4621,40 +7386,44 @@ class MissionControlService:
         architecture_document: ArchitectureDocument,
         cards: tuple[ArchitectureViewpointCard, ...],
     ) -> tuple[RiskAssessmentItem, ...]:
-        items = [
-            RiskAssessmentItem(
-                risk=risk,
+        items: list[RiskAssessmentItem] = []
+        seen: set[str] = set()
+
+        def record(risk: str, *, source: str, severity: RiskSeverity) -> None:
+            normalized = re.sub(r"\s+", " ", risk.strip())
+            if not normalized:
+                return
+            key = normalized.lower()
+            if key in seen:
+                return
+            seen.add(key)
+            items.append(
+                RiskAssessmentItem(
+                    risk=normalized,
+                    source=source,
+                    severity=severity,
+                )
+            )
+
+        for risk in product_document.key_risks:
+            record(
+                risk,
                 source="product_document.key_risks",
                 severity=RiskSeverity.MEDIUM,
             )
-            for risk in product_document.key_risks
-        ]
-        items.extend(
-            RiskAssessmentItem(
-                risk=constraint,
-                source="architecture_document.implementation_constraints",
-                severity=RiskSeverity.HIGH,
-            )
-            for constraint in architecture_document.implementation_constraints
-        )
-        items.extend(
-            RiskAssessmentItem(
-                risk=risk,
+        for risk in architecture_document.review_risks:
+            record(
+                risk,
                 source="architecture_document.review_risks",
                 severity=RiskSeverity.MEDIUM,
             )
-            for risk in architecture_document.review_risks
-        )
-        items.extend(
-            RiskAssessmentItem(
-                risk=risk,
-                source=f"architecture_card:{card.role.value}",
-                severity=RiskSeverity.MEDIUM,
-            )
-            for card in cards
-            for risk in card.risks
-            if risk not in architecture_document.review_risks
-        )
+        for card in cards:
+            for risk in card.risks:
+                record(
+                    risk,
+                    source=f"architecture_card:{card.role.value}",
+                    severity=RiskSeverity.MEDIUM,
+                )
         if not items:
             return (
                 RiskAssessmentItem(
@@ -4671,7 +7440,19 @@ class MissionControlService:
         architecture_document: ArchitectureDocument,
         cards: tuple[ArchitectureViewpointCard, ...],
     ) -> tuple[DocumentationChecklistItem, ...]:
-        return (
+        integrator_card = next(
+            (
+                card
+                for card in cards
+                if card.role == ArchitectureRole.ARCHITECTURE_INTEGRATOR
+            ),
+            None,
+        )
+        integrator_ready = self._gate_b_integrator_ready(
+            architecture_document=architecture_document,
+            integrator_card=integrator_card,
+        )
+        items = [
             DocumentationChecklistItem(
                 item="architecture document declares module responsibilities",
                 status=(
@@ -4704,6 +7485,81 @@ class MissionControlService:
                     else DocumentationStatus.FAIL
                 ),
             ),
+            DocumentationChecklistItem(
+                item="architecture integrator approves the freeze with no blocking items",
+                status=(
+                    DocumentationStatus.PASS
+                    if integrator_ready
+                    else DocumentationStatus.FAIL
+                ),
+            ),
+        ]
+        if architecture_document.termination_contract is not None:
+            items.append(
+                DocumentationChecklistItem(
+                    item="architecture document declares the canonical termination contract",
+                    status=DocumentationStatus.PASS,
+                )
+            )
+        return tuple(items)
+
+    def _gate_b_integrator_ready(
+        self,
+        *,
+        architecture_document: ArchitectureDocument,
+        integrator_card: ArchitectureViewpointCard | None,
+    ) -> bool:
+        if integrator_card is None:
+            return False
+        blocking_items = self._normalize_integrator_review_items(integrator_card.blocking_items)
+        must_fix_before_freeze = self._normalize_integrator_review_items(
+            integrator_card.must_fix_before_freeze
+        )
+        if blocking_items or must_fix_before_freeze:
+            return False
+        if integrator_card.approval_verdict == ArchitectureApprovalVerdict.APPROVE:
+            return True
+        approval_sources = (
+            architecture_document.approval_recommendation or "",
+            architecture_document.decision_rationale or "",
+            integrator_card.summary,
+            integrator_card.recommendation,
+            integrator_card.response_markdown or "",
+        )
+        approval_text = " ".join(source.lower() for source in approval_sources if source)
+        return (
+            "approve" in approval_text
+            or "approved" in approval_text
+            or "ready for approval" in approval_text
+        )
+
+    @staticmethod
+    def _normalize_integrator_review_items(items: tuple[str, ...]) -> tuple[str, ...]:
+        if len(items) != 1:
+            return items
+        normalized = " ".join(items[0].split()).lower().strip(" .:")
+        empty_prefixes = (
+            "none",
+            "no blockers",
+            "no blocking items",
+            "no blocking item",
+            "no blocking issues",
+            "no must fix",
+            "no must-fix",
+            "no fixes required",
+            "nothing to fix",
+        )
+        if any(
+            MissionControlService._matches_empty_review_prefix(normalized, prefix)
+            for prefix in empty_prefixes
+        ):
+            return ()
+        return items
+
+    @staticmethod
+    def _matches_empty_review_prefix(normalized: str, prefix: str) -> bool:
+        return normalized == prefix or normalized.startswith(
+            (f"{prefix} ", f"{prefix}.", f"{prefix}:", f"{prefix};")
         )
 
     def _build_goal_alignment_items(
@@ -5057,8 +7913,14 @@ class MissionControlService:
     ) -> str:
         if gate == GateName.GATE_A:
             if mission.current_gate == GateName.GATE_A:
-                return "mission brief and option memo are ready for direction approval"
-            return "Gate A packages the brief, viewpoint cards, and option memo for review"
+                return (
+                    "strategic anchor, product document, and decision evidence are ready "
+                    "for product approval"
+                )
+            return (
+                "Gate A packages the strategic anchor, product document, and decision "
+                "evidence for review"
+            )
         if gate == GateName.GATE_B:
             ready_for_approval = False
             blockers: tuple[str, ...] = ()
@@ -5073,10 +7935,13 @@ class MissionControlService:
                         + ", ".join(blockers[:2])
                     )
                 return (
-                    "architecture document, architecture role evidence, and "
-                    "goal-brief preview are ready for architecture approval"
+                    "architecture document, execution mapping, goal brief preview, and "
+                    "role evidence are ready for architecture approval"
                 )
-            return "Gate B packages approved-product-to-architecture evidence for review"
+            return (
+                "Gate B packages the architecture document, execution mapping, goal brief "
+                "preview, and role evidence for review"
+            )
         if mission.current_gate == GateName.GATE_C:
             return "governance proposals are waiting for human rule decisions"
         if status == "decided":
@@ -5084,6 +7949,347 @@ class MissionControlService:
         return (
             "Gate C packages governance history and proposals "
             "when unresolved risks require review"
+        )
+
+    @staticmethod
+    def _signal_artifact_refs(*values: object) -> tuple[str, ...]:
+        refs: list[str] = []
+        for value in values:
+            if isinstance(value, str):
+                normalized = value.strip()
+                if normalized:
+                    refs.append(normalized)
+                continue
+            if isinstance(value, tuple | list):
+                for item in value:
+                    if isinstance(item, str):
+                        normalized = item.strip()
+                        if normalized:
+                            refs.append(normalized)
+        return tuple(dict.fromkeys(refs))
+
+    def _gate_review_artifact_refs(
+        self,
+        gate: GateName,
+        artifact_refs: MissionArtifactRefs,
+    ) -> tuple[str, ...]:
+        if gate == GateName.GATE_A:
+            return self._signal_artifact_refs(
+                artifact_refs.strategic_intent_id,
+                artifact_refs.strategic_viewpoint_cards_id,
+                artifact_refs.mission_brief_id,
+                artifact_refs.product_document_id,
+                artifact_refs.viewpoint_cards_id,
+                artifact_refs.option_memo_id,
+                artifact_refs.gate_a_markdown_id,
+                artifact_refs.gate_a_markdown_audit_id,
+            )
+        if gate == GateName.GATE_B:
+            return self._signal_artifact_refs(
+                artifact_refs.product_document_id,
+                artifact_refs.architecture_document_id,
+                artifact_refs.product_execution_mapping_id,
+                artifact_refs.architecture_viewpoint_cards_id,
+                artifact_refs.oss_leverage_memo_id,
+                artifact_refs.gate_b_markdown_id,
+                artifact_refs.gate_b_markdown_audit_id,
+            )
+        return self._signal_artifact_refs(
+            artifact_refs.goal_brief_id,
+            artifact_refs.module_delivery_bundle_ids,
+            artifact_refs.repository_qa_report_id,
+        )
+
+    def _record_signal_event(
+        self,
+        mission_id: str,
+        event_type: str,
+        *,
+        summary: str,
+        artifact_refs: tuple[str, ...] = (),
+        next_action: str | None = None,
+        requires_human: bool = False,
+        inspect_target: str | None = None,
+        api_path: str | None = None,
+        phase: str | None = None,
+        status: str | None = None,
+        payload: dict[str, object] | None = None,
+    ) -> MissionEvent:
+        signal_payload: dict[str, object] = {
+            "summary": summary,
+            "artifact_refs": artifact_refs,
+            "next_action": next_action,
+            "requires_human": requires_human,
+        }
+        if inspect_target is not None:
+            signal_payload["inspect_target"] = inspect_target
+        if api_path is not None:
+            signal_payload["api_path"] = api_path
+        if payload:
+            signal_payload.update(payload)
+        return self._record_event(
+            mission_id,
+            event_type,
+            signal_payload,
+            phase=phase,
+            status=status,
+        )
+
+    def _emit_stage_started(
+        self,
+        mission_id: str,
+        *,
+        stage_id: str,
+        stage_kind: str,
+        summary: str,
+        artifact_refs: tuple[str, ...] = (),
+        next_action: str | None = None,
+        requires_human: bool = False,
+        inspect_target: str | None = None,
+        api_path: str | None = None,
+        phase: str | None = None,
+    ) -> MissionEvent:
+        return self._record_signal_event(
+            mission_id,
+            "stage:started",
+            summary=summary,
+            artifact_refs=artifact_refs,
+            next_action=next_action,
+            requires_human=requires_human,
+            inspect_target=inspect_target,
+            api_path=api_path,
+            phase=phase,
+            status="started",
+            payload={
+                "stage_id": stage_id,
+                "stage_kind": stage_kind,
+            },
+        )
+
+    def _emit_stage_completed(
+        self,
+        mission_id: str,
+        *,
+        stage_id: str,
+        stage_kind: str,
+        summary: str,
+        artifact_refs: tuple[str, ...] = (),
+        next_action: str | None = None,
+        requires_human: bool = False,
+        inspect_target: str | None = None,
+        api_path: str | None = None,
+        phase: str | None = None,
+    ) -> MissionEvent:
+        return self._record_signal_event(
+            mission_id,
+            "stage:completed",
+            summary=summary,
+            artifact_refs=artifact_refs,
+            next_action=next_action,
+            requires_human=requires_human,
+            inspect_target=inspect_target,
+            api_path=api_path,
+            phase=phase,
+            status="completed",
+            payload={
+                "stage_id": stage_id,
+                "stage_kind": stage_kind,
+            },
+        )
+
+    def _emit_stage_progress(
+        self,
+        mission_id: str,
+        *,
+        stage_id: str,
+        stage_kind: str,
+        role_id: str,
+        role_name: str,
+        progress_status: str,
+        summary: str,
+        artifact_refs: tuple[str, ...] = (),
+        next_action: str | None = None,
+        inspect_target: str | None = None,
+        api_path: str | None = None,
+        phase: str | None = None,
+    ) -> MissionEvent:
+        return self._record_signal_event(
+            mission_id,
+            "stage:progress",
+            summary=summary,
+            artifact_refs=artifact_refs,
+            next_action=next_action,
+            requires_human=False,
+            inspect_target=inspect_target,
+            api_path=api_path,
+            phase=phase,
+            status=progress_status,
+            payload={
+                "stage_id": stage_id,
+                "stage_kind": stage_kind,
+                "role_id": role_id,
+                "role_name": role_name,
+                "progress_status": progress_status,
+            },
+        )
+
+    def _emit_artifact_ready(
+        self,
+        mission_id: str,
+        *,
+        artifact_kind: str,
+        summary: str,
+        artifact_refs: tuple[str, ...] = (),
+        next_action: str | None = None,
+        requires_human: bool = False,
+        inspect_target: str | None = None,
+        api_path: str | None = None,
+        phase: str | None = None,
+        payload: dict[str, object] | None = None,
+    ) -> MissionEvent:
+        extra_payload: dict[str, object] = {"artifact_kind": artifact_kind}
+        if payload:
+            extra_payload.update(payload)
+        return self._record_signal_event(
+            mission_id,
+            "artifact:ready",
+            summary=summary,
+            artifact_refs=artifact_refs,
+            next_action=next_action,
+            requires_human=requires_human,
+            inspect_target=inspect_target,
+            api_path=api_path,
+            phase=phase,
+            status="ready",
+            payload=extra_payload,
+        )
+
+    def _emit_approval_requested(
+        self,
+        mission_id: str,
+        *,
+        gate: GateName,
+        summary: str,
+        artifact_refs: tuple[str, ...] = (),
+        next_action: str | None = None,
+        inspect_target: str | None = None,
+        api_path: str | None = None,
+        phase: str | None = None,
+        payload: dict[str, object] | None = None,
+    ) -> MissionEvent:
+        extra_payload: dict[str, object] = {"gate_id": gate.value}
+        if payload:
+            extra_payload.update(payload)
+        return self._record_signal_event(
+            mission_id,
+            "approval:requested",
+            summary=summary,
+            artifact_refs=artifact_refs,
+            next_action=next_action,
+            requires_human=True,
+            inspect_target=inspect_target,
+            api_path=api_path,
+            phase=phase,
+            status="requested",
+            payload=extra_payload,
+        )
+
+    def _emit_approval_resolved(
+        self,
+        mission_id: str,
+        *,
+        gate: GateName,
+        action: GateAction,
+        summary: str,
+        artifact_refs: tuple[str, ...] = (),
+        next_action: str | None = None,
+        phase: str | None = None,
+        payload: dict[str, object] | None = None,
+    ) -> MissionEvent:
+        extra_payload: dict[str, object] = {
+            "gate_id": gate.value,
+            "action": action.value,
+        }
+        if payload:
+            extra_payload.update(payload)
+        return self._record_signal_event(
+            mission_id,
+            "approval:resolved",
+            summary=summary,
+            artifact_refs=artifact_refs,
+            next_action=next_action,
+            requires_human=False,
+            phase=phase,
+            status="resolved",
+            payload=extra_payload,
+        )
+
+    def _emit_mission_completed(
+        self,
+        mission_id: str,
+        *,
+        summary: str,
+        artifact_refs: tuple[str, ...] = (),
+        next_action: str | None = None,
+        phase: str | None = None,
+    ) -> MissionEvent:
+        return self._record_signal_event(
+            mission_id,
+            "mission:completed",
+            summary=summary,
+            artifact_refs=artifact_refs,
+            next_action=next_action,
+            requires_human=False,
+            inspect_target="snapshot",
+            api_path=f"/api/v1/missions/{mission_id}/snapshot",
+            phase=phase,
+            status="completed",
+        )
+
+    @staticmethod
+    def _approval_resolution_signal(
+        decision: GateDecision,
+    ) -> tuple[str, str | None, str | None]:
+        if decision.gate == GateName.GATE_A:
+            if decision.action == GateAction.APPROVE:
+                return (
+                    "Gate A approved; architecture convergence has started.",
+                    "watch_architecture_convergence",
+                    "architecture_convergence",
+                )
+            if decision.action == GateAction.REVISE:
+                return (
+                    "Gate A returned for strategy and product reconvergence.",
+                    "wait_for_regenerated_gate_a_review",
+                    "strategy_product_convergence",
+                )
+            return (
+                "Gate A rejected; mission stopped before architecture convergence.",
+                "inspect_rejection_reason",
+                None,
+            )
+        if decision.gate == GateName.GATE_B:
+            if decision.action == GateAction.APPROVE:
+                return (
+                    "Gate B approved; planning and execution have started.",
+                    "watch_execution_delivery",
+                    "planning_contracts_ready",
+                )
+            if decision.action == GateAction.REVISE:
+                return (
+                    "Gate B returned for architecture reconvergence.",
+                    "wait_for_regenerated_gate_b_review",
+                    "architecture_convergence",
+                )
+            return (
+                "Gate B rejected; mission stopped before execution.",
+                "inspect_rejection_reason",
+                None,
+            )
+        return (
+            "Gate C proposal decision recorded.",
+            "watch_remaining_gate_c_proposals",
+            None,
         )
 
     def _record_event(
@@ -5550,13 +8756,14 @@ class MissionControlService:
             entity, verb = event_type.split(":", 1)
         except ValueError:
             return
-        if entity not in {"mission", "decision", "gate", "governance"}:
+        if entity not in {"mission", "decision", "gate", "governance", "stage"}:
             return
         module = {
             "mission": "missions",
             "decision": "decision",
             "gate": "gates",
             "governance": "governance",
+            "stage": "missions",
         }[entity]
         event_context = payload.get("_event_context")
         gate_id = None

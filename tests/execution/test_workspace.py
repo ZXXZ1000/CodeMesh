@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 
 import pytest
 
@@ -123,6 +125,71 @@ def test_prepare_task_workspace_limits_copy_mode_to_visible_scope(tmp_path) -> N
         "tests/app/",
         "pyproject.toml",
     ]
+
+
+def test_prepare_task_workspace_expands_internal_python_dependencies(tmp_path) -> None:
+    project_root = tmp_path / "project"
+    workspace_root = tmp_path / ".codemesh" / "workspaces"
+    (project_root / "src" / "codemesh" / "qa").mkdir(parents=True)
+    (project_root / "src" / "codemesh" / "execution").mkdir(parents=True)
+    (project_root / "src" / "codemesh" / "other").mkdir(parents=True)
+    (project_root / "tests" / "qa").mkdir(parents=True)
+    (project_root / "src" / "codemesh" / "qa" / "__init__.py").write_text(
+        "from codemesh.qa.models import EXECUTION_STATUS\n",
+        encoding="utf-8",
+    )
+    (project_root / "src" / "codemesh" / "qa" / "models.py").write_text(
+        "from codemesh.execution.models import ExecutionStatus\n"
+        "EXECUTION_STATUS = ExecutionStatus.SUCCEEDED\n",
+        encoding="utf-8",
+    )
+    (project_root / "src" / "codemesh" / "execution" / "__init__.py").write_text(
+        "from codemesh.execution.models import ExecutionStatus\n",
+        encoding="utf-8",
+    )
+    (project_root / "src" / "codemesh" / "execution" / "models.py").write_text(
+        "from enum import StrEnum\n"
+        "class ExecutionStatus(StrEnum):\n"
+        "    SUCCEEDED = 'succeeded'\n",
+        encoding="utf-8",
+    )
+    (project_root / "src" / "codemesh" / "other" / "__init__.py").write_text(
+        "OTHER = 1\n",
+        encoding="utf-8",
+    )
+    (project_root / "tests" / "qa" / "test_qa.py").write_text(
+        "from codemesh.qa import EXECUTION_STATUS\n"
+        "def test_execution_status():\n"
+        "    assert EXECUTION_STATUS == 'succeeded'\n",
+        encoding="utf-8",
+    )
+    (project_root / "pyproject.toml").write_text("[project]\nname='demo'\n", encoding="utf-8")
+
+    workspace = prepare_task_workspace(
+        project_root=project_root,
+        workspace_root=workspace_root,
+        mission_id="mission-1",
+        task_id="task-1",
+        owned_paths=("src/codemesh/qa/", "tests/qa/"),
+        readable_paths=(),
+        docs=(),
+        tests=("tests/qa/",),
+    )
+    metadata = json.loads((workspace / WORKSPACE_METADATA_FILENAME).read_text(encoding="utf-8"))
+
+    assert "src/codemesh/execution/" in metadata["visible_paths"]
+    assert (workspace / "src" / "codemesh" / "execution" / "models.py").exists()
+    assert not (workspace / "src" / "codemesh" / "other" / "__init__.py").exists()
+
+    completed = subprocess.run(
+        (sys.executable, "-c", "import codemesh.qa"),
+        cwd=workspace,
+        env={**os.environ, "PYTHONPATH": str(workspace / "src")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
 
 
 def test_merge_task_workspace_rejects_stale_workspace(tmp_path) -> None:

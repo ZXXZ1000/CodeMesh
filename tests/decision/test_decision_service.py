@@ -36,7 +36,9 @@ class FakeStrategy:
         raw_request: str,
         coding_profile: object | None = None,
         revision_comments: tuple[str, ...] = (),
+        progress_callback=None,
     ) -> DecisionBundle:
+        del progress_callback
         self.calls.append((raw_request, coding_profile, revision_comments))
         if self._error is not None:
             raise self._error
@@ -56,6 +58,9 @@ def test_build_bundle_produces_complete_decision_chain() -> None:
     assert bundle.option_memo.modules == ("app", "api")
     assert bundle.product_document.goal == "Build a user service"
     assert bundle.product_document.recommended_option == bundle.option_memo.recommended_option
+    assert bundle.product_document.product_narrative
+    assert len(bundle.product_document.user_stories) == 3
+    assert bundle.product_document.user_stories[0].description.startswith("As an")
     assert bundle.product_document.viewpoints
 
 
@@ -110,6 +115,7 @@ def test_get_system_prompt_returns_human_reusable_role_prompt() -> None:
     assert "You are the JTBD Analyst." in prompt
     assert "response_markdown" in prompt
     assert "implementation_path" in prompt
+    assert "user trigger" in prompt
 
 
 def test_build_bundle_regression_keeps_existing_four_viewpoint_cards() -> None:

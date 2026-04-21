@@ -34,6 +34,7 @@
 - `build_runtime(project_root=..., state_root=...)` 负责一次性装配最小可运行主链，不在导入时创建全局对象。
 - `build_runtime()` 现在默认把决策主线装配为真实 AI；只有显式 `decision_mode=rule` 或环境变量 `CODEMESH_USE_LLM_DECISION=false` 时才退回规则模式。
 - `build_runtime()` 现在也默认把架构主线装配为真实 AI；只有显式 `architecture_mode=rule` 或环境变量 `CODEMESH_USE_LLM_ARCHITECTURE=false` 时才退回规则模式。
+- 当真实 AI 主线需要更长推理预算时，可用 `CODEMESH_LLM_TIMEOUT_SECONDS` 统一放大 timeout，或用 `CODEMESH_CODEX_TIMEOUT_SECONDS` 单独提高 codex provider 超时。
 - `build_runtime()` 现在也支持 `execution_mode=env|real|disabled`：
   - 默认 `env` 语义会装配真实执行链
   - `disabled` 时不会再回退到 `StubExecutor`，而是要求调用方显式传入真实执行器或接受 `blocked`

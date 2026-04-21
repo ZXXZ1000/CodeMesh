@@ -34,6 +34,13 @@ def test_organization_service_returns_h0_to_l6_blueprint() -> None:
         for role in architecture_layer.roles
     )
     assert any("L1 strategic intent roles" in gap for gap in blueprint.current_gaps)
+    assert not any("T9 is still unfinished" in gap for gap in blueprint.current_gaps)
+    assert not any(
+        "not yet wired into live architecture convergence" in gap
+        for gap in blueprint.current_gaps
+    )
+    delivery_layer = next(layer for layer in blueprint.layers if layer.layer_id == "L6")
+    assert any("T9-E real-AI mission run proved" in note for note in delivery_layer.runtime_notes)
 
 
 def test_organization_service_role_contracts_keep_single_primary_artifact() -> None:

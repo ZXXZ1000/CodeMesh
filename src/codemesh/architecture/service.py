@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Protocol
 
 from codemesh.architecture.models import (
+    ArchitectureApprovalVerdict,
     ArchitectureBundle,
     ArchitecturePromptContract,
     ArchitectureRole,
@@ -21,6 +23,8 @@ class ArchitectureError(RuntimeError):
 FALLBACK_CONSTRAINT = "llm_architecture_fallback"
 logger = logging.getLogger(__name__)
 
+ArchitectureProgressCallback = Callable[[dict[str, str]], None]
+
 
 class ArchitectureStrategy(Protocol):
     def build_bundle(
@@ -33,6 +37,7 @@ class ArchitectureStrategy(Protocol):
         product_document_ref: str | None = None,
         plan_template: PlanTemplate | str | None = None,
         revision_comments: tuple[str, ...] = (),
+        progress_callback: ArchitectureProgressCallback | None = None,
     ) -> ArchitectureBundle:
         ...
 
@@ -58,7 +63,12 @@ def _prompt(
             f"You are the {role.value}. Your only job is to {objective}. "
             f"Consume only: {allowed}. Return only the following structured fields: {required}. "
             f"Never do the following: {forbidden}. Do not redefine product scope. "
+            "Use approval language, not compiler jargon. Deduplicate repeated risks and "
+            "state architecture invariants explicitly when they matter. "
             "Escalate instead of crossing the architecture boundary. "
+            "Every scalar field must be one plain natural-language string. Only explicitly "
+            "listed array fields may be arrays. `response_markdown` must be one markdown string "
+            "with real newlines, not an array of lines or escaped newline text. "
             "IMPORTANT: Always respond in the same language as the approved product document."
         ),
         negative_example=(
@@ -88,6 +98,9 @@ PROMPT_CONTRACTS: tuple[ArchitecturePromptContract, ...] = (
         required_output_schema=(
             "summary",
             "recommendation",
+            "decision_class",
+            "why_not_others",
+            "blocking_unknowns",
             "evidence",
             "risks",
             "response_markdown",
@@ -113,6 +126,9 @@ PROMPT_CONTRACTS: tuple[ArchitecturePromptContract, ...] = (
         required_output_schema=(
             "summary",
             "recommendation",
+            "proposed_module_vocabulary",
+            "module_graph_summary",
+            "blocking_mismatches",
             "evidence",
             "risks",
             "response_markdown",
@@ -135,6 +151,10 @@ PROMPT_CONTRACTS: tuple[ArchitecturePromptContract, ...] = (
         required_output_schema=(
             "summary",
             "recommendation",
+            "boundary_table",
+            "owned_paths_expectation",
+            "forbidden_crossings",
+            "needs_send_back",
             "evidence",
             "risks",
             "response_markdown",
@@ -157,6 +177,10 @@ PROMPT_CONTRACTS: tuple[ArchitecturePromptContract, ...] = (
         required_output_schema=(
             "summary",
             "recommendation",
+            "interface_contracts_required",
+            "semantic_fields_required",
+            "fallback_source_rules",
+            "error_semantics",
             "evidence",
             "risks",
             "response_markdown",
@@ -179,6 +203,10 @@ PROMPT_CONTRACTS: tuple[ArchitecturePromptContract, ...] = (
         required_output_schema=(
             "summary",
             "recommendation",
+            "quality_gates",
+            "failure_modes",
+            "observability_requirements",
+            "do_not_regress_rules",
             "evidence",
             "risks",
             "response_markdown",
@@ -201,6 +229,10 @@ PROMPT_CONTRACTS: tuple[ArchitecturePromptContract, ...] = (
         required_output_schema=(
             "summary",
             "recommendation",
+            "required_branches",
+            "leaf_pattern",
+            "scope_contract_requirements",
+            "rollback_requirements",
             "evidence",
             "risks",
             "response_markdown",
@@ -208,7 +240,10 @@ PROMPT_CONTRACTS: tuple[ArchitecturePromptContract, ...] = (
     ),
     _prompt(
         role=ArchitectureRole.ARCHITECTURE_INTEGRATOR,
-        objective="merge all architecture viewpoints into one reviewable architecture document",
+        objective=(
+            "merge all architecture viewpoints into one reviewable architecture document "
+            "with an explicit approval verdict"
+        ),
         allowed_inputs=(
             "all architecture viewpoint outputs",
             "approved product_document",
@@ -218,10 +253,14 @@ PROMPT_CONTRACTS: tuple[ArchitecturePromptContract, ...] = (
             "Do not bypass conflicting concerns.",
             "Do not return only slogans.",
             "Do not start planning or execution.",
+            "Do not imply approval when blocking items still require revision.",
         ),
         required_output_schema=(
             "summary",
             "recommendation",
+            "approval_verdict",
+            "blocking_items",
+            "must_fix_before_freeze",
             "evidence",
             "risks",
             "response_markdown",
@@ -244,7 +283,16 @@ class _RuleArchitectureStrategy:
         product_document_ref: str | None = None,
         plan_template: PlanTemplate | str | None = None,
         revision_comments: tuple[str, ...] = (),
+        progress_callback: ArchitectureProgressCallback | None = None,
     ) -> ArchitectureBundle:
+        if progress_callback is not None:
+            progress_callback(
+                {
+                    "role_id": "architecture_rule_bundle",
+                    "role_name": "Architecture Rule Bundle",
+                    "status": "started",
+                }
+            )
         return self._service._build_rule_bundle(
             product_document=product_document,
             mission_brief=mission_brief,
@@ -288,10 +336,19 @@ class ArchitectureService:
         product_document_ref: str | None = None,
         plan_template: PlanTemplate | str | None = None,
         revision_comments: tuple[str, ...] = (),
+        progress_callback: ArchitectureProgressCallback | None = None,
     ) -> ArchitectureBundle:
         active_strategy = self._strategy
         if active_strategy is self._rule_strategy:
-            return self._with_document_synthesis(
+            if progress_callback is not None:
+                progress_callback(
+                    {
+                        "role_id": "architecture_rule_bundle",
+                        "role_name": "Architecture Rule Bundle",
+                        "status": "started",
+                    }
+                )
+            bundle = self._with_document_synthesis(
                 self._build_rule_bundle(
                     product_document=product_document,
                     mission_brief=mission_brief,
@@ -302,6 +359,15 @@ class ArchitectureService:
                     revision_comments=revision_comments,
                 )
             )
+            if progress_callback is not None:
+                progress_callback(
+                    {
+                        "role_id": "architecture_rule_bundle",
+                        "role_name": "Architecture Rule Bundle",
+                        "status": "completed",
+                    }
+                )
+            return bundle
 
         try:
             bundle = active_strategy.build_bundle(
@@ -312,6 +378,7 @@ class ArchitectureService:
                 product_document_ref=product_document_ref,
                 plan_template=plan_template,
                 revision_comments=revision_comments,
+                progress_callback=progress_callback,
             )
             return self._with_document_synthesis(bundle)
         except Exception as exc:
@@ -415,6 +482,7 @@ class ArchitectureService:
         flow_count = len(architecture_document.data_flow)
         interface_count = len(architecture_document.interface_contracts)
         boundary_count = len(architecture_document.boundary_rules)
+        termination_contract = architecture_document.termination_contract
         revision_line = (
             " | Human revise comments: " + " | ".join(revision_comments)
             if revision_comments
@@ -485,7 +553,8 @@ class ArchitectureService:
                 evidence=tuple(
                     f"{module.module} owns {len(module.owned_paths)} path roots"
                     for module in architecture_document.module_responsibilities
-                ),
+                )
+                + architecture_document.architecture_invariants,
                 risks=(
                     "shared abstractions introduced too early will destroy isolation",
                     (
@@ -504,6 +573,15 @@ class ArchitectureService:
                 summary=(
                     f"Expose {interface_count} explicit interface contracts and "
                     f"{flow_count} ordered flow steps."
+                    + (
+                        " Canonical termination kinds: "
+                        + ", ".join(
+                            kind.value for kind in termination_contract.terminal_kinds
+                        )
+                        + "."
+                        if termination_contract is not None
+                        else ""
+                    )
                 ),
                 recommendation=(
                     "Treat interfaces and data flow as the only legal coordination surface "
@@ -546,9 +624,19 @@ class ArchitectureService:
                 recommendation=(
                     "Keep planning downstream of architecture approval so the task tree inherits "
                     "reviewed isolation rules and never treats product-module vocabulary as the "
-                    "same thing as execution-module vocabulary."
+                    "same thing as execution-module vocabulary. Split default delivery into "
+                    "isolated code, test, and documentation leaves with explicit rollback plans."
+                    + (
+                        " When one canonical termination contract exists, planning must also add "
+                        "a cross-entry integration branch instead of relying on leaf tasks alone."
+                        if termination_contract is not None
+                        else ""
+                    )
                 ),
-                evidence=architecture_document.task_decomposition_rules,
+                evidence=(
+                    *architecture_document.architecture_invariants,
+                    *architecture_document.task_decomposition_rules,
+                ),
                 risks=(
                     "planning before approval would turn the architecture into a fake checkpoint",
                 ),
@@ -569,11 +657,19 @@ class ArchitectureService:
                     f"product goal: {product_document.goal}",
                     f"approved product modules: {approved_product_modules}",
                     f"execution modules: {execution_modules}",
+                    *architecture_document.architecture_invariants,
                     f"recommended option: {option_memo.recommended_option}",
                     f"decision rationale: {architecture_document.decision_rationale}",
                 ),
-                risks=tuple(dict.fromkeys((*product_document.key_risks, *option_memo.risks)))
-                or ("no extra integration risks were declared",),
+                risks=(
+                    "product-to-execution mapping drift would break Gate B traceability",
+                    "unreviewed interface changes would invalidate downstream branch isolation",
+                    (
+                        "architecture approval must freeze the reviewed module graph "
+                        "before planning begins"
+                    ),
+                ),
+                approval_verdict=ArchitectureApprovalVerdict.APPROVE,
             ),
         )
 
@@ -656,30 +752,68 @@ class ArchitectureService:
         )
         review_synthesis = tuple(
             dict.fromkeys(
-                f"{card.role.value}: {card.summary}"
+                (
+                    f"{self._role_label(card.role)}"
+                    + (
+                        f" [{card.approval_verdict.value}]"
+                        if card.approval_verdict is not None
+                        else ""
+                    )
+                    + f": {self._clean_review_text(card.summary)}"
+                )
                 for card in cards
+                if self._clean_review_text(card.summary)
             )
         )
         review_risks = tuple(
             dict.fromkeys(
-                risk
+                self._clean_review_text(risk)
                 for card in cards
-                for risk in card.risks
+                for risk in (*card.risks, *card.blocking_items, *card.must_fix_before_freeze)
+                if self._clean_review_text(risk)
             )
         )
         rationale_suffix = ""
         if integrator_card is not None:
             rationale_suffix = (
                 " Architecture integrator summary: "
-                f"{integrator_card.summary} "
-                "Approval recommendation: "
-                f"{integrator_card.recommendation}"
+                f"{self._clean_review_text(integrator_card.summary)} "
+                + (
+                    "Approval verdict: "
+                    f"{integrator_card.approval_verdict.value} "
+                    if integrator_card.approval_verdict is not None
+                    else ""
+                )
+                + "Approval recommendation: "
+                + f"{self._clean_review_text(integrator_card.recommendation)}"
+                + (
+                    " Blocking items: "
+                    + " | ".join(
+                        self._clean_review_text(item)
+                        for item in integrator_card.blocking_items
+                        if self._clean_review_text(item)
+                    )
+                    if integrator_card.blocking_items
+                    else ""
+                )
+                + (
+                    " Must fix before freeze: "
+                    + " | ".join(
+                        self._clean_review_text(item)
+                        for item in integrator_card.must_fix_before_freeze
+                        if self._clean_review_text(item)
+                    )
+                    if integrator_card.must_fix_before_freeze
+                    else ""
+                )
             )
         architecture_document = bundle.architecture_document.model_copy(
             update={
                 "review_synthesis": review_synthesis,
                 "approval_recommendation": (
-                    integrator_card.recommendation if integrator_card is not None else None
+                    self._format_approval_recommendation(integrator_card)
+                    if integrator_card is not None
+                    else None
                 ),
                 "review_risks": review_risks,
                 "decision_rationale": (
@@ -688,3 +822,29 @@ class ArchitectureService:
             }
         )
         return bundle.model_copy(update={"architecture_document": architecture_document})
+
+    @staticmethod
+    def _role_label(role: ArchitectureRole) -> str:
+        return role.value.replace("_", " ").title()
+
+    @staticmethod
+    def _format_approval_recommendation(
+        integrator_card: ArchitectureViewpointCard,
+    ) -> str | None:
+        recommendation = ArchitectureService._clean_review_text(integrator_card.recommendation)
+        if not recommendation:
+            return None
+        if integrator_card.approval_verdict is None:
+            return recommendation
+        return f"{integrator_card.approval_verdict.value}: {recommendation}"
+
+    @staticmethod
+    def _clean_review_text(value: str) -> str:
+        normalized = " ".join(value.replace("`", "").split())
+        compiler_jargon = (
+            "planning template anchor:",
+            "repo_grounded_product_scope_selection",
+        )
+        for marker in compiler_jargon:
+            normalized = normalized.replace(marker, "")
+        return normalized.strip(" .")

@@ -8,7 +8,7 @@
 - 用户在按钮区和命令栏输入的动作
 
 输出：
-- `sidebar + main panel + actions + command output` 四块工作台读面
+- 一个 mission control 式终端仪表盘：`mission header + metrics + pipeline + current stage + artifact + goal/task + timeline + evidence + console`
 - 对 `create/resume/status/inspect/approve/revise/reject/watch/back` 等基本动作的驱动
 - 对 `recover-workspace <task_id> <retry|cleanup> [comments...]` 的直接驱动
 
@@ -27,11 +27,20 @@
 - 恢复 mission：`codemesh tui resume <mission_id> --project-root .`
 
 当前工作台：
-- Header：展示 mission/phase/status/gate
-- Sidebar：展示 mission 读面摘要与最近 timeline
-- Main Panel：默认聚焦当前最该看的 gate/proposal/workspace/repository qa/trace tree，可被 `inspect` 覆盖
-- Main Panel：新增 `inspect brainstorm-markdown` 与 `inspect gate-markdown`，可以直接阅读脑暴结论与当前 Gate 审批文档，不必在 JSON 工件里自己拼故事。
-- Main Panel：新增 `inspect organization-blueprint`，可以直接查看 Builder 当前冻结的组织树与角色合同。
-- Action：展示可直接触发的命令，包括 proposal/repository qa/workspace/trace tree 的直达 inspect 路径
-- Inspect：当前支持 `runtime-health` 与 `runtime-layout` 两条运行时排障面（前者看健康，后者看目录职责边界）
-- Command：允许输入 `status / next / inspect / recover-workspace / approve / revise / reject / watch [limit|mode] [limit|mode] / back / quit`
+- Header：展示 mission 标题、mission_id、phase/status/gate 与 live 状态。
+- Metrics：展示 progress、总任务、已完成、运行中、阻塞任务。
+- Pipeline：展示 `S1..S5` 阶段轨，当前阶段会被显式高亮。
+- Current Stage：展示当前阶段的状态与产品语义摘要，而不是只露一个 phase 字段。
+- Primary Work：默认聚焦当前阶段主工件；Gate A 默认看 `product-document`，Gate B 默认看 `architecture-document`，治理阶段默认看 proposal。
+- Goal Brief / Task Tree：把目标收口和执行拓扑并排露出来，避免用户来回切 inspect。
+- Timeline / Evidence：直接接 mission timeline、execution summary、reviews summary、integrity summary 等后端读面。
+- Console：继续保留命令栏与动作按钮，适合下钻 inspect、审批、watch、workspace recovery。
+
+后端连接方式：
+- 快照面直接读 `mission_control_service` 的结构化 surfaces：
+  - `get_stage_statuses`
+  - `list_artifact_library`
+  - `get_execution_summary`
+  - `get_reviews_summary`
+  - `get_integrity_summary`
+- live 更新通过 `subscribe_events(mission_id)` 接 mission 事件，不再只是手工刷屏。

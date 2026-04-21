@@ -301,6 +301,112 @@
 
 - 用真实 AI 调用跑通一条完整端到端主线
 
+当前基线：
+
+- 真实主线已经能走到 `Gate A -> Gate B -> Goal Brief -> task tree -> task contracts -> execution -> upward review`
+- 当前系统已经出现 `AI Organization Compiler` 雏形：
+  - 能把模糊目标压成单一产品切片
+  - 能把产品切片冻结成架构边界
+  - 能把架构边界编译成任务树与任务合同
+  - 能把失败结果沿 `L6 -> L5 -> L4 -> L3 -> L2` 继续上卷
+- 当前还没有证明的，不是“会不会收敛”，而是“收敛后的真实软件交付是否稳定成立”
+- 最新真实 run 说明：
+  - Gate A 产品收敛质量已经足够高，可以继续作为主线
+  - Gate B 边界控制与 `product -> execution` 映射已经成立
+  - Task contract 的目录边界、traceability 与 peer-chat 隔离已经成立
+  - 当前主缺口在三个地方：
+    1. 统一终止语义还没有一个足够明确的 canonical contract
+    2. leaf-level acceptance 仍然过宽，更多是 mission-level acceptance 的复制
+    3. 任务树缺少一个显式的 cross-entry integration / consistency branch
+  - execution 侧当前仍未稳定：系统能诚实失败，但还不能稳定成功
+
+采纳 GPT Pro 评审后的结论：
+
+- [x] 采纳：当前系统已经是 `AI Organization Compiler` 雏形，而不是普通多 Agent brainstorming
+- [x] 采纳：Gate A 的产品切片方向正确，继续坚持 `unified_termination_contract` 这个窄切片
+- [x] 采纳：Gate B 必须继续保持四模块边界，不得膨胀成平台级事件系统或状态机重构
+- [x] 采纳：下一步重点不是增加更多角色，而是强化 contract / acceptance / integration 三条主线
+- [x] 采纳：当前不能过度宣称已经具备完整 `AI 软件公司` 能力，执行和自修复层还未成立
+- [x] 不采纳：把 canonical contract 直接提升为新的产品模块
+- [x] 不采纳：在当前阶段新增更多高层角色来掩盖中下层 contract 不足
+- [x] 不采纳：把这轮问题包装成通用事件平台、通用状态机或 observability-only 改造
+
+`T9` 从现在开始拆成下面五个子目标，按顺序推进：
+
+#### T9-A. 统一终止语义 canonical contract
+
+目标：
+
+- 给“完成 / 审批完成 / 直接可感知结束事实”建立唯一权威语义源
+
+完成标准：
+
+- [x] 存在一个明确的 canonical termination contract，而不是让四个模块各自解释“统一”
+- [x] contract 至少明确：
+  - `termination kind`
+  - `completed / review_completed` 的关系
+  - signal / observation 的最小字段
+  - evidence / source 的最小回指方式
+- [x] 该 contract 可以作为四个模块共同引用的权威语义源
+- [x] 该 contract 不被包装成新的产品模块，不扩大产品范围
+
+#### T9-B. leaf-level acceptance 硬化
+
+目标：
+
+- 把当前过宽的 mission-level acceptance，收紧成模块级、任务级、局部可验证 acceptance
+
+完成标准：
+
+- [x] 每个 leaf task 的 acceptance criteria 主要描述本模块的局部责任，而不是复制整套顶层验收
+- [x] `api / missions / shell / observability` 四个模块都拥有各自的局部行为验收
+- [x] branch acceptance 不再只停留在“能 import 模块”，而是开始验证与统一终止契约的接入结果
+- [x] 父层仍然只消费结构化子产物和验收证据，不回退到口头解释
+
+#### T9-C. cross-entry integration branch
+
+目标：
+
+- 为“统一终止语义”增加一个显式 integration / consistency branch
+
+完成标准：
+
+- [x] task tree 中存在最终的 cross-entry integration / consistency verification 节点
+- [x] 该节点验证：
+  - 四个入口是否消费同一 canonical contract
+  - `completed / review_completed` 是否仍然属于同一结束契约
+  - polling 是否已经被降级，不再是主路径
+  - 直接可感知的结束事实是否真的成立
+- [x] 没有这个 integration branch 时，系统不能宣称“统一结束语义已经成立”
+
+#### T9-D. artifact hygiene 与 L3/L4 收口
+
+目标：
+
+- 清理当前架构与合同工件中的模板污染、重复风险和中间编译痕迹
+
+完成标准：
+
+- [x] `ArchitectureDocument` 不再出现机器内部脏 token，例如：
+  - `repo_grounded_product_scope_selection`
+  - `planning template anchor: library_package`
+- [x] 风险项去重，不再在同一工件中重复堆叠近义表述
+- [x] Gate A / Gate B 工件里的空字段、阶段性占位字段和最终批准字段口径一致
+- [x] 组织蓝图、架构文档、任务合同三者的语言风格继续收敛，减少编译器中间态泄漏
+
+#### T9-E. 真实 execution 闭环重验
+
+目标：
+
+- 在上面四项完成后，再重新跑一条真实主线，验证系统是否从“组织编译器”推进到了“可稳定交付”
+
+完成标准：
+
+- [ ] execution 可以至少完成一个真实 `code + test + doc + evidence` 小闭环
+- [ ] 当前已知环境/依赖问题不会再让主线在第一跳机械失败
+- [ ] upward review chain 能消费“成功交付证据”，而不只是消费失败证据
+- [ ] 系统能给出“为什么成功”而不只是“为什么失败”
+
 完成标准：
 
 - [ ] 用户输入模糊产品构思
@@ -313,13 +419,118 @@
 - [ ] 结果逐层向上审核回传
 - [ ] 最终交付满足最初战略目标
 
+### T10. 产品化前端可见 API 与读面收口
+
+目标：
+
+- 把当前偏底层、偏调试、偏 artifact ref 的 HTTP 读面，收口成真正面向 Mission Control 前端的稳定对象模型
+
+当前基线：
+
+- `missions / gates / product-document / architecture-document / goal-brief / task-tree / task-contracts / timeline / events` 已有正式只读接口
+- Gate 审批包和 Gate Markdown 已经存在，足以支撑第一版产品审批工作台
+- 执行和审核证据已经存在，但仍散落在：
+  - `execution-reports`
+  - `qa-reports`
+  - `branch-acceptance-reports`
+  - `module-delivery-bundles`
+  - `upward-review-chain`
+  - `runtime-health`
+  - `operations*`
+- 当前 `api` 层仍然大量依赖 `ArtifactPayloadResponse(payload: Any)`，这对前端来说不是稳定合同
+- 当前前端如果直接接现有接口，仍要理解过多内部概念：
+  - `phase`
+  - `current_gate`
+  - `artifact refs`
+  - `bundle`
+  - `intervention`
+  - `runtime health`
+
+`T10` 从现在开始拆成下面五个子目标，按顺序推进：
+
+#### T10-A. 前端可见对象模型冻结
+
+目标：
+
+- 把前端正式对象固定为：
+  - `Mission`
+  - `Approval`
+  - `Artifact`
+  - `Planning`
+  - `Execution`
+  - `Review`
+  - `Audit`
+  - `Integrity`
+
+完成标准：
+
+- [x] 前端主 UI 不再直接消费 `operations / workspace / patch / codebase` 这类调试面
+- [x] `gate_a / gate_b / gate_c` 在前端被包装成统一审批对象，而不是暴露底层实现细节
+- [x] 主工作台可以只围绕 pipeline、artifact、approval、evidence、review 五类稳定心智模型展开
+
+#### T10-B. 用户可见 read model 强类型化
+
+目标：
+
+- 把高频前端接口从 `payload: Any` 收紧成稳定 response model
+
+完成标准：
+
+- [x] `Mission Dashboard` 所需读面拥有明确 schema，而不是通用 payload 包裹
+- [x] `Approval`、`Artifact summary`、`Execution summary`、`Review summary`、`Integrity summary` 都有单独模型
+- [x] 前端不需要靠猜字段去解析不同 artifact 类型
+
+#### T10-C. Approval Inbox + Artifact Library 包装层
+
+目标：
+
+- 基于现有 gate 和 artifact 工件，产出真正的审批收件箱和工件库接口
+
+完成标准：
+
+- [x] 存在统一审批列表和审批详情接口
+- [x] Product / Architecture 两次人工审批在读面里被明确标成第一优先级
+- [x] artifact library 不再只返回 refs，而是支持 detail / version / diff / export
+
+#### T10-D. Execution / Review / Integrity 摘要面
+
+目标：
+
+- 把当前分散的执行、审核、完整性读面收口成用户能直接消费的摘要接口
+
+完成标准：
+
+- [x] `Execution Monitor` 有统一 summary 接口
+- [x] `Review & Strategic Acceptance` 有统一 summary 接口
+- [x] `Integrity` 不再要求前端直接读 `runtime-health` 或 `operations`
+- [x] “真实 AI 主线 / 无 mock-stub 回退” 有正式用户可见摘要
+
+#### T10-E. 第一版 Mission Control 前端装配面
+
+目标：
+
+- 让 UI 可以围绕稳定 API 对象直接组装：
+  - Mission Dashboard
+  - Approval Inbox
+  - Artifact Library
+  - Execution Monitor
+  - Review / Acceptance
+
+完成标准：
+
+- [ ] UI 不再是 chat-first，而是 pipeline-first
+- [ ] 当前阶段、当前工件、当前审批动作、当前证据都可以直接从 API 获取
+- [ ] Timeline + SSE 足以支撑前端实时刷新，而不是靠轮询猜状态
+
 ---
 
 ## 4. 当前优先级
 
 当前只能按下面顺序推进，不准并行扩散：
 
-1. `T9` 主线验收
+1. `T10-E` 第一版 Mission Control 前端装配面
+2. execution evidence detail / task evidence wrapper
+3. manual-stop / notification / approval action polish
 
 说明：
 
@@ -331,8 +542,11 @@
 - `T6` 已完成，`L5 ModuleDeliveryBundle` 与自动 send-back 已进入公开读面
 - `T7` 已完成，原子执行闭环现在会对 `PROCESS.md` 证据 fail-closed
 - `T8` 已完成，`L4 -> L3 -> L2` 逐层机械审查链已经进入 Gate C 与公开读面
-- 进入 `T9` 之前的收尾已经完成：工程原则、语言选择规则、组织 prompt 合同、`L1 StrategicIntent` 运行时接线、`L3 OSS Leverage Memo` 运行时接线和 runtime 自述都已重新对齐
-- 当前最大的缺口只剩 `T9`，也就是用真实 AI 调用把整条主线跑穿
+- `T9-A/B/C/D` 的静态收口已经为产品化铺了底，但当前用户已明确要求先进入产品化，不继续跑真实 execution 主线
+- `T10-C/T10-D` 已完成第一版：approval inbox、artifact library、execution summary、review summary、strategic validation、integrity summary 都已有稳定读面
+- 当前最大的缺口不再是“没有底层接口”，而是“没有面向前端的稳定对象读面”
+- 下一步先不加角色、不继续跑大链路，先把 approval / artifact / execution / review / integrity 五类产品对象收硬
+- `T9-E` 真实 execution 闭环重验暂时后置，等前端产品面和稳定 read model 收口后再回来
 - 不允许再回到“先写一堆平行文档，再猜主线”的状态
 
 ---

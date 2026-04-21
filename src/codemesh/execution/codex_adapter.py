@@ -5,12 +5,13 @@ import hashlib
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from pydantic import ValidationError
 
@@ -26,15 +27,54 @@ from codemesh.execution.models import (
     ExecutorMode,
     RetryDirective,
 )
+from codemesh.shared.infra import codex_runtime_environment
 
 DEFAULT_CODEX_BIN = "codex"
 DEFAULT_CODEX_MODEL = "gpt-5-codex"
-DEFAULT_TEST_COMMAND = (sys.executable, "-m", "pytest", "-q")
+DEFAULT_TEST_COMMAND = (
+    "uv",
+    "run",
+    "--project",
+    ".",
+    "--extra",
+    "dev",
+    "python",
+    "-m",
+    "pytest",
+    "--import-mode=importlib",
+    "-q",
+)
 ENV_CODEX_BIN = "CODEMESH_CODEX_BIN"
 ENV_CODEX_MODEL = "CODEMESH_CODEX_MODEL"
 ENV_CODEX_EXTRA_FLAGS = "CODEMESH_CODEX_EXTRA_FLAGS"
 ENV_CODEX_UNSAFE = "CODEMESH_CODEX_UNSAFE"
 ENV_SKIP_TESTS = "CODEMESH_EXECUTOR_SKIP_TESTS"
+DEFAULT_SUBPROCESS_ENV = {
+    "PYTHONDONTWRITEBYTECODE": "1",
+}
+SANITIZED_SUBPROCESS_ENV_KEYS = (
+    "VIRTUAL_ENV",
+    "UV_RUN_RECURSION_DEPTH",
+    "UV_PROJECT",
+    "UV_PROJECT_ENVIRONMENT",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "__PYVENV_LAUNCHER__",
+)
+IGNORED_CHANGED_PATH_PARTS = {
+    "__pycache__",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+}
+IGNORED_CHANGED_PATH_NAMES = {
+    ".codemesh-workspace.json",
+}
+IGNORED_CHANGED_PATH_SUFFIXES = (
+    ".codemesh-workspace.finalized.json",
+    ".pyc",
+    ".pyo",
+)
 
 
 class CodexAdapterError(RuntimeError):
@@ -79,6 +119,16 @@ def build_codex_prompt(envelope: CodexCliRequestEnvelope) -> str:
     request = envelope.request
     contract = request.contract
     scope = envelope.scope
+    mode_guidance = (
+        "- Treat this as a verification pass. Source implementation is read-only unless "
+        "the contract explicitly owns it.\n"
+        "- Prefer proving the approved slice with tests and documentation evidence over "
+        "introducing new implementation structure.\n"
+        "- Finish as soon as the declared tests/docs prove the approved slice; do not "
+        "re-open product or architecture decisions.\n\n"
+        if request.mode == ExecutorMode.VERIFY
+        else ""
+    )
     acceptance = "\n".join(f"- {item}" for item in contract.acceptance) or "- (none)"
     tests = "\n".join(f"- {item}" for item in contract.tests) or "- (none)"
     docs = "\n".join(f"- {item}" for item in contract.docs) or "- (none)"
@@ -109,7 +159,7 @@ def build_codex_prompt(envelope: CodexCliRequestEnvelope) -> str:
         "Priority order:\n"
         "1. Follow filesystem scope strictly.\n"
         "2. Implement the task goal with minimal, auditable edits.\n"
-        "3. Run/verify declared tests.\n"
+        "3. Prepare the workspace so declared tests can pass in CodeMesh verification.\n"
         "4. Update declared docs (including PROCESS.md).\n\n"
         f"Task ID: {request.task_id}\n"
         f"Mode: {request.mode.value}\n"
@@ -150,6 +200,17 @@ def build_codex_prompt(envelope: CodexCliRequestEnvelope) -> str:
         f"- process_doc_path: {contract.execution_protocol.process_doc_path}\n"
         f"- module_readme_required: {contract.execution_protocol.module_readme_required}\n"
         "- update SDK/API docs on external API changes when requested by the task contract\n\n"
+        "Verification rules:\n"
+        "- Do not execute the declared test commands yourself.\n"
+        "- Inspect tests as needed, but leave actual test execution to "
+        "CodeMesh isolated verification.\n"
+        f"{mode_guidance}"
+        "- Preserve existing tested semantics unless the contract explicitly "
+        "changes them.\n"
+        "- Refine the local implementation in place; do not replace it with a "
+        "parallel abstraction, store layer, or report shape.\n"
+        "- If satisfying the contract would require edits outside owned/docs "
+        "scope, stop and report the blocker instead of widening scope.\n\n"
         "Final response format:\n"
         "- One short summary paragraph\n"
         "- `Changed Files:` bullet list\n"
@@ -167,7 +228,7 @@ def collect_changed_paths(
 ) -> tuple[str, ...]:
     from_git = _collect_changed_paths_from_git(codebase_root)
     if from_git is not None:
-        return from_git
+        return tuple(path for path in from_git if not _is_ignored_changed_path(path))
 
     after_snapshot = _snapshot_rules(codebase_root, tracked_rules)
     changed: set[str] = set(before_snapshot) | set(after_snapshot)
@@ -176,6 +237,7 @@ def collect_changed_paths(
             path
             for path in changed
             if before_snapshot.get(path) != after_snapshot.get(path)
+            and not _is_ignored_changed_path(path)
         )
     )
 
@@ -246,6 +308,28 @@ def run_codex_adapter(
             ),
             failure_kind=ExecutorFailureKind.INVALID_REPORT_PAYLOAD,
             failure_category=AdapterFailureCategory.PROTOCOL,
+        )
+
+    if not changed_files and not docs_updated:
+        summary = _build_summary(request.task_id, codex_result.last_message)
+        return ExecutionReport(
+            task_id=request.task_id,
+            mode=request.mode,
+            status=ExecutionStatus.FAILED,
+            summary=f"{summary}; no delivery evidence was written",
+            changed_files=(),
+            tests_run=request.contract.tests,
+            decisions=(
+                "executed via codex exec",
+                f"changed paths detected: {len(changed_paths)}",
+                "execution produced no changed files or declared docs",
+            ),
+            docs_updated=(),
+            unresolved_risks=(
+                "codex returned without updating owned paths or declared docs",
+            ),
+            retry_directive=RetryDirective.RETRY,
+            blocked_reason=None,
         )
 
     test_outcomes = _run_declared_tests(envelope, environment=environment)
@@ -342,6 +426,7 @@ def _invoke_codex(
         "--skip-git-repo-check",
         "--color",
         "never",
+        "--ephemeral",
         "--output-last-message",
         str(message_path),
         "-C",
@@ -357,14 +442,16 @@ def _invoke_codex(
     command.append("-")
 
     prompt = build_codex_prompt(envelope)
-    completed = subprocess.run(
-        command,
-        input=prompt,
-        text=True,
-        capture_output=True,
-        cwd=codebase_root,
-        check=False,
-    )
+    with codex_runtime_environment(environment) as runtime:
+        completed = subprocess.run(
+            command,
+            input=prompt,
+            text=True,
+            capture_output=True,
+            cwd=codebase_root,
+            env=_build_subprocess_env(runtime.env),
+            check=False,
+        )
     last_message = ""
     try:
         last_message = message_path.read_text(encoding="utf-8")
@@ -399,35 +486,41 @@ def _run_declared_tests(
 
     codebase_root = Path(envelope.request.codebase_root).expanduser().resolve()
     outcomes: list[_TestRunResult] = []
-    for target in envelope.request.contract.tests:
-        command = _resolve_test_command(target, codebase_root=codebase_root)
-        completed = subprocess.run(
-            command,
-            text=True,
-            capture_output=True,
-            cwd=codebase_root,
-            check=False,
-        )
-        command_text = " ".join(command)
-        if completed.returncode == 0:
+    with TemporaryDirectory(prefix="codemesh-test-workspace-") as temp_dir:
+        snapshot_root = Path(temp_dir) / codebase_root.name
+        _snapshot_test_workspace(codebase_root, snapshot_root)
+        _purge_test_runtime_artifacts(snapshot_root)
+        test_env = _build_test_subprocess_env(environment, codebase_root=snapshot_root)
+        for target in envelope.request.contract.tests:
+            command = _resolve_test_command(target, codebase_root=snapshot_root)
+            completed = subprocess.run(
+                command,
+                text=True,
+                capture_output=True,
+                cwd=snapshot_root,
+                env=test_env,
+                check=False,
+            )
+            command_text = " ".join(command)
+            if completed.returncode == 0:
+                outcomes.append(
+                    _TestRunResult(
+                        passed=True,
+                        command=command_text,
+                        detail=f"test pass: {command_text}",
+                    )
+                )
+                continue
+            stderr = _compact_text(completed.stderr)
+            stdout = _compact_text(completed.stdout)
+            detail_text = stderr or stdout or f"exit={completed.returncode}"
             outcomes.append(
                 _TestRunResult(
-                    passed=True,
+                    passed=False,
                     command=command_text,
-                    detail=f"test pass: {command_text}",
+                    detail=f"test fail: {command_text} -> {detail_text}",
                 )
             )
-            continue
-        stderr = _compact_text(completed.stderr)
-        stdout = _compact_text(completed.stdout)
-        detail_text = stderr or stdout or f"exit={completed.returncode}"
-        outcomes.append(
-            _TestRunResult(
-                passed=False,
-                command=command_text,
-                detail=f"test fail: {command_text} -> {detail_text}",
-            )
-        )
     return tuple(outcomes)
 
 
@@ -440,9 +533,8 @@ def _resolve_codex_model(environment: Mapping[str, str]) -> str:
 
 def _resolve_test_command(target: str, *, codebase_root: Path) -> tuple[str, ...]:
     normalized = target.strip()
-    target_path = codebase_root / normalized
-    if normalized and " " not in normalized and target_path.exists():
-        return (*DEFAULT_TEST_COMMAND[:-1], normalized, DEFAULT_TEST_COMMAND[-1])
+    if normalized and " " not in normalized and _looks_like_repo_test_target(normalized):
+        return (*DEFAULT_TEST_COMMAND, normalized)
     if normalized:
         return tuple(shlex.split(normalized))
     return DEFAULT_TEST_COMMAND
@@ -480,6 +572,30 @@ def _run_git_list_command(
         if line.strip()
     )
     return lines
+
+
+def _build_subprocess_env(environment: Mapping[str, str]) -> dict[str, str]:
+    merged = dict(os.environ)
+    merged.update(environment)
+    for key in SANITIZED_SUBPROCESS_ENV_KEYS:
+        merged.pop(key, None)
+    for key, value in DEFAULT_SUBPROCESS_ENV.items():
+        merged.setdefault(key, value)
+    return merged
+
+
+def _build_test_subprocess_env(
+    environment: Mapping[str, str],
+    *,
+    codebase_root: Path,
+) -> dict[str, str]:
+    merged = _build_subprocess_env(environment)
+    src_root = codebase_root / "src"
+    if src_root.exists():
+        merged["PYTHONPATH"] = src_root.as_posix()
+    merged["UV_CACHE_DIR"] = (codebase_root / ".uv-cache").as_posix()
+    merged["UV_PROJECT_ENVIRONMENT"] = ".venv"
+    return merged
 
 
 def _collect_tracked_rules(envelope: CodexCliRequestEnvelope) -> tuple[str, ...]:
@@ -544,6 +660,49 @@ def _normalize_rule(value: str) -> str:
     if normalized == ".":
         return ""
     return normalized
+
+
+def _looks_like_repo_test_target(value: str) -> bool:
+    normalized = _normalize_rule(value)
+    if not normalized:
+        return False
+    return (
+        normalized.startswith("tests/")
+        or normalized.endswith(".py")
+        or normalized.endswith("/")
+        or "/" in normalized
+    )
+
+
+def _is_ignored_changed_path(path: str) -> bool:
+    normalized = _normalize_rule(path)
+    path_obj = Path(normalized)
+    if path_obj.name in IGNORED_CHANGED_PATH_NAMES:
+        return True
+    if any(path_obj.name.endswith(suffix) for suffix in IGNORED_CHANGED_PATH_SUFFIXES):
+        return True
+    return any(part in IGNORED_CHANGED_PATH_PARTS for part in path_obj.parts)
+
+
+def _snapshot_test_workspace(source_root: Path, target_root: Path) -> None:
+    shutil.copytree(
+        source_root,
+        target_root,
+        ignore=shutil.ignore_patterns(
+            ".git",
+        ),
+    )
+
+
+def _purge_test_runtime_artifacts(workspace_root: Path) -> None:
+    for name in (".venv", ".pytest_cache", ".ruff_cache", ".mypy_cache"):
+        candidate = workspace_root / name
+        if not candidate.exists():
+            continue
+        if candidate.is_dir():
+            shutil.rmtree(candidate)
+            continue
+        candidate.unlink()
 
 
 def _build_summary(task_id: str, last_message: str) -> str:

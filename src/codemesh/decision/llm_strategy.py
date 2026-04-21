@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from ast import literal_eval
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from json import JSONDecodeError, JSONDecoder
@@ -32,6 +33,7 @@ from codemesh.decision.service import (
     PROMPT_CONTRACTS,
     STRATEGIC_PROMPT_CONTRACTS,
     DecisionError,
+    DecisionProgressCallback,
 )
 from codemesh.llm import LlmProvider
 
@@ -55,6 +57,23 @@ ModelT = TypeVar(
 )
 DecisionStreamEvent: TypeAlias = dict[str, str]
 DecisionStreamItem: TypeAlias = DecisionStreamEvent | DecisionBundle
+
+_ARCHITECTURE_ONLY_PRODUCT_MODULE_FRAGMENTS = (
+    "registry",
+    "selector",
+    "contract",
+    "contracts",
+    "verification",
+    "test",
+    "tests",
+    "doc",
+    "docs",
+    "documentation",
+    "sync",
+    "mapping",
+    "traceability",
+    "checklist",
+)
 
 
 class LlmDecisionStrategy:
@@ -82,6 +101,7 @@ class LlmDecisionStrategy:
         coding_profile: CodingProfile | None = None,
         revision_comments: tuple[str, ...] = (),
         strategic_intent: StrategicIntent | None = None,
+        progress_callback: DecisionProgressCallback | None = None,
     ) -> MissionBrief:
         normalized_request = raw_request.strip()
         if not normalized_request:
@@ -90,6 +110,12 @@ class LlmDecisionStrategy:
         baseline_profile = coding_profile or self._default_coding_profile
         revisions = self._normalize_revision_comments(revision_comments)
         contract = self._contracts[PromptContractRole.PRODUCT_STRATEGIST]
+        self._emit_progress(
+            progress_callback,
+            role_id="mission_brief_compiler",
+            role_name="Mission Brief Compiler",
+            status="started",
+        )
         payload = self._generate_payload(
             role_label="mission brief",
             prompt=self._build_brief_prompt(
@@ -112,17 +138,25 @@ class LlmDecisionStrategy:
             raw_request=normalized_request,
             baseline_profile=baseline_profile,
         )
-        return self._validate_model(
+        brief = self._validate_model(
             MissionBrief,
             mission_payload,
             context="mission brief validation failed",
         )
+        self._emit_progress(
+            progress_callback,
+            role_id="mission_brief_compiler",
+            role_name="Mission Brief Compiler",
+            status="completed",
+        )
+        return brief
 
     def collect_viewpoints(
         self,
         brief: MissionBrief,
         strategic_intent: StrategicIntent | None = None,
         revision_comments: tuple[str, ...] = (),
+        progress_callback: DecisionProgressCallback | None = None,
     ) -> tuple[ViewpointCard, ...]:
         revisions = self._normalize_revision_comments(revision_comments)
         cards: list[ViewpointCard] = []
@@ -132,6 +166,12 @@ class LlmDecisionStrategy:
             ViewpointRole.UX_FLOW_DESIGNER,
             ViewpointRole.BUSINESS_RISK_ANALYST,
         ):
+            self._emit_progress(
+                progress_callback,
+                role_id=role.value,
+                role_name=role.display_name,
+                status="started",
+            )
             contract = self._contracts[PromptContractRole(role.value)]
             payload = self._generate_payload(
                 role_label=role.value,
@@ -150,6 +190,12 @@ class LlmDecisionStrategy:
                 ),
             )
             cards.append(self._build_viewpoint_card(role=role, payload=payload))
+            self._emit_progress(
+                progress_callback,
+                role_id=role.value,
+                role_name=role.display_name,
+                status="completed",
+            )
         return tuple(cards)
 
     def decide(
@@ -157,6 +203,7 @@ class LlmDecisionStrategy:
         brief: MissionBrief,
         cards: tuple[ViewpointCard, ...],
         revision_comments: tuple[str, ...] = (),
+        progress_callback: DecisionProgressCallback | None = None,
     ) -> OptionMemo:
         if not cards:
             raise DecisionError("decision requires viewpoint cards")
@@ -175,6 +222,12 @@ class LlmDecisionStrategy:
 
         revisions = self._normalize_revision_comments(revision_comments)
         contract = self._contracts[PromptContractRole.PRODUCT_INTEGRATOR]
+        self._emit_progress(
+            progress_callback,
+            role_id=PromptContractRole.PRODUCT_INTEGRATOR.value,
+            role_name=PromptContractRole.PRODUCT_INTEGRATOR.display_name,
+            status="started",
+        )
         payload = self._generate_payload(
             role_label=PromptContractRole.PRODUCT_INTEGRATOR.value,
             prompt=self._build_decider_prompt(
@@ -191,35 +244,51 @@ class LlmDecisionStrategy:
             ),
         )
         memo_payload = self._normalize_option_memo_payload(payload)
-        return self._validate_model(
+        memo = self._validate_model(
             OptionMemo,
             memo_payload,
             context="option memo validation failed",
         )
+        self._emit_progress(
+            progress_callback,
+            role_id=PromptContractRole.PRODUCT_INTEGRATOR.value,
+            role_name=PromptContractRole.PRODUCT_INTEGRATOR.display_name,
+            status="completed",
+        )
+        return memo
 
     def build_bundle(
         self,
         raw_request: str,
         coding_profile: CodingProfile | None = None,
         revision_comments: tuple[str, ...] = (),
+        progress_callback: DecisionProgressCallback | None = None,
     ) -> DecisionBundle:
         strategic_intent, strategic_cards = self.build_strategic_package(
             raw_request,
             coding_profile=coding_profile,
             revision_comments=revision_comments,
+            progress_callback=progress_callback,
         )
         brief = self.build_brief(
             raw_request,
             coding_profile=coding_profile,
             revision_comments=revision_comments,
             strategic_intent=strategic_intent,
+            progress_callback=progress_callback,
         )
         cards = self.collect_viewpoints(
             brief,
             strategic_intent=strategic_intent,
             revision_comments=revision_comments,
+            progress_callback=progress_callback,
         )
-        memo = self.decide(brief, cards, revision_comments=revision_comments)
+        memo = self.decide(
+            brief,
+            cards,
+            revision_comments=revision_comments,
+            progress_callback=progress_callback,
+        )
         product_document = ProductDocument.from_decision(
             brief,
             cards,
@@ -341,6 +410,7 @@ class LlmDecisionStrategy:
         *,
         coding_profile: CodingProfile | None = None,
         revision_comments: tuple[str, ...] = (),
+        progress_callback: DecisionProgressCallback | None = None,
     ) -> tuple[StrategicIntent, tuple[StrategicViewpointCard, ...]]:
         normalized_request = raw_request.strip()
         if not normalized_request:
@@ -354,6 +424,12 @@ class LlmDecisionStrategy:
             StrategicRole.CONSTRAINT_ANALYST,
             StrategicRole.STRATEGY_SYNTHESIZER,
         ):
+            self._emit_progress(
+                progress_callback,
+                role_id=role.value,
+                role_name=role.display_name,
+                status="started",
+            )
             contract = self._strategic_contracts[StrategicPromptContractRole(role.value)]
             payload = self._generate_payload(
                 role_label=role.value,
@@ -372,6 +448,12 @@ class LlmDecisionStrategy:
                 ),
             )
             cards.append(self._build_strategic_card(role=role, payload=payload))
+            self._emit_progress(
+                progress_callback,
+                role_id=role.value,
+                role_name=role.display_name,
+                status="completed",
+            )
             if role is StrategicRole.STRATEGY_SYNTHESIZER:
                 strategic_intent = self._build_strategic_intent_payload(
                     payload,
@@ -388,6 +470,24 @@ class LlmDecisionStrategy:
                     tuple(cards),
                 )
         raise DecisionError("strategic synthesizer did not produce a strategic intent")
+
+    @staticmethod
+    def _emit_progress(
+        progress_callback: DecisionProgressCallback | None,
+        *,
+        role_id: str,
+        role_name: str,
+        status: str,
+    ) -> None:
+        if progress_callback is None:
+            return
+        progress_callback(
+            {
+                "role_id": role_id,
+                "role_name": role_name,
+                "status": status,
+            }
+        )
 
     def _build_brief_prompt(
         self,
@@ -455,6 +555,21 @@ class LlmDecisionStrategy:
                 [card.model_dump(mode="json") for card in cards],
                 indent=2,
             ),
+            (
+                "Module output contract:\n"
+                "- Emit `modules` as stable `snake_case` identifiers only.\n"
+                "- Prefer module names already grounded in the raw request, mission brief, or "
+                "viewpoint evidence.\n"
+                "- Keep product modules tied to named user-facing surfaces in the approved "
+                "slice.\n"
+                "- Do not elevate internal control or approval infrastructure such as "
+                "`gates` or `governance` into product scope unless the request explicitly "
+                "names them as deliverable surfaces.\n"
+                "- If a scope naturally spans multiple concerns, output multiple adjacent "
+                "modules instead of one omnibus label.\n"
+                "- Do not invent speculative top-level package names that bundle several nouns "
+                "into a new surface."
+            ),
             self._render_revision_section(revision_comments),
             "Choose one winning option and return one JSON object only.",
         )
@@ -488,7 +603,20 @@ class LlmDecisionStrategy:
         *,
         extra_instruction: str,
     ) -> str:
-        return f"{contract.system_prompt_template} {extra_instruction}"
+        return " ".join(
+            (
+                contract.system_prompt_template,
+                (
+                    "Output discipline: every scalar field must be one plain natural-language "
+                    "string. Do not return Python list literals, JSON arrays inside strings, "
+                    "pseudo-JSON prose, or double-escaped newline blobs. Only fields that are "
+                    "explicitly defined as arrays may be arrays. `response_markdown` must be "
+                    "one markdown string with real newlines, never an array of lines. Deduplicate "
+                    "risks and keep only the highest-signal 3-5 items."
+                ),
+                extra_instruction,
+            )
+        )
 
     def _build_strategic_system_prompt(
         self,
@@ -496,7 +624,20 @@ class LlmDecisionStrategy:
         *,
         extra_instruction: str,
     ) -> str:
-        return f"{contract.system_prompt_template} {extra_instruction}"
+        return " ".join(
+            (
+                contract.system_prompt_template,
+                (
+                    "Output discipline: every scalar field must be one plain natural-language "
+                    "string. Do not return Python list literals, JSON arrays inside strings, "
+                    "pseudo-JSON prose, or double-escaped newline blobs. Only fields that are "
+                    "explicitly defined as arrays may be arrays. `response_markdown` must be "
+                    "one markdown string with real newlines, never an array of lines. Deduplicate "
+                    "risks and keep only the highest-signal 3-5 items."
+                ),
+                extra_instruction,
+            )
+        )
 
     def _generate_payload(
         self,
@@ -655,9 +796,9 @@ class LlmDecisionStrategy:
         implementation_path = self._coerce_sequence(payload.get("implementation_path"))
         critical_analysis = self._optional_text(payload.get("critical_analysis"))
         convergence_advice = self._optional_text(payload.get("convergence_advice"))
-        response_markdown = self._optional_text(payload.get("response_markdown"))
+        response_markdown = self._coerce_markdown_text(payload.get("response_markdown"))
         evidence = self._coerce_sequence(payload.get("evidence"))
-        risks = self._coerce_sequence(payload.get("risks"))
+        risks = self._coerce_sequence(payload.get("risks"), limit=5)
         if response_markdown is None:
             response_markdown = self._render_viewpoint_markdown(
                 role=role,
@@ -703,9 +844,9 @@ class LlmDecisionStrategy:
         implementation_path = self._coerce_sequence(payload.get("implementation_path"))
         critical_analysis = self._optional_text(payload.get("critical_analysis"))
         convergence_advice = self._optional_text(payload.get("convergence_advice"))
-        response_markdown = self._optional_text(payload.get("response_markdown"))
+        response_markdown = self._coerce_markdown_text(payload.get("response_markdown"))
         evidence = self._coerce_sequence(payload.get("evidence"))
-        risks = self._coerce_sequence(payload.get("risks"))
+        risks = self._coerce_sequence(payload.get("risks"), limit=5)
         if response_markdown is None:
             response_markdown = self._render_strategic_markdown(
                 role=role,
@@ -777,8 +918,10 @@ class LlmDecisionStrategy:
         return {
             "recommended_option": self._require_text(payload, "recommended_option"),
             "rationale": self._require_text(payload, "rationale"),
-            "risks": self._coerce_sequence(payload.get("risks")),
-            "modules": self._coerce_sequence(payload.get("modules")),
+            "risks": self._coerce_sequence(payload.get("risks"), limit=5),
+            "modules": self._normalize_product_modules(
+                self._coerce_sequence(payload.get("modules"))
+            ),
             "rejected_options": self._coerce_sequence(payload.get("rejected_options")),
         }
 
@@ -813,21 +956,42 @@ class LlmDecisionStrategy:
         parsed_sequence = self._parse_stringified_sequence(normalized)
         if parsed_sequence:
             return "; ".join(parsed_sequence)
+        normalized = self._normalize_scalar_text(normalized)
         return normalized or None
 
-    def _coerce_sequence(self, value: object) -> tuple[str, ...]:
+    def _coerce_markdown_text(self, value: object) -> str | None:
+        if value is None:
+            return None
+        if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+            parts = self._normalize_sequence_items(value)
+            return "\n".join(parts) if parts else None
+        if not isinstance(value, str):
+            value = str(value)
+        normalized = value.strip()
+        parsed_sequence = self._parse_stringified_sequence(normalized)
+        if parsed_sequence:
+            normalized = "\n".join(parsed_sequence)
+        normalized = self._strip_markdown_fences(self._normalize_multiline_text(normalized))
+        return normalized or None
+
+    def _coerce_sequence(
+        self,
+        value: object,
+        *,
+        limit: int | None = None,
+    ) -> tuple[str, ...]:
         if value is None:
             return ()
         if isinstance(value, str):
             parsed_sequence = self._parse_stringified_sequence(value)
             if parsed_sequence:
-                return parsed_sequence
+                return self._dedupe_items(parsed_sequence, limit=limit)
             lines = [item.strip(" -") for item in value.splitlines()]
-            return tuple(item for item in lines if item)
+            return self._dedupe_items(tuple(item for item in lines if item), limit=limit)
         if isinstance(value, Sequence) and not isinstance(value, bytes | bytearray):
-            return self._normalize_sequence_items(value)
+            return self._dedupe_items(self._normalize_sequence_items(value), limit=limit)
         text = self._optional_text(value)
-        return (text,) if text is not None else ()
+        return self._dedupe_items((text,) if text is not None else (), limit=limit)
 
     def _normalize_sequence_items(self, value: Sequence[object]) -> tuple[str, ...]:
         normalized: list[str] = []
@@ -843,7 +1007,7 @@ class LlmDecisionStrategy:
             text = self._optional_text(item)
             if text is not None:
                 normalized.append(text)
-        return tuple(normalized)
+        return self._dedupe_items(tuple(normalized))
 
     def _parse_stringified_sequence(self, value: str) -> tuple[str, ...] | None:
         normalized = value.strip()
@@ -870,7 +1034,69 @@ class LlmDecisionStrategy:
         if value is None:
             return None
         text = value if isinstance(value, str) else str(value)
-        normalized = text.strip()
+        normalized = self._normalize_scalar_text(text.strip())
+        return normalized or None
+
+    def _normalize_scalar_text(self, value: str) -> str:
+        if not value:
+            return ""
+        normalized = value.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", " ")
+        if "\n" in normalized:
+            normalized = " ".join(
+                segment.strip() for segment in normalized.splitlines() if segment.strip()
+            )
+        return " ".join(normalized.split())
+
+    def _normalize_multiline_text(self, value: str) -> str:
+        if not value:
+            return ""
+        normalized = value.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", " ")
+        lines = [line.rstrip() for line in normalized.splitlines()]
+        return "\n".join(line for line in lines if line.strip()).strip()
+
+    def _strip_markdown_fences(self, value: str) -> str:
+        normalized = value.strip()
+        if normalized.startswith("```") and normalized.endswith("```"):
+            inner = normalized.split("\n", 1)
+            if len(inner) == 2:
+                normalized = inner[1]
+            if normalized.endswith("```"):
+                normalized = normalized[: -len("```")]
+        return normalized.strip()
+
+    def _dedupe_items(
+        self,
+        items: Sequence[str],
+        *,
+        limit: int | None = None,
+    ) -> tuple[str, ...]:
+        deduped = tuple(dict.fromkeys(item.strip() for item in items if item and item.strip()))
+        if limit is None:
+            return deduped
+        return deduped[:limit]
+
+    def _normalize_product_modules(
+        self,
+        modules: Sequence[str],
+    ) -> tuple[str, ...]:
+        normalized_modules = tuple(
+            module_name
+            for module in modules
+            if (module_name := self._normalize_module_name(module)) is not None
+        )
+        filtered_modules = tuple(
+            module_name
+            for module_name in normalized_modules
+            if not any(
+                fragment in module_name
+                for fragment in _ARCHITECTURE_ONLY_PRODUCT_MODULE_FRAGMENTS
+            )
+        )
+        return filtered_modules or normalized_modules
+
+    def _normalize_module_name(self, value: str) -> str | None:
+        normalized = re.sub(r"[^a-z0-9_]+", "_", value.strip().lower().replace("-", "_"))
+        normalized = re.sub(r"_+", "_", normalized).strip("_")
         return normalized or None
 
     def _normalize_revision_comments(self, revision_comments: tuple[str, ...]) -> tuple[str, ...]:

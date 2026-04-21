@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
-from test_app import FakeMissionService, FakeRuntime
 
 from codemesh.api import create_app
+from tests.api.test_app import FakeMissionService, FakeRuntime
 
 
 def test_operations_endpoint_supports_filters() -> None:
@@ -168,4 +168,3 @@ def test_proposal_decision_endpoint_rejects_revise_action() -> None:
     )
 
     assert response.status_code == 422
-

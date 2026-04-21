@@ -1,5 +1,23 @@
 # PROCESS
 
+## 本轮推进：repository QA 改成 touched-scope fail，baseline debt pass-with-note（2026-04-21）
+
+- `RepositoryCheckService.check_unique_test_basenames(...)` 现在区分两类重复：
+  - touched scope 里的重复：`FAIL`
+  - touched scope 之外的旧重复：`PASS`，但会明确标注 baseline debt note
+- 这一步修的是门禁真相源，不是测试口径装饰。
+- 旧行为会让：
+  - `tests/app/test_app.py`
+  - `tests/api/test_app.py`
+  这类历史重复在任何 mission 里都变成硬阻断，哪怕本轮根本没碰这些文件。
+- 新行为把仓库债务和本轮责任切开了，QA 终于开始围绕“这轮交付是否越界/退化”判断，而不是永远卡在历史遗留问题上。
+
+### 测试结果
+
+- `UV_CACHE_DIR=/tmp/uv-cache uv run --project /Users/zhaoxiang/工作/Play/CodeMesh --extra dev python -m pytest -q tests/qa/test_repository_checks.py tests/qa/test_qa_service.py`
+- `UV_CACHE_DIR=/tmp/uv-cache uv run --project /Users/zhaoxiang/工作/Play/CodeMesh --extra dev ruff check src/codemesh/qa/repository_checks.py tests/qa/test_repository_checks.py`
+- 结果：通过
+
 ## 本轮推进：原子执行必须留下 PROCESS.md 闭环证据（2026-04-19）
 
 - `QAService.evaluate_execution(...)` 现在新增 `process_doc_updated` 检查。

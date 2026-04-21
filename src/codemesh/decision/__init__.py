@@ -14,6 +14,7 @@ from codemesh.decision.models import (
     StrategicPromptContractRole,
     StrategicRole,
     StrategicViewpointCard,
+    UserStory,
     ViewpointCard,
     ViewpointRole,
 )
@@ -38,6 +39,7 @@ __all__ = [
     "StrategicPromptContractRole",
     "StrategicRole",
     "StrategicViewpointCard",
+    "UserStory",
     "ViewpointCard",
     "ViewpointRole",
 ]

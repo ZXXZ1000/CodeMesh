@@ -14,8 +14,10 @@ def test_run_doctor_reports_healthy_environment() -> None:
         command: Sequence[str],
         *,
         timeout: float | None = None,
+        env=None,
+        cwd=None,
     ) -> subprocess.CompletedProcess[str]:
-        del timeout
+        del timeout, env, cwd
         normalized_command = tuple(command)
         responses = {
             ("which", "codex"): subprocess.CompletedProcess(
@@ -30,7 +32,17 @@ def test_run_doctor_reports_healthy_environment() -> None:
                 stdout="codex 0.117.0\n",
                 stderr="",
             ),
-            ("codex", "exec", "echo test"): subprocess.CompletedProcess(
+            (
+                "codex",
+                "exec",
+                "--model",
+                "gpt-5.4",
+                "--ephemeral",
+                "--skip-git-repo-check",
+                "--color",
+                "never",
+                "Print ok and exit",
+            ): subprocess.CompletedProcess(
                 normalized_command,
                 0,
                 stdout="test\n",
@@ -58,8 +70,10 @@ def test_run_doctor_reports_missing_model_and_exec_failure() -> None:
         command: Sequence[str],
         *,
         timeout: float | None = None,
+        env=None,
+        cwd=None,
     ) -> subprocess.CompletedProcess[str]:
-        del timeout
+        del timeout, env, cwd
         normalized_command = tuple(command)
         responses = {
             ("which", "codex"): subprocess.CompletedProcess(
@@ -74,7 +88,17 @@ def test_run_doctor_reports_missing_model_and_exec_failure() -> None:
                 stdout="0.118.0\n",
                 stderr="",
             ),
-            ("codex", "exec", "echo test"): subprocess.CompletedProcess(
+            (
+                "codex",
+                "exec",
+                "--model",
+                "gpt-5.4",
+                "--ephemeral",
+                "--skip-git-repo-check",
+                "--color",
+                "never",
+                "Print ok and exit",
+            ): subprocess.CompletedProcess(
                 normalized_command,
                 1,
                 stdout="",
@@ -124,7 +148,10 @@ def test_cli_doctor_command_renders_report_and_returns_failure_code(
                     label="Codex CLI 测试",
                     status="fail",
                     detail="失败（authentication failed）",
-                    suggestion="请执行 `codex exec \"echo test\"` 检查认证。",
+                    suggestion=(
+                        "请执行 `CODEX_HOME=/tmp/codemesh-codex-home "
+                        "codex exec --ephemeral \"echo test\"` 检查认证。"
+                    ),
                 ),
             ),
             codex_path="/usr/local/bin/codex",

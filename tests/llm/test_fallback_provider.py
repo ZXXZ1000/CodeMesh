@@ -169,3 +169,29 @@ def test_build_default_provider_chain_skips_missing_api_keys(
     assert chain.provider_names == ("codex",)
     assert "skipping gemini fallback" in caplog.text
     assert "skipping anthropic fallback" in caplog.text
+
+
+def test_build_default_provider_chain_respects_timeout_overrides() -> None:
+    chain = build_default_provider_chain(
+        environ={
+            fallback_module.ENV_LLM_TIMEOUT_SECONDS: "600",
+            fallback_module.ENV_CODEX_TIMEOUT_SECONDS: "900",
+        }
+    )
+
+    codex_entry = chain._providers[0]
+    assert codex_entry.name == "codex"
+    assert codex_entry.provider._config.timeout == 900
+
+
+def test_build_default_provider_chain_ignores_invalid_timeout_override(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level("WARNING"):
+        chain = build_default_provider_chain(
+            environ={fallback_module.ENV_CODEX_TIMEOUT_SECONDS: "not-a-number"}
+        )
+
+    codex_entry = chain._providers[0]
+    assert codex_entry.provider._config.timeout == 300
+    assert "ignoring non-integer LLM timeout override" in caplog.text

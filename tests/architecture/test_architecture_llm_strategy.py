@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator, Sequence
 import pytest
 
 from codemesh.architecture import (
+    ArchitectureApprovalVerdict,
     ArchitectureError,
     ArchitectureRole,
     LlmArchitectureStrategy,
@@ -127,6 +128,7 @@ def test_build_bundle_executes_all_six_architecture_roles() -> None:
                     "recommendation": (
                         "Approve only if module graph and interfaces stay inside scope."
                     ),
+                    "approval_verdict": "approve",
                     "evidence": ["prior cards", "architecture document"],
                     "risks": ["approval ambiguity"],
                 }
@@ -158,12 +160,14 @@ def test_build_bundle_executes_all_six_architecture_roles() -> None:
     assert bundle.architecture_document.recommended_modules == ("app", "api")
     assert bundle.cards[0].response_markdown is not None
     assert "## Recommendation" in bundle.cards[0].response_markdown
+    assert bundle.cards[-1].approval_verdict is ArchitectureApprovalVerdict.APPROVE
     integrator_prompt, integrator_system_prompt = provider.calls[-1]
     assert "Prior architecture cards:" in integrator_prompt
     assert "latest note" in integrator_prompt
     assert "Deterministic architecture document:" in integrator_prompt
     assert integrator_system_prompt is not None
     assert "You are the architecture_integrator." in integrator_system_prompt
+    assert "approval_verdict" in integrator_system_prompt
 
 
 def test_collect_viewpoints_uses_deterministic_architecture_document_as_context() -> None:
@@ -261,6 +265,124 @@ def test_collect_viewpoints_normalizes_stringified_list_fields() -> None:
     assert cards[0].recommendation == "Reuse only if the module boundary survives"
     assert cards[0].evidence == ("approved modules", "revision comments")
     assert cards[0].risks == ("license review", "maturity uncertainty")
+
+
+def test_collect_viewpoints_normalizes_integrator_verdict_and_markdown() -> None:
+    provider = FakeProvider(
+        [
+            json.dumps(
+                {
+                    "summary": f"s{index}",
+                    "recommendation": f"r{index}",
+                    "evidence": [f"e{index}"],
+                    "risks": [f"k{index}"],
+                }
+            )
+            for index in range(1, 7)
+        ]
+        + [
+            json.dumps(
+                {
+                    "summary": "Current architecture is not ready.",
+                    "recommendation": "Revise the module graph before freeze.",
+                    "approval_verdict": "revise",
+                    "blocking_items": ["Split coarse modules", "Freeze direct traceability"],
+                    "must_fix_before_freeze": "['replace compiler jargon', 'dedupe risks']",
+                    "response_markdown": [
+                        "# Architecture Integrator",
+                        "",
+                        "## Approval Verdict",
+                        "revise",
+                    ],
+                    "evidence": ["prior cards"],
+                    "risks": ["approval ambiguity", "approval ambiguity"],
+                }
+            )
+        ]
+    )
+    strategy = LlmArchitectureStrategy(provider, planning_service=PlanningService())
+    product_document, brief, option_memo = _build_inputs()
+    architecture_document = PlanningService().build_architecture_document(
+        product_document=product_document,
+        mission_brief=brief,
+        option_memo=option_memo,
+        modules=("app", "api"),
+    )
+
+    cards = strategy.collect_viewpoints(
+        product_document=product_document,
+        mission_brief=brief,
+        option_memo=option_memo,
+        architecture_document=architecture_document,
+    )
+
+    integrator = cards[-1]
+    assert integrator.approval_verdict is ArchitectureApprovalVerdict.REVISE
+    assert integrator.blocking_items == ("Split coarse modules", "Freeze direct traceability")
+    assert integrator.must_fix_before_freeze == ("replace compiler jargon", "dedupe risks")
+    assert integrator.risks == ("approval ambiguity",)
+    assert integrator.response_markdown == "# Architecture Integrator\n## Approval Verdict\nrevise"
+
+
+def test_collect_viewpoints_infers_integrator_approval_from_markdown_and_none_strings() -> None:
+    provider = FakeProvider(
+        [
+            json.dumps(
+                {
+                    "summary": f"s{index}",
+                    "recommendation": f"r{index}",
+                    "evidence": [f"e{index}"],
+                    "risks": [f"k{index}"],
+                }
+            )
+            for index in range(1, 7)
+        ]
+        + [
+            json.dumps(
+                {
+                    "summary": "Single-module notebrief remains the frozen compatibility boundary.",
+                    "recommendation": (
+                        "Approve the frozen notebrief slice as the smallest complete "
+                        "compatibility change."
+                    ),
+                    "blocking_items": (
+                        "None. The revision comments are already satisfied by making "
+                        "docs ownership explicit."
+                    ),
+                    "must_fix_before_freeze": "None. The freeze conditions are already met.",
+                    "response_markdown": (
+                        "Approved.\n"
+                        "The notebrief boundary explicitly owns code, tests, docs, and "
+                        "shipped examples.\n"
+                        "No blocking items remain."
+                    ),
+                    "evidence": ["role cards"],
+                    "risks": ["legacy behavior regression", "legacy behavior regression"],
+                }
+            )
+        ]
+    )
+    strategy = LlmArchitectureStrategy(provider, planning_service=PlanningService())
+    product_document, brief, option_memo = _build_inputs()
+    architecture_document = PlanningService().build_architecture_document(
+        product_document=product_document,
+        mission_brief=brief,
+        option_memo=option_memo,
+        modules=("app", "api"),
+    )
+
+    cards = strategy.collect_viewpoints(
+        product_document=product_document,
+        mission_brief=brief,
+        option_memo=option_memo,
+        architecture_document=architecture_document,
+    )
+
+    integrator = cards[-1]
+    assert integrator.approval_verdict is ArchitectureApprovalVerdict.APPROVE
+    assert integrator.blocking_items == ()
+    assert integrator.must_fix_before_freeze == ()
+    assert integrator.risks == ("legacy behavior regression",)
 
 
 def test_strategy_wraps_provider_failure_in_architecture_error() -> None:

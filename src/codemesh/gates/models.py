@@ -22,7 +22,7 @@ from codemesh.governance.models import (
     GovernanceProposal,
     GovernanceSummary,
 )
-from codemesh.planning.models import ArchitectureDocument
+from codemesh.planning.models import ArchitectureDocument, ProductExecutionMapping
 from codemesh.qa.models import AcceptanceSummary
 from codemesh.shared import StrictModel, utc_now
 
@@ -157,6 +157,7 @@ class GateBReviewPackage(StrictModel):
     product_document: ProductDocument
     oss_leverage_memo: OssLeverageMemo | None = None
     architecture_document: ArchitectureDocument
+    product_execution_mapping: ProductExecutionMapping
     brief: MissionBrief
     option_memo: OptionMemo
     goal_brief_preview: GoalBrief

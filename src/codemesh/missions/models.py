@@ -60,12 +60,14 @@ class MissionArtifactRefs(StrictModel):
     mission_brief_id: str | None = None
     product_document_id: str | None = None
     architecture_document_id: str | None = None
+    product_execution_mapping_id: str | None = None
     architecture_viewpoint_cards_id: str | None = None
     oss_leverage_memo_id: str | None = None
     goal_brief_id: str | None = None
     viewpoint_cards_id: str | None = None
     option_memo_id: str | None = None
     gate_a_markdown_id: str | None = None
+    gate_a_markdown_audit_id: str | None = None
     task_tree_id: str | None = None
     task_contract_ids: tuple[str, ...] = ()
     execution_report_ids: tuple[str, ...] = ()
@@ -74,6 +76,7 @@ class MissionArtifactRefs(StrictModel):
     module_delivery_bundle_ids: tuple[str, ...] = ()
     repository_qa_report_id: str | None = None
     gate_b_markdown_id: str | None = None
+    gate_b_markdown_audit_id: str | None = None
 
 
 class TaskInterventionRecord(StrictModel):

@@ -1,5 +1,84 @@
 # PROCESS
 
+## 本轮推进：Gate A prompt 输出纪律与产品词表硬化（2026-04-21）
+
+### 本轮完成内容
+
+- 收紧 `Strategic Owner / User-Value Interpreter / Constraint Analyst / Strategy Synthesizer` 的 system prompt：
+  - 标量字段必须是自然语言字符串
+  - `response_markdown` 必须是真正的 markdown 字符串
+  - 不再允许把字符串化列表、伪 JSON、转义换行混进战略工件
+- 收紧 `JTBD Analyst / UX-Flow Designer / Business-Risk Analyst`：
+  - JTBD 必须显式给出 `When ... I want ... so I can ...` 形式的 job story
+  - UX flow 必须保持 5-7 个用户可观察步骤，并禁止 markdown 行数组
+  - 风险输出只保留最高信号的 3-5 条
+- `Product Integrator` 新增硬规则：
+  - Gate A 的 `modules` 只能代表批准后的产品 surface
+  - `registry / contract / selector / tests / docs / sync / mapping` 这类架构/交付词，不再直接落进 `option_memo.modules`
+- `LlmDecisionStrategy` 新增输出归一化：
+  - 标量文本会清洗字面 `\\n`
+  - markdown 字段会把数组或转义文本还原成正常 markdown
+  - 风险会去重
+  - 产品模块会过滤显然属于架构机制而非产品 surface 的标签
+
+### 测试结果
+
+- 待本轮统一验证。
+
+## 本轮推进：Gate A 抬到产品叙事与用户故事收敛（2026-04-21）
+
+### 本轮完成内容
+
+- `ProductDocument` 不再只是 scope/risk/deliverable 摘要，现已正式带上：
+  - `product_narrative`
+  - `user_stories`
+- `ProductDocument.from_decision(...)` 会稳定合成三类故事：
+  - primary value story
+  - operator flow story
+  - approval story
+- `Product Strategist / JTBD Analyst / UX-Flow Designer / Product Integrator` 的 prompt contract 已进一步收紧：
+  - 不准只写功能清单
+  - 必须把用户触发、动机、结果和完整产品故事写明
+  - 让 Gate A 审批对象更接近真正的产品 brief，而不是“可读性稍好的任务描述”
+
+### 测试结果
+
+- `UV_CACHE_DIR=/tmp/uv-cache uv run --project /Users/zhaoxiang/工作/Play/CodeMesh --extra dev python -m pytest -q tests/decision/test_decision_service.py tests/decision/test_llm_strategy.py`
+- `UV_CACHE_DIR=/tmp/uv-cache uv run --project /Users/zhaoxiang/工作/Play/CodeMesh --extra dev ruff check src/codemesh/decision tests/decision/test_decision_service.py tests/decision/test_llm_strategy.py`
+- 结果：通过
+
+## 本轮推进：Gate A 产品模块只允许用户可感知 surface（2026-04-20）
+
+### 本轮完成内容
+
+- `Product Integrator` 的 system prompt 和 decider prompt 都补上了硬约束：
+  - 产品模块必须优先绑定到用户请求里明确点名的 surface
+  - 不得把 `gates / governance` 这类内部控制层冒充成产品层
+  - 不得把 `completion_termination_semantics` 这类说明性概念词直接当模块名
+- 这轮修改的目标不是“把文案写得更保守”，而是把 Gate A 的 scope 收敛回真正可审批的产品面。
+
+### 测试结果
+
+- `uv run pytest tests/decision/test_llm_strategy.py tests/missions/test_mission_control.py`
+- `uv run ruff check src/codemesh/decision/service.py src/codemesh/decision/llm_strategy.py tests/decision/test_llm_strategy.py tests/missions/test_mission_control.py`
+- 结果：通过
+
+## 本轮推进：GoalBrief 显式挂上产品到执行 traceability（2026-04-19）
+
+### 本轮完成内容
+
+- `GoalBrief` 新增正式字段：
+  - `approved_product_modules`
+  - `execution_modules`
+  - `module_traceability`
+  - `product_execution_mapping_ref`
+- 这让 Gate B approve 之后的执行锚点，能够直接回链到正式 `ProductExecutionMapping`，而不是只保留一份“可读但不可核验”的摘要。
+
+### 测试结果
+
+- 由 `tests/missions/test_mission_control.py`、`tests/missions/test_orchestrator.py`、`tests/planning/test_planning_service.py` 联合覆盖
+- 结果：本轮回归验证
+
 ## 本轮推进：LLM 文本归一化补强，拦住字符串化列表污染（2026-04-19）
 
 ### 本轮完成内容

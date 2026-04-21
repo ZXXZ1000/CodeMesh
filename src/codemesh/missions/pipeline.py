@@ -243,7 +243,10 @@ class MissionPipelineService:
         qa_report = self._qa_service.evaluate_execution(task_contract, execution_report)
         acceptance_summary = self._qa_service.summarize_acceptance(qa_report)
         mission = self._store_raw_artifact(mission, "qa_report", "qa", qa_report)
-        repository_report = self._evaluate_repository_quality((task_contract,))
+        repository_report = self._evaluate_repository_quality(
+            (task_contract,),
+            execution_reports=(execution_report,),
+        )
         mission = self._store_raw_artifact(
             mission,
             "repository_qa_report",
@@ -306,6 +309,8 @@ class MissionPipelineService:
     def _evaluate_repository_quality(
         self,
         contracts: tuple[TaskContract, ...],
+        *,
+        execution_reports: tuple[ExecutionReport, ...] | None = None,
     ) -> RepositoryQAReport:
         python_files = self._collect_scoped_python_files(contracts)
         if not python_files:
@@ -327,11 +332,16 @@ class MissionPipelineService:
         )
         init_files = tuple(path for path in python_files if path.name == "__init__.py")
         try:
+            touched_python_files = self._collect_touched_python_files(
+                python_files=python_files,
+                execution_reports=execution_reports,
+            )
             return self._qa_service.evaluate_repository(
                 test_files=test_files,
                 python_files=python_files,
                 init_files=init_files,
                 config=self._repository_check_config,
+                touched_python_files=touched_python_files,
             )
         except QAError as exc:
             return RepositoryQAReport(
@@ -345,6 +355,34 @@ class MissionPipelineService:
                     ),
                 ),
             )
+
+    def _collect_touched_python_files(
+        self,
+        *,
+        python_files: tuple[Path, ...],
+        execution_reports: tuple[ExecutionReport, ...] | None,
+    ) -> tuple[Path, ...] | None:
+        if execution_reports is None:
+            return None
+        python_files_by_relative_path = {
+            path.relative_to(self._project_root).as_posix(): path
+            for path in python_files
+            if path.is_file() and path.suffix == ".py"
+        }
+        touched_paths: list[Path] = []
+        for report in execution_reports:
+            for raw_path in (
+                *report.patch_changed_files,
+                *report.changed_files,
+                *report.docs_updated,
+            ):
+                normalized = raw_path.strip().rstrip("/")
+                if not normalized.endswith(".py"):
+                    continue
+                path = python_files_by_relative_path.get(normalized)
+                if path is not None:
+                    touched_paths.append(path)
+        return tuple(dict.fromkeys(touched_paths))
 
     def _is_repository_file(self, path: Path) -> bool:
         ignored_names = {

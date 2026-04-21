@@ -21,6 +21,7 @@ from codemesh.execution.service import (
     StubExecutor,
     UnavailableExecutor,
     build_execution_request,
+    infer_execution_mode,
 )
 from codemesh.execution.workspace import (
     IGNORED_WORKSPACE_NAMES,
@@ -81,6 +82,7 @@ __all__ = [
     "StubExecutor",
     "UnavailableExecutor",
     "build_execution_request",
+    "infer_execution_mode",
     "is_git_repository",
     "mark_task_workspace_merge_blocked",
     "prepare_task_workspace",

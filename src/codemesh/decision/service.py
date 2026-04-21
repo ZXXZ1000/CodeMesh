@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
 from typing import Protocol
 
 from codemesh.artifacts import CodingProfile
@@ -35,6 +36,8 @@ DEFAULT_CODEX_MODEL = "gpt-5.4"
 FALLBACK_CONSTRAINT = "llm_decision_fallback"
 logger = logging.getLogger(__name__)
 
+DecisionProgressCallback = Callable[[dict[str, str]], None]
+
 
 class DecisionStrategy(Protocol):
     def build_bundle(
@@ -42,6 +45,7 @@ class DecisionStrategy(Protocol):
         raw_request: str,
         coding_profile: CodingProfile | None = None,
         revision_comments: tuple[str, ...] = (),
+        progress_callback: DecisionProgressCallback | None = None,
     ) -> DecisionBundle:
         ...
 
@@ -62,7 +66,16 @@ class _RuleDecisionStrategy:
         raw_request: str,
         coding_profile: CodingProfile | None = None,
         revision_comments: tuple[str, ...] = (),
+        progress_callback: DecisionProgressCallback | None = None,
     ) -> DecisionBundle:
+        if progress_callback is not None:
+            progress_callback(
+                {
+                    "role_id": "decision_rule_bundle",
+                    "role_name": "Decision Rule Bundle",
+                    "status": "started",
+                }
+            )
         return self._service._build_rule_bundle(
             raw_request,
             coding_profile=coding_profile,
@@ -122,8 +135,10 @@ STRATEGIC_PROMPT_CONTRACTS: tuple[StrategicPromptContract, ...] = (
             "and human revise comments. You must not choose architecture, modules, or "
             "implementation tools. Return summary, position, proposal, implementation_path, "
             "critical_analysis, convergence_advice, recommendation, evidence, risks, and "
-            "response_markdown. IMPORTANT: Always respond in the same language as the "
-            "user's raw request."
+            "response_markdown. Make the mission intent answer why this work must exist now, "
+            "and make the proposal state what breaks if the mission stays unresolved. "
+            "Keep the whole response at the strategic layer only. IMPORTANT: Always respond "
+            "in the same language as the user's raw request."
         ),
         negative_example=(
             "Bad: 'We can decide the mission later once implementation starts.'",
@@ -183,8 +198,9 @@ STRATEGIC_PROMPT_CONTRACTS: tuple[StrategicPromptContract, ...] = (
             "the raw request, the Strategic Owner response, and human revise comments. "
             "Do not switch into architecture or implementation detail. Return summary, "
             "position, proposal, implementation_path, critical_analysis, convergence_advice, "
-            "recommendation, evidence, risks, and response_markdown. IMPORTANT: "
-            "Always respond in the same language as the user's raw request."
+            "recommendation, evidence, risks, and response_markdown. Make the value promise "
+            "explicit in one clear sentence before any supporting detail. IMPORTANT: Always "
+            "respond in the same language as the user's raw request."
         ),
         negative_example=(
             "Bad: 'Users will probably like more features, so keep the value broad.'",
@@ -246,8 +262,9 @@ STRATEGIC_PROMPT_CONTRACTS: tuple[StrategicPromptContract, ...] = (
             "Owner response, the User-Value Interpreter response, and human revise comments. "
             "Do not propose implementation details or widen scope. Return summary, position, "
             "proposal, implementation_path, critical_analysis, convergence_advice, "
-            "recommendation, evidence, risks, and response_markdown. IMPORTANT: "
-            "Always respond in the same language as the user's raw request."
+            "recommendation, evidence, risks, and response_markdown. Keep hard constraints, "
+            "non-goals, and residual risks distinct instead of blending them together. "
+            "IMPORTANT: Always respond in the same language as the user's raw request."
         ),
         negative_example=(
             "Bad: 'The safest plan is to leave the constraints vague and stay flexible.'",
@@ -344,7 +361,11 @@ STRATEGIC_PROMPT_CONTRACTS: tuple[StrategicPromptContract, ...] = (
             "position, proposal, implementation_path, critical_analysis, convergence_advice, "
             "recommendation, goal, mission_intent, target_users, user_value, success_criteria, "
             "risk_budget, non_goals, hard_constraints, evidence, risks, and response_markdown. "
-            "IMPORTANT: Always respond in the same language as the user's raw request."
+            "Scalar fields such as summary, position, proposal, recommendation, goal, "
+            "mission_intent, and user_value must each be one natural-language string, not a "
+            "list or escaped JSON blob. `response_markdown` must be one normal markdown string "
+            "with real newlines. IMPORTANT: Always respond in the same language as the user's "
+            "raw request."
         ),
         negative_example=(
             "Bad: 'The strategy is to build a good product somehow and refine it later.'",
@@ -358,7 +379,7 @@ PROMPT_CONTRACTS: tuple[PromptContract, ...] = (
         role=PromptContractRole.PRODUCT_STRATEGIST,
         objective=(
             "turn the raw request into a bounded product slice with a sharp value proposition, "
-            "explicit scope edges, and approval-ready success targets"
+            "an approval-ready product narrative, explicit scope edges, and success targets"
         ),
         allowed_inputs=(
             "raw_request",
@@ -378,7 +399,9 @@ PROMPT_CONTRACTS: tuple[PromptContract, ...] = (
         required_output_schema=(
             PromptOutputField(
                 field="summary",
-                description="One-paragraph statement of the bounded product slice.",
+                description=(
+                    "One-paragraph statement of the bounded product slice and its narrative."
+                ),
             ),
             PromptOutputField(
                 field="position",
@@ -386,7 +409,10 @@ PROMPT_CONTRACTS: tuple[PromptContract, ...] = (
             ),
             PromptOutputField(
                 field="proposal",
-                description="A complete product-scope proposal with boundaries and deliverables.",
+                description=(
+                    "A complete product-scope proposal with product narrative, "
+                    "boundaries, and deliverables."
+                ),
             ),
             PromptOutputField(
                 field="implementation_path",
@@ -434,7 +460,9 @@ PROMPT_CONTRACTS: tuple[PromptContract, ...] = (
             "structured response with summary, position, proposal, implementation_path, "
             "critical_analysis, convergence_advice, recommendation, evidence, risks, and "
             "response_markdown. The markdown must read like a concise product note that a "
-            "founder can inspect directly. "
+            "founder can inspect directly, and it must make the product narrative visible "
+            "instead of hiding behind a feature list. Approve a user-facing product slice, "
+            "not an implementation component graph. "
             "IMPORTANT: Always respond in the same language as the user's raw request."
         ),
         negative_example=(
@@ -444,8 +472,8 @@ PROMPT_CONTRACTS: tuple[PromptContract, ...] = (
     PromptContract(
         role=PromptContractRole.JTBD_ANALYST,
         objective=(
-            "translate the request into jobs, triggers, motivations, and success outcomes "
-            "so the product document stays anchored to real user value"
+            "translate the request into jobs, triggers, motivations, success outcomes, and "
+            "approval-ready user stories so the product document stays anchored to real user value"
         ),
         allowed_inputs=(
             "raw_request",
@@ -462,7 +490,7 @@ PROMPT_CONTRACTS: tuple[PromptContract, ...] = (
         required_output_schema=(
             PromptOutputField(
                 field="summary",
-                description="JTBD lens on the user situation and motivation.",
+                description="JTBD lens on the user situation, motivation, and core story trigger.",
             ),
             PromptOutputField(
                 field="position",
@@ -470,7 +498,10 @@ PROMPT_CONTRACTS: tuple[PromptContract, ...] = (
             ),
             PromptOutputField(
                 field="proposal",
-                description="A complete JTBD framing for the first approved slice.",
+                description=(
+                    "A complete JTBD framing for the first approved slice, "
+                    "including the core user story."
+                ),
             ),
             PromptOutputField(
                 field="implementation_path",
@@ -508,7 +539,10 @@ PROMPT_CONTRACTS: tuple[PromptContract, ...] = (
             "comments. You must not switch into architecture or implementation detail. Return "
             "summary, position, proposal, implementation_path, critical_analysis, "
             "convergence_advice, recommendation, evidence, risks, and response_markdown. "
-            "The markdown must be readable as a product discovery note for a human reviewer. "
+            "The markdown must be readable as a product discovery note for a human reviewer, "
+            "and it must make the user trigger, motivation, and success story explicit. "
+            "Your proposal must include at least one job story in the form "
+            "'When ..., I want ..., so I can ...'. "
             "IMPORTANT: Always respond in the same language as the user's raw request."
         ),
         negative_example=(
@@ -519,7 +553,8 @@ PROMPT_CONTRACTS: tuple[PromptContract, ...] = (
         role=PromptContractRole.UX_FLOW_DESIGNER,
         objective=(
             "define the minimum end-to-end user flow and operator interaction path that must "
-            "work in the approved product slice"
+            "work in the approved product slice so the product story is complete "
+            "before architecture"
         ),
         allowed_inputs=(
             "mission_brief.goal",
@@ -544,7 +579,10 @@ PROMPT_CONTRACTS: tuple[PromptContract, ...] = (
             ),
             PromptOutputField(
                 field="proposal",
-                description="Concrete minimal user and operator flow proposal.",
+                description=(
+                    "Concrete minimal user and operator flow proposal with one "
+                    "complete product story."
+                ),
             ),
             PromptOutputField(
                 field="implementation_path",
@@ -588,7 +626,11 @@ PROMPT_CONTRACTS: tuple[PromptContract, ...] = (
             "comments. You must not drift into architecture or speculative extra surfaces. "
             "Return summary, position, proposal, implementation_path, critical_analysis, "
             "convergence_advice, recommendation, evidence, risks, and response_markdown. "
-            "The markdown must read like an interaction design note for human review. "
+            "The markdown must read like an interaction design note for human review, and it "
+            "must leave a reviewer with one complete story of how the slice is actually used. "
+            "`implementation_path` should stay within 5-7 user-observable steps, and "
+            "`response_markdown` must be one markdown string with real newlines rather than "
+            "an array of lines or escaped newline text. "
             "IMPORTANT: Always respond in the same language as the user's raw request."
         ),
         negative_example=(
@@ -678,7 +720,8 @@ PROMPT_CONTRACTS: tuple[PromptContract, ...] = (
             "into vague pessimism. Return summary, position, proposal, implementation_path, "
             "critical_analysis, convergence_advice, recommendation, evidence, risks, and "
             "response_markdown. The markdown must read like a product risk review that a "
-            "human can act on. "
+            "human can act on. Keep risks to the highest-signal 3-5 distinct approval blockers, "
+            "and phrase each one so the consequence and blocker are obvious. "
             "IMPORTANT: Always respond in the same language as the user's raw request."
         ),
         negative_example=(
@@ -692,7 +735,8 @@ PROMPT_CONTRACTS: tuple[PromptContract, ...] = (
         role=PromptContractRole.PRODUCT_INTEGRATOR,
         objective=(
             "resolve the product viewpoints into one option memo and one product document "
-            "with a chosen path, explicit rationale, and rejected alternatives"
+            "with a chosen path, explicit rationale, rejected alternatives, and "
+            "one coherent product narrative"
         ),
         allowed_inputs=(
             "mission_brief",
@@ -725,7 +769,9 @@ PROMPT_CONTRACTS: tuple[PromptContract, ...] = (
             ),
             PromptOutputField(
                 field="modules",
-                description="Ordered module set that the option touches.",
+                description=(
+                    "Ordered approved product surfaces only, using stable snake_case module ids."
+                ),
             ),
             PromptOutputField(
                 field="rejected_options",
@@ -737,7 +783,18 @@ PROMPT_CONTRACTS: tuple[PromptContract, ...] = (
             "the viewpoint evidence and human revise guidance. You may use the mission brief, "
             "product strategist, JTBD analyst, UX-flow designer, business-risk analyst outputs, "
             "and revision comments. You must produce one winner, not a tie, and you must carry "
-            "forward named modules, rationale, risks, and rejected alternatives. "
+            "forward named modules, rationale, risks, and rejected alternatives. Module output "
+            "rules are strict: emit stable `snake_case` module ids only; reuse existing surface "
+            "names already present in the request or viewpoint evidence whenever possible; split "
+            "multi-concept scopes into adjacent modules instead of inventing omnibus labels; do "
+            "not create speculative top-level package names just to summarize a sentence; keep "
+            "the module list limited to product-facing or explicitly requested user-visible "
+            "surfaces, and do not promote internal control or approval infrastructure such as "
+            "`gates` or `governance` into product scope unless the request explicitly names "
+            "them as deliverable surfaces. Do not turn product approval vocabulary into "
+            "architecture decomposition vocabulary. If you notice implementation responsibilities "
+            "such as registry, contract, selector, tests, docs, sync, or mapping concerns, keep "
+            "them inside the rationale as architecture hints and do not emit them as modules. "
             "IMPORTANT: Always respond in the same language as the user's raw request."
         ),
         negative_example=(
@@ -1358,20 +1415,39 @@ class DecisionService:
         raw_request: str,
         coding_profile: CodingProfile | None = None,
         revision_comments: tuple[str, ...] = (),
+        progress_callback: DecisionProgressCallback | None = None,
     ) -> DecisionBundle:
         active_strategy = self._strategy
         if active_strategy is self._rule_strategy:
-            return self._build_rule_bundle(
+            if progress_callback is not None:
+                progress_callback(
+                    {
+                        "role_id": "decision_rule_bundle",
+                        "role_name": "Decision Rule Bundle",
+                        "status": "started",
+                    }
+                )
+            bundle = self._build_rule_bundle(
                 raw_request,
                 coding_profile=coding_profile,
                 revision_comments=revision_comments,
             )
+            if progress_callback is not None:
+                progress_callback(
+                    {
+                        "role_id": "decision_rule_bundle",
+                        "role_name": "Decision Rule Bundle",
+                        "status": "completed",
+                    }
+                )
+            return bundle
 
         try:
             return active_strategy.build_bundle(
                 raw_request,
                 coding_profile=coding_profile,
                 revision_comments=revision_comments,
+                progress_callback=progress_callback,
             )
         except Exception as exc:
             if not self._allow_rule_fallback:

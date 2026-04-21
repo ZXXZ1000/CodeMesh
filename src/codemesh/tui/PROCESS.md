@@ -1,5 +1,40 @@
 # PROCESS
 
+## 2026-04-21（Mission Control TUI 重构）
+
+- 把原来的 `sidebar + main panel + actions + command output` 命令检视台，收成了更接近产品面板的 Mission Control 仪表盘。
+- Presenter 现在除了保留旧的 `main_title/main_text/actions_text` 命令语义，还会额外生成 `dashboard` 结构化状态，供 Textual 直接渲染：
+  - mission header / metrics
+  - pipeline rail
+  - current stage summary
+  - primary artifact preview
+  - goal brief / task tree
+  - timeline / evidence / blockers / next action / system status
+- 默认主读面不再优先落在 `gate_packet`，而是按阶段切到更接近用户心智的主工件：
+  - Gate A -> `product-document`
+  - Gate B -> `architecture-document`
+  - Gate C -> pending proposal
+- Textual app 新增 mission 事件 live refresh：后台 worker 通过 `subscribe_events(mission_id)` 监听 mission event，收到事件后自动刷新 timeline、状态和证据区。
+- 为了不破坏现有命令流，命令栏、按钮映射、`inspect`/`approve`/`watch`/`recover-workspace` 等交互全部保留，只是界面不再以原始 inspect 输出为唯一中心。
+- 新增回归：
+  - presenter dashboard summary
+  - presenter live event subscription
+  - Textual dashboard mount smoke
+
+## Verification
+
+- `uv run ruff check src/codemesh/tui tests/tui`
+- `uv run pytest tests/tui -q`
+
+## 2026-04-21（Gate Markdown audit inspect 读面）
+
+- Presenter inspect 新增 `gate-markdown-audit`，主面板现在可以直接读取当前 Gate 的审计版 Markdown。
+- 这次没有改默认主面板路由，只是把已有的审计工件接到正式 TUI 读面上，方便对比人读版和审计版。
+
+## Verification
+
+- `UV_CACHE_DIR=/tmp/codemesh-uv-cache uv run pytest tests/tui/test_presenter.py tests/api/test_shell.py`
+
 ## 2026-04-19（OrganizationBlueprint inspect 读面）
 
 - Presenter inspect 新增 `organization-blueprint`，现在可以直接在主面板查看组织树与角色合同。

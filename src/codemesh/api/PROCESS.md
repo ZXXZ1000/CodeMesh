@@ -1,5 +1,162 @@
 # PROCESS
 
+## 本轮推进：Artifact Library + Review / Strategic Validation 读面收口（2026-04-21）
+
+### 本轮完成内容
+
+- HTTP 新增前端稳定读面：
+  - `GET /api/v1/missions/{mission_id}/artifact-library`
+  - `GET /api/v1/artifacts/{artifact_id}`
+  - `GET /api/v1/artifacts/{artifact_id}/versions`
+  - `GET /api/v1/artifacts/{artifact_id}/export?format=json|markdown`
+  - `GET /api/v1/artifacts/{artifact_id}/diff`
+  - `GET /api/v1/missions/{mission_id}/reviews`
+  - `GET /api/v1/missions/{mission_id}/strategic-validation`
+- `api.schemas` 新增 artifact/review typed schema：
+  - `ArtifactLibraryResponse`
+  - `ArtifactDetailResponse`
+  - `ArtifactVersionsResponse`
+  - `ArtifactExportResponse`
+  - `ArtifactDiffResponse`
+  - `MissionReviewsResponse`
+  - `StrategicValidationResponse`
+- 这一步把前端之前还得自己拼的三类事情收口成正式合同：
+  - artifact 库与版本追踪
+  - upward review + governance 聚合摘要
+  - strategic validation 结果摘要
+
+### 测试结果
+
+- `uv run pytest tests/api/test_app_observation.py tests/api/test_app_missions.py tests/api/test_app_runtime.py tests/missions/test_mission_control_observation.py -q`
+- `uv run ruff check src/codemesh/api src/codemesh/missions/control.py tests/api/test_app.py tests/api/test_app_observation.py tests/missions/test_mission_control_observation.py`
+- 结果：通过（`39 passed`，ruff clean）
+
+## 本轮推进：API 全路由真实响应测试 + observation stream sibling routes（2026-04-21）
+
+### 本轮完成内容
+
+- 新增 observation SSE sibling routes：
+  - `GET /api/v1/missions/{mission_id}/stages/stream`
+  - `GET /api/v1/missions/{mission_id}/artifact-library/stream`
+  - `GET /api/v1/missions/{mission_id}/execution/stream`
+  - `GET /api/v1/missions/{mission_id}/reviews/stream`
+  - `GET /api/v1/missions/{mission_id}/integrity/stream`
+- `GET /api/v1/missions/{mission_id}/events` 和上述 stream routes 现在都支持 `?once=true`：
+  - 返回一帧合法 `text/event-stream` 响应后主动结束
+  - 方便前端预览、合约测试和无长连环境下的 smoke 验证
+- `tests/api/test_api.py` 不再是 stub，已经升级成全路由 smoke matrix：
+  - 每条公开 API 路由都要有一条真实响应测试
+  - 新增 route coverage 断言，后续加新路由不补测试会直接失败
+
+### 测试结果
+
+- `uv run pytest tests/api -q`
+- `uv run ruff check src/codemesh/api tests/api`
+- 结果：通过（`210 passed`，ruff clean）
+
+## 本轮推进：前端观察 API 第一版 typed read model 收口（2026-04-21）
+
+### 本轮完成内容
+
+- HTTP 新增前端稳定读面：
+  - `GET /api/v1/missions/{mission_id}/stages`
+  - `GET /api/v1/approvals`
+  - `GET /api/v1/approvals/{approval_id}`
+  - `GET /api/v1/missions/{mission_id}/execution`
+  - `GET /api/v1/missions/{mission_id}/integrity`
+- `api.schemas` 新增了前端可消费的 typed schema：
+  - `MissionStagesResponse`
+  - `ApprovalListResponse`
+  - `ApprovalDetailResponse`
+  - `MissionExecutionSummaryResponse`
+  - `MissionIntegrityResponse`
+- 这一步的目标不是再暴露更多底层日志，而是让前端不必继续从 `phase / current_gate / artifact_refs / runtime-health` 自己拼产品对象。
+
+### 测试结果
+
+- `uv run pytest tests/api/test_app_observation.py tests/api/test_app_missions.py tests/api/test_app_runtime.py tests/missions/test_mission_control_observation.py -q`
+- `uv run ruff check src/codemesh/api src/codemesh/missions/control.py tests/api/test_app.py tests/api/test_app_missions.py tests/api/test_app_observation.py tests/api/test_app_runtime.py tests/missions/test_mission_control_observation.py`
+- 结果：通过（`35 passed`，ruff clean）
+
+## 本轮推进：前端可见 API 面收口为 Mission Control 对象模型（2026-04-21）
+
+### 本轮完成内容
+
+- `api/README.md` 现在不再只罗列底层路由，而是明确区分：
+  - 前端主工作台真正该看到的对象模型
+  - 当前已有的底层后端基础
+  - 仍需包装或重构的产品化读面
+- 前端可见面已经正式收口为八组：
+  - `Mission`
+  - `Approval`
+  - `Artifact`
+  - `Planning`
+  - `Execution`
+  - `Review`
+  - `Audit`
+  - `Integrity`
+- 同时把 `operations / workspaces / patches / codebase / diff / runtime-health` 明确降到了 debug / operator 视图，避免主 UI 被运行时细节污染。
+- 这一步不是“写说明文档”，而是先把 API 的产品边界冻结下来，后面前端和 read-model 改造都按这份对象模型推进。
+
+### 测试结果
+
+- 文档与 TODO 收口，本轮未执行代码测试。
+
+## 本轮推进：Gate Markdown audit 进入 HTTP / CLI / shell / TUI 正式读面（2026-04-21）
+
+### 本轮完成内容
+
+- HTTP 新增 `GET /api/v1/missions/{mission_id}/gates/{gate_name}/markdown?view=human|audit`。
+- CLI `mission gate-package` 新增 `--markdown-view human|audit`，不再只会返回结构化 gate packet。
+- CLI `mission inspect` 新增 `gate-markdown-audit` selector；shell 也同步新增同名 inspect 入口。
+- 这一步的目的很直接：把 Gate 的人读版和审计版文档都变成正式产品面，而不是只留在 mission control 内部。
+
+### 测试结果
+
+- `UV_CACHE_DIR=/tmp/codemesh-uv-cache uv run pytest tests/api/test_app_missions.py tests/api/test_cli.py tests/tui/test_presenter.py tests/api/test_shell.py`
+- `UV_CACHE_DIR=/tmp/codemesh-uv-cache uv run ruff check src/codemesh/api/app.py src/codemesh/api/cli.py src/codemesh/api/services.py src/codemesh/api/shell.py src/codemesh/tui/presenter.py tests/api/test_app.py tests/api/test_app_missions.py tests/api/test_cli.py tests/tui/test_presenter.py tests/api/test_shell.py`
+- 结果：通过（123 passed，ruff clean）
+
+## 本轮推进：API / SSE completion hooks 收口为正式产品契约（2026-04-19）
+
+### 本轮完成内容
+
+- `api` 模块文档现在明确把 `/api/v1/missions/{mission_id}/timeline` 与 `/events` 定义为正式 completion / approval hook，而不是辅助日志流。
+- 对外信号类型已冻结为：
+  - `stage:started`
+  - `stage:completed`
+  - `artifact:ready`
+  - `approval:requested`
+  - `approval:resolved`
+  - `mission:completed`
+- 对外消费规则也已经收口：
+  - 等阶段完成，消费 `stage:completed`
+  - 等人工审批，消费 `approval:requested`
+  - 等审批落定，消费 `approval:resolved`
+  - 等 mission 真正结束，消费 `mission:completed`
+- 这一步的意义不是“文档更完整”，而是后续产品和外部集成不必继续轮询 `snapshot.phase/current_gate` 猜状态，也不必靠 heartbeat 才能知道流程是否完成。
+
+### 测试结果
+
+- 文档变更；对应代码合同由 `tests/missions/test_mission_control.py` 覆盖 signal 语义。
+
+## 本轮推进：公开 ProductExecutionMapping 读面并接入 shell 摘要（2026-04-19）
+
+### 本轮完成内容
+
+- API 新增 `GET /api/v1/missions/{mission_id}/product-execution-mapping`。
+- CLI `mission inspect` 与 shell `inspect` 都新增 `product-execution-mapping` selector。
+- shell 的 Gate B 架构摘要现在也会直接显示：
+  - `Product-Execution Traceability`
+  - `Uncovered Product Modules`
+- 这让 Gate B 的 traceability 不再只藏在 markdown 长文里，而是成为标准只读接口和终端摘要的一部分。
+
+### 测试结果
+
+- `uv run pytest -q tests/api/test_app.py tests/api/test_app_missions.py`
+- `uv run ruff check src/codemesh/api tests/api/test_app.py tests/api/test_app_missions.py`
+- 结果：通过
+
 ## 本轮推进：Gate B 读面去假阳性并公开双模块语义（2026-04-19）
 
 ### 本轮完成内容
@@ -382,7 +539,7 @@
 
 ### 本轮完成内容
 
-- API `MissionCreateRequest` 新增 `plan_template`（`backend_crud|cli_tool|library_package`）并由 schema 直接校验非法值。
+- API `MissionCreateRequest` 新增 `plan_template`（`backend_crud|cli_tool|library_package|contract_freeze`）并由 schema 直接校验非法值。
 - `POST /api/v1/missions` 会把 `plan_template` 透传到 mission 控制面，形成持久化的 `planning_template` 偏好。
 - CLI `start / auto / drive / create / tui start` 全部新增 `--plan-template` 参数并贯通到运行时服务。
 - 默认兼容行为保持不变：不传时仍由 planner 的 deterministic selector 自动选择模板。

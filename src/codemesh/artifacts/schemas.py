@@ -14,6 +14,7 @@ ArtifactType = Literal[
     "goal_brief",
     "product_document",
     "architecture_document",
+    "product_execution_mapping",
     "oss_leverage_memo",
     "option_memo",
     "task_tree",

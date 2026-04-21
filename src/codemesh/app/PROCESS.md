@@ -1,5 +1,25 @@
 # PROCESS
 
+## 本轮推进：真实 LLM provider timeout 改成运行时可配（2026-04-20）
+
+### 本轮完成
+
+- `build_default_provider_chain()` 现在支持：
+  - `CODEMESH_LLM_TIMEOUT_SECONDS`
+  - `CODEMESH_CODEX_TIMEOUT_SECONDS`
+  - `CODEMESH_GEMINI_TIMEOUT_SECONDS`
+  - `CODEMESH_ANTHROPIC_TIMEOUT_SECONDS`
+- 这不是为了“把慢模型永久放宽”，而是为了让 T9-E 这类真实长链测试不再被硬编码的 `300s` 机械打断。
+- 优先级很直接：
+  - provider-specific timeout
+  - 通用 LLM timeout
+  - 默认值 `300`
+
+### 测试结果
+
+- `uv run pytest -q tests/llm/test_fallback_provider.py`
+- `uv run ruff check src/codemesh/llm/fallback_provider.py tests/llm/test_fallback_provider.py`
+
 ## 本轮推进：组合根默认切到真实执行链，禁止主线 stub 回退（2026-04-19）
 
 ### 本轮完成

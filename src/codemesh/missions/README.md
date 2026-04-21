@@ -67,9 +67,16 @@
 - `MissionControlService` 现在支持 `module` 与 `modules` 两类模块偏好入口，并把显式偏好持久化到 `MissionRecord.planning_modules`，供后续跨进程 `gate / resume` 继续使用。
 - `MissionControlService` 现在支持 Gate A 的增量 revise 重跑：每次 `REVISE` 都会累积历史 comments，并触发一次新的 `brief/cards/option_memo` 收敛；最新结论会前移到 `artifact_refs`，历史版本仍保留在 `artifact_ids`。
 - `MissionControlService` 现在还会把 Gate A / Gate B 的人类审阅主文档落成 Markdown artifact：Gate A 文档聚合 `brief + cards + option_memo + revise guidance`，Gate B 文档聚合 `product_document + architecture_document + goal_brief_preview + architecture cards + gate_b_checklist`。
+- `MissionControlService` 现在还会把 `product_execution_mapping` 和 `architecture_document / gate_b_markdown` 一起写入 `MissionArtifactRefs`，Gate B 不再靠临时词表差集判断 traceability。
 - Gate A 的 Markdown 工件遵循同一套 revise 版本化规则：当前引用写入 `artifact_refs.gate_a_markdown_id`，历史版本继续保留在 `mission.artifact_ids`，因此 human in loop 可以既看“最新结论”，也追溯“上一次怎么改过来的”。
 - `MissionControlService` 当前已经能查询 `brief/cards/option_memo/acceptance/governance/decision_log/failure_registry/proposals`，以及 `artifact_refs/task_tree/task_contracts/execution_reports/qa_reports/branch_acceptance_reports/module_delivery_bundles/task_interventions`，并提供统一 `get_gate_packet()` 审批包读面。
-- `MissionControlService` 现在也能查询 `product_document / architecture_document` 两层主工件；后者在 Gate A 通过后落地，并对旧 mission 提供兼容性回填。
+- `MissionControlService` 现在也能查询 `product_document / architecture_document / product_execution_mapping` 三层 Gate B 主工件；后两者在 Gate A 通过后落地，并对旧 mission 提供兼容性回填。
+- Gate B approve 之后写出的正式 `GoalBrief` 现在也会显式挂上：
+  - `approved_product_modules`
+  - `execution_modules`
+  - `module_traceability`
+  - `product_execution_mapping_ref`
+  下游 `TaskContract` 会继续把这条映射链带进 `traceability / context_contract`。
 - Gate B checklist 现在会显式区分：
   - 产品批准模块词表是否被架构包保留
   - 执行模块与产品模块之间是否有显式 traceability
@@ -89,6 +96,26 @@
 - `MissionControlService.get_timeline()` 返回按 `event_id` 排序的 `MissionEvent` 元组，支撑 API `/timeline` 与 `/events`。
 - timeline 事件现在会在 payload 里带 `_event_context`，至少统一暴露 `namespace / entity / verb / trace_id`，主流程关键事件还会补 `phase / current_gate / status / task_id / artifact_id`，因此 timeline 开始具备稳定的排障证据链，而不只是字符串日志。
 - `MissionEventStore` 按 mission 维护单调递增的 `event_id`，让 API 层可以实现 `Last-Event-ID` 增量回放，以及在游标失效时退化到 snapshot fallback。
+- timeline / SSE 现在也是正式 completion hook。关键完成与审批信号固定为：
+  - `stage:started`
+  - `stage:completed`
+  - `artifact:ready`
+  - `approval:requested`
+  - `approval:resolved`
+  - `mission:completed`
+- 调用方不应该再靠 `phase / current_gate` 反推“有没有完成”，而应该直接消费 signal payload 中稳定存在的：
+  - `summary`
+  - `artifact_refs`
+  - `next_action`
+  - `requires_human`
+  - `inspect_target`
+  - `api_path`
+  以及信号专属字段：`stage_id / stage_kind / gate_id / action / artifact_kind`。
+- 正式判定规则也已写死：
+  - 阶段完成，以 `stage:completed` 为准。
+  - 审批待处理，以 `approval:requested` 为准。
+  - 审批已落定，以 `approval:resolved` 为准。
+  - mission 真正结束，以 `mission:completed` 为准。
 - Gate A 通过后的主流程现在还会额外发出 `workspace:lifecycle` 事件，把 task workspace 的 `lifecycle_status / workspace_exists / mergeable / merge_block_reason` 接进同一条 timeline，前端不需要再单独猜 execution 私有目录状态。
 - `MissionWorkflowService` 现在会在叶子任务 QA 通过后，以 `codebase_root` 作为 verify 工作目录执行真实 `branch_acceptance` 命令，生成 `branch_acceptance_report`；`ready_for_gate_b` 绑定到这个真实分支级组合验收，而不是只看叶子结果。
 - `MissionWorkflowService` 现在还会执行 scoped repository QA（基于当前 TaskContract 路径集合），写出 `repository_qa_report`，并把结果纳入 `ready_for_gate_b` 判定。

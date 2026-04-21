@@ -1,5 +1,195 @@
 # PROCESS
 
+## 本轮推进：MissionControlService 类型债与全仓库全绿收口（2026-04-22）
+
+### 本轮完成内容
+
+- 收口了 `missions/control.py` 里最后一批 `mypy --strict` 阻断，重点是四类问题：
+  - artifact lineage helpers 缺少 `ArtifactRecord` 返回类型，导致 `.artifact` 访问被推成 `object`
+  - Gate A markdown 里复用循环变量，触发 `StrategicViewpointCard` / `ViewpointCard` 混淆
+  - Gate B requirement coverage 里的 `module_evidence` 被推成定长 tuple，后续追加证据时报错
+  - timeline signal helpers 里的 `extra_payload` 被推成 `dict[str, str]`，无法安全合并结构化 payload
+- 同一轮还把 pytest 收集口径正式切到 `--import-mode=importlib`，并把跨测试文件的裸导入改成显式包路径，解决：
+  - `tests/api/test_app.py`
+  - `tests/app/test_app.py`
+  - `tests/architecture/test_service.py`
+  - `tests/observability/test_service.py`
+  等同名测试文件的 import file mismatch。
+- 补齐了两处过时期望：
+  - LLM decision integration fake provider 现在对齐真实的 strategic + brief + viewpoints + memo 调用顺序
+  - persistence 测试不再把 `qa` contract 数量硬编码成旧的 2 个，而是验证持久化后的模块过滤仍然成立
+
+### 测试结果
+
+- `uv run pytest -q`
+- `uv run ruff check src tests`
+- `UV_CACHE_DIR=/tmp/codemesh-uv-cache uv run mypy src`
+- 结果：全部通过（`627 passed`，ruff clean，mypy clean）
+
+## 本轮推进：MissionControlService 增加 artifact/review 前端聚合读面（2026-04-21）
+
+### 本轮完成内容
+
+- `MissionControlService` 新增七个前端聚合 read model：
+  - `list_artifact_library(...)`
+  - `get_artifact_detail(...)`
+  - `get_artifact_versions(...)`
+  - `export_artifact(...)`
+  - `get_artifact_diff(...)`
+  - `get_reviews_summary(...)`
+  - `get_strategic_validation(...)`
+- 新增了一组内部 helper，用来把 mission 历史 artifact ids 收口成真正用户可读的产品对象：
+  - lineage id / lineage version
+  - current / superseded 生命周期
+  - markdown/json export
+  - upward review / integrity / governance 的统一决策状态
+- 这一步的本质不是“又多了几个查询函数”，而是把 mission control 自己知道的 artifact 历史、审查链和治理状态正式翻译成前端可消费的稳定对象。
+
+### 测试结果
+
+- `uv run pytest tests/api/test_app_observation.py tests/api/test_app_missions.py tests/api/test_app_runtime.py tests/missions/test_mission_control_observation.py -q`
+- `uv run ruff check src/codemesh/api src/codemesh/missions/control.py tests/api/test_app.py tests/api/test_app_observation.py tests/missions/test_mission_control_observation.py`
+- 结果：通过（`39 passed`，ruff clean）
+
+## 本轮推进：MissionControlService 增加前端稳定观察读面（2026-04-21）
+
+### 本轮完成内容
+
+- `MissionControlService` 新增五个前端 read model：
+  - `get_stage_statuses(...)`
+  - `list_approvals(...)`
+  - `get_approval(...)`
+  - `get_execution_summary(...)`
+  - `get_integrity_summary(...)`
+- 这一步没有再往 `app.py` 里硬塞业务拼装，而是把 stage rail、approval inbox、execution summary、integrity badge 的聚合逻辑收回 mission control。
+- `integrity` 摘要现在会同时看：
+  - runtime health severity
+  - configured executor kind
+  - 是否存在 stub / 非真实执行器
+
+### 测试结果
+
+- `uv run pytest tests/api/test_app_observation.py tests/api/test_app_missions.py tests/api/test_app_runtime.py tests/missions/test_mission_control_observation.py -q`
+- `uv run ruff check src/codemesh/api src/codemesh/missions/control.py tests/api/test_app.py tests/api/test_app_missions.py tests/api/test_app_observation.py tests/api/test_app_runtime.py tests/missions/test_mission_control_observation.py`
+- 结果：通过（`35 passed`，ruff clean）
+
+## 本轮推进：workflow touched-scope 从目录名收口到真实 Python 文件（2026-04-21）
+
+### 本轮完成内容
+
+- `missions.workflow` 在汇总 changed paths 时，不再把目录路径原样交给 repository QA。
+- `_collect_touched_python_files(...)` 现在会把目录改动展开成目录下的真实 `.py` 文件集合。
+- 这一步的意义不是“更精细一点”，而是让 touched-scope QA 真正能对准：
+  - 本轮 branch 实际改了哪些 Python 文件
+  - 哪些 duplicate basename / baseline debt 属于当前任务
+  - 哪些只是仓库既有债务，不该阻断无关 mission
+
+### 测试结果
+
+- `UV_CACHE_DIR=/tmp/uv-cache uv run --project /Users/zhaoxiang/工作/Play/CodeMesh --extra dev python -m pytest -q tests/missions/test_mission_workflow.py tests/qa/test_repository_checks.py`
+- `UV_CACHE_DIR=/tmp/uv-cache uv run --project /Users/zhaoxiang/工作/Play/CodeMesh --extra dev ruff check src/codemesh/missions/workflow.py src/codemesh/qa/repository_checks.py tests/missions/test_mission_workflow.py tests/qa/test_repository_checks.py`
+- 结果：通过
+
+## 本轮推进：Gate B / Gate A 工件语言收口到 T9 contract 主线（2026-04-20）
+
+### 本轮完成内容
+
+- Gate A repo-grounding 产生的约束不再泄漏 snake_case 内部 token：
+  - `repo_grounded_module_selection`
+  - `repo_grounded_product_scope_selection`
+  已改成可直接给人审的自然语言约束说明。
+- Gate B 架构读面现在会显式展示 `termination_contract`，而不是让审批人只看到模块图和接口数量：
+  - canonical termination contract 名称
+  - terminal kinds
+  - polling policy
+  - observation surfaces / source_ref / evidence_ref
+- Gate B checklist 现在也会把 canonical termination contract 当成正式 requirement/documentation 项，而不是只做隐式背景知识。
+- 显式 `--module / --modules` override 现在会在 create 阶段直接写回 `option_memo / product_document`，避免 Gate B 因产品模块与执行模块错配而机械阻断。
+
+### 测试结果
+
+- `uv run pytest tests/missions/test_mission_control.py tests/api/test_cli.py tests/api/test_app.py tests/api/test_app_missions.py tests/api/test_shell.py tests/missions/test_mission_workflow.py`
+- 结果：通过
+
+## 本轮推进：Gate B 进入长执行前先 checkpoint planning 工件（2026-04-20）
+
+### 本轮完成内容
+
+- `MissionControlService._advance_after_gate_b()` 现在会在真正启动 execution 之前，先把以下内容持久化：
+  - `goal_brief_id`
+  - `task_tree_id`
+  - `task_contract_ids`
+  - 当前 `planning` phase 与“execution delivery is in progress”状态说明
+- 这样即使 Gate B approve 后的真实执行因为 CLI 超时、机器休眠或长任务被中断，外侧观察面也不会退回成“像什么都没发生过”。
+- 同一轮还补上了 Gate A repo-grounding 的产品面过滤：
+  - 内部控制模块和非 inventory 概念词不会再直接混进 `recommended_modules`
+  - 只有显式点名的产品 surface 才会留在 Gate A 产品模块集合里
+
+### 测试结果
+
+- `uv run pytest tests/missions/test_mission_control.py`
+- `uv run ruff check src/codemesh/missions/control.py tests/missions/test_mission_control.py`
+- 结果：通过
+
+## 本轮推进：timeline / SSE completion hooks 正式化（2026-04-19）
+
+### 本轮完成内容
+
+- `MissionControlService` 现在把主流程关键完成点正式发成 signal events：
+  - `stage:started`
+  - `stage:completed`
+  - `artifact:ready`
+  - `approval:requested`
+  - `approval:resolved`
+  - `mission:completed`
+- 这次没有再额外造一套“完成回调接口”，而是把现有 timeline / SSE 收口成统一完成信号总线。CLI、TUI、前端、脚本和后续 AI probe 都应消费同一条主线。
+- signal payload 现在也有统一产品合同：
+  - 通用字段：`summary / artifact_refs / next_action / requires_human / inspect_target / api_path`
+  - 类型字段：`stage_id / stage_kind / gate_id / action / artifact_kind`
+- Gate A、Gate B、execution、upward review、Gate C proposal 决策和最终 mission 完成这些边界，都已经有正式完成/审批信号，不需要再靠 heartbeat 猜“是不是结束了”。
+
+### 测试结果
+
+- `uv run pytest -q tests/missions/test_mission_control.py`
+- `uv run ruff check src/codemesh/missions/control.py tests/missions/test_mission_control.py`
+- 结果：通过（`53 passed`）
+
+## 本轮推进：GoalBrief / TaskContract 接上正式 ProductExecutionMapping（2026-04-19）
+
+### 本轮完成内容
+
+- `MissionControlService` 生成的正式 `GoalBrief` 现在不再只是“执行摘要”，而是显式带上：
+  - `approved_product_modules`
+  - `execution_modules`
+  - `module_traceability`
+  - `product_execution_mapping_ref`
+- `MissionOrchestrator.run_minimal_flow()` 也切到同一套路径：先落 `ProductExecutionMapping`，再生成 `GoalBrief`，再把 mapping ref 透传到 foundation planning。
+- 这样无论是 gate-driven 主线还是最小 orchestration 路径，`GoalBrief -> TaskContract` 的 traceability 都是同一口径。
+
+### 测试结果
+
+- `uv run pytest -q tests/missions/test_mission_control.py tests/missions/test_orchestrator.py tests/planning/test_planning_service.py`
+- `uv run ruff check src/codemesh/missions src/codemesh/planning tests/missions/test_mission_control.py tests/missions/test_orchestrator.py tests/planning/test_planning_service.py`
+- 结果：本轮回归验证
+
+## 本轮推进：Gate B 引入正式 ProductExecutionMapping 工件（2026-04-19）
+
+### 本轮完成内容
+
+- `MissionArtifactRefs` 新增 `product_execution_mapping_id`。
+- `MissionControlService` 在 Gate A approve -> Gate B converge、以及 Gate B revise 重收敛时，都会正式落库 `ProductExecutionMapping`。
+- `GateBReviewPackage`、Gate B Markdown 和 checklist 现在都会直接消费这份工件：
+  - direct / explicit / unmapped 执行模块状态
+  - `uncovered_product_modules`
+  - `summary`
+- 这意味着 Gate B 现在不是“从架构文档猜 traceability”，而是“审核一份正式 traceability artifact”。
+
+### 测试结果
+
+- `uv run pytest -q tests/missions/test_mission_control.py`
+- `uv run ruff check src/codemesh/missions/control.py tests/missions/test_mission_control.py`
+- 结果：通过
+
 ## 本轮推进：Gate B checklist 变成真实审批真相源（2026-04-19）
 
 ### 本轮完成内容
@@ -902,3 +1092,33 @@
 - 当前 mission read model 已经不只暴露 mission snapshot，还能暴露规划与执行阶段的关键审计工件。
 - 当前主流程已经从“只有自动跑到底”进化成“可停在 Gate A，再由 gate 决策继续推进”的最小 human-in-the-loop 骨架。
 - 当前已经具备 branch acceptance 执行闭环；workflow 现在会把 `codebase_root` 传给 QA，分支级 `acceptance_checks` 不再是声明式通过，而是真实 verify 命令执行。
+
+## 2026-04-20
+
+- 收口 `T9-D` 的 Gate 工件 hygiene：
+  - Gate A / Gate B summary 改成当前真实审批对象：`strategic anchor / product document / decision evidence` 与 `architecture document / execution mapping / goal brief preview / role evidence`。
+  - `Goal Brief` 渲染里的空字段改成阶段感知文案，例如：
+    - `No approved product modules are available yet.`
+    - `Product execution mapping ref: not generated yet`
+  - `Gate B` 风险汇总现在会做文本级去重，并且不再把 `implementation_constraints` 误当成 `Main Risks`。
+  - `Goal Brief` 的 `risk_boundaries` 不再混入 `package_by_business` 这类实现约束或 boundary rule 原文，改成真正的风险/边界集合。
+- 补充测试：
+  - `tests/missions/test_mission_control.py` 新增 Gate A 占位文案、Gate B 风险去重、约束项不污染风险边界的回归覆盖。
+- 本轮验证：
+  - `uv run pytest tests/planning/test_planning_service.py tests/architecture/test_service.py tests/missions/test_mission_control.py tests/api/test_app.py tests/api/test_cli.py tests/api/test_app_missions.py tests/api/test_shell.py tests/missions/test_mission_workflow.py -q`
+  - `uv run ruff check src/codemesh/planning/selectors.py src/codemesh/planning/service.py src/codemesh/architecture/service.py src/codemesh/missions/control.py tests/planning/test_planning_service.py tests/missions/test_mission_control.py`
+  - 结果：通过
+
+## 2026-04-21
+
+- 收口 Gate review markdown 的人读/审计双视图：
+  - `MissionArtifactRefs` 现在显式保存 `gate_a_markdown_audit_id` 与 `gate_b_markdown_audit_id`。
+  - `MissionControlService.get_gate_markdown()` 默认返回人读版；新增 `get_gate_markdown_audit()` 返回包含角色 prompt 与阶段占位信息的审计版。
+  - Gate A 人读版不再泄漏 `Role System Prompt`，且不再暴露 `not generated yet` 一类阶段占位语；审计版保留完整证据。
+  - Gate B 人读版也不再默认回显 architecture role system prompt，但审计版继续保留。
+- 修正 `requested_modules` override 的工件污染：
+  - 覆盖现在只改 `option_memo.modules` 与 `product_document.recommended_modules`。
+  - 不再向 `mission_brief.constraints`、`product_document.constraints`、`decision_rationale`、`option_memo.rationale` 追加 override 说明。
+- 本轮验证：
+  - `UV_CACHE_DIR=/tmp/codemesh-uv-cache uv run pytest tests/missions/test_mission_control.py`
+  - 结果：`63 passed`

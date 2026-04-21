@@ -54,7 +54,7 @@ class StubExecutor:
 
     def execute(self, request: ExecutionRequest) -> ExecutionReport:
         if self._forced_status == ExecutionStatus.SUCCEEDED:
-            self._materialize_stub_outputs(request)
+            changed_files = self._materialize_stub_outputs(request)
             docs_updated = self._docs_updated or (
                 request.contract.execution_protocol.process_doc_path,
             )
@@ -63,7 +63,7 @@ class StubExecutor:
                 mode=request.mode,
                 status=ExecutionStatus.SUCCEEDED,
                 summary=f"stub executor completed {request.task_id}",
-                changed_files=request.contract.filesystem_scope.owned_paths,
+                changed_files=changed_files or request.contract.filesystem_scope.owned_paths,
                 tests_run=request.contract.tests,
                 decisions=(f"executed in {request.mode.value} mode",),
                 docs_updated=docs_updated,
@@ -83,46 +83,64 @@ class StubExecutor:
             blocked_reason=self._blocked_reason,
         )
 
-    def _materialize_stub_outputs(self, request: ExecutionRequest) -> None:
+    def _materialize_stub_outputs(self, request: ExecutionRequest) -> tuple[str, ...]:
         codebase_root = Path(request.codebase_root)
         module_name = request.contract.module.strip()
         if not module_name:
-            return
+            return ()
 
-        self._ensure_source_package(codebase_root, request.contract, module_name)
-        self._ensure_test_layout(codebase_root, request.contract)
+        changed_files = [
+            *self._ensure_source_package(codebase_root, request.contract, module_name),
+            *self._ensure_test_layout(codebase_root, request.contract),
+        ]
         self._ensure_declared_docs(codebase_root, request.contract)
+        return tuple(dict.fromkeys(changed_files))
 
     def _ensure_source_package(
         self,
         codebase_root: Path,
         contract: TaskContract,
         module_name: str,
-    ) -> None:
+    ) -> tuple[str, ...]:
         module_scope = f"src/codemesh/{module_name}/"
         if not self._path_is_owned(module_scope, contract):
-            return
+            return ()
 
         module_root = codebase_root / module_scope.rstrip("/")
         module_root.mkdir(parents=True, exist_ok=True)
+        init_path = module_root / "__init__.py"
         self._write_if_missing(
-            module_root / "__init__.py",
+            init_path,
             f'"""Stub package for {module_name}.\"""\n\n__all__ = []\n',
         )
+        return (init_path.relative_to(codebase_root).as_posix(),)
 
     def _ensure_test_layout(
         self,
         codebase_root: Path,
         contract: TaskContract,
-    ) -> None:
+    ) -> tuple[str, ...]:
+        changed_files: list[str] = []
         for raw_test_path in contract.tests:
             if not self._path_is_owned(raw_test_path, contract):
                 continue
             resolved = codebase_root / raw_test_path.rstrip("/")
             if raw_test_path.endswith("/"):
                 resolved.mkdir(parents=True, exist_ok=True)
+                stub_path = resolved / f"test_branch_stub_{contract.module}.py"
+                self._write_if_missing(
+                    stub_path,
+                    "def test_stub():\n    assert True\n",
+                )
+                changed_files.append(stub_path.relative_to(codebase_root).as_posix())
                 continue
             resolved.parent.mkdir(parents=True, exist_ok=True)
+            self._write_if_missing(
+                resolved,
+                "def test_stub():\n    assert True\n",
+            )
+            changed_files.append(resolved.relative_to(codebase_root).as_posix())
+        return tuple(dict.fromkeys(changed_files))
 
     def _ensure_declared_docs(self, codebase_root: Path, contract: TaskContract) -> None:
         for raw_doc_path in contract.docs:
@@ -168,12 +186,22 @@ class ExecutionService:
 def build_execution_request(
     task_contract: TaskContract,
     *,
-    mode: ExecutorMode = ExecutorMode.BUILD,
+    mode: ExecutorMode | None = None,
     codebase_root: str | Path = ".",
 ) -> ExecutionRequest:
+    resolved_mode = mode or infer_execution_mode(task_contract)
     return ExecutionRequest(
         task_id=task_contract.task_id,
         contract=task_contract,
-        mode=mode,
+        mode=resolved_mode,
         codebase_root=str(Path(codebase_root)),
     )
+
+
+def infer_execution_mode(task_contract: TaskContract) -> ExecutorMode:
+    normalized_title = task_contract.title.strip().lower()
+    if normalized_title.startswith("verify "):
+        return ExecutorMode.VERIFY
+    if normalized_title.startswith("review "):
+        return ExecutorMode.REVIEW
+    return ExecutorMode.BUILD

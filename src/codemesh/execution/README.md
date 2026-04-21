@@ -85,13 +85,18 @@
 - `CommandCodexExecutor` 继续兼容“直接返回 `ExecutionReport` JSON”与“返回 envelope”的两种外部协议
 - `CodexCliExecutor` 使用 `codemesh.execution.v1` 协议，通过 stdin/stdout 发送/接收 envelope，并显式携带结构化 `request + scope`
 - `codemesh.execution.codex_adapter` 默认按 `contract + scope` 生成执行 prompt，调用 `codex exec`，并把变更按 `owned_paths + docs` 做围栏校验后回填 `ExecutionReport`
+- `codemesh.execution.codex_adapter` 现在会先剥离 `VIRTUAL_ENV / UV_RUN_RECURSION_DEPTH / UV_PROJECT / UV_PROJECT_ENVIRONMENT / PYTHONPATH` 等上游 Python 环境噪声，再把 task workspace 快照到 `/tmp`，只在快照里通过 `uv run --project . --extra dev python -m pytest --import-mode=importlib -q` 运行声明测试，并显式把 snapshot `src/` 绑定到 `PYTHONPATH`、把 `UV_CACHE_DIR` 固定到 snapshot `.uv-cache/`；真实 task workspace 不再被测试副作用污染，也不再串回外层 editable install 或用户主目录缓存
+- `build_execution_request()` 现在会在未显式传 mode 时按合同标题推断执行模式：`verify ...` -> `VERIFY`、`review ...` -> `REVIEW`、其余默认 `BUILD`
+- `codemesh.execution.codex_adapter` 会对 `VERIFY` 模式追加专门约束：默认把实现源码视为只读，优先补 tests/docs 证据并尽快结束，不再把验证任务当成二次实现任务
+- 如果 Codex 返回 0 但没有留下任何 `owned_paths` 或声明 docs 的改动，adapter 会判成 `failed + retry`，而不是把“零交付证据”误记成 succeeded
 - 组合根与 CLI 现在都可以显式选择这两条协议：`executor_protocol=raw_request` 走 `CommandCodexExecutor`，`executor_protocol=codemesh_v1` 走 `CodexCliExecutor`
 - 当主线没有真实执行器时，runtime 不再回退到 `StubExecutor`；上层会显式收到 `UnavailableExecutor` 产出的 `blocked + escalate`
 - `StubExecutor` 成功态只补最小源码/文档骨架，不再伪造 `assert True` 测试文件污染 `tests/`
 - 当 runtime 提供 `workspace_root` 时，workflow/pipeline 已经开始按 `TaskContract.merge_policy.requires_isolated_workspace` 决定是否真的物化 task workspace，再把 `ExecutionRequest.codebase_root` 指向该工作区
 - 工作区元数据现在显式记录 `workspace_mode` 与 `git_ref`，因此上层能够分辨本次执行是 git worktree 还是复制回退
-- copy 模式下不再复制整仓库，而是按 `owned_paths + readable_paths + docs + tests + runtime files` 物化最小可见工作集
+- copy 模式下不再复制整仓库，而是先以 `owned_paths + readable_paths + docs + tests + runtime files` 为起点，再按仓内 Python import 闭包补齐最小可见工作集
 - git worktree 模式现在也会对同一组 `visible_paths` 应用 sparse-checkout；如果 sparse worktree 准备失败，则自动回退到 copy 缩域
+- 这层 import 闭包展开只扩大读面，不扩大写面：`owned_paths` 仍然是唯一可回写 scope，execution 只是把同仓依赖读全，避免 task workspace 因缺少内部模块而机械失败
 - 工作区记录现在还显式带 `lifecycle_status / workspace_exists / mergeable / merged_paths / finalized_reason / merge_block_reason / merge_block_detail`，因此 execution 本身就能表达“活跃 / 已合并 / merge 阻断保留现场 / 已清理”的状态迁移
 - 工作区记录现在还会稳定补出 `recovery_action / openable / retry_safe / cleanup_safe / last_transition_at`，因此 execution 不只表达“状态是什么”，还开始表达“下一步安全动作是什么”
 - 工作区记录现在还会补 `recovery_action / openable / retry_safe / cleanup_safe / last_transition_at`，因此 execution 不只知道“现在是什么状态”，还知道“下一步推荐怎么处理”

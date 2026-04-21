@@ -25,6 +25,12 @@ class ArchitectureRole(StrEnum):
     ARCHITECTURE_INTEGRATOR = "architecture_integrator"
 
 
+class ArchitectureApprovalVerdict(StrEnum):
+    APPROVE = "approve"
+    REVISE = "revise"
+    REJECT = "reject"
+
+
 class ArchitecturePromptContract(StrictModel):
     role: ArchitectureRole
     objective: NormalizedText
@@ -51,9 +57,12 @@ class ArchitectureViewpointCard(StrictModel):
     recommendation: NormalizedText
     evidence: tuple[str, ...] = ()
     risks: tuple[str, ...] = ()
+    approval_verdict: ArchitectureApprovalVerdict | None = None
+    blocking_items: tuple[str, ...] = ()
+    must_fix_before_freeze: tuple[str, ...] = ()
     response_markdown: str | None = None
 
-    @field_validator("evidence", "risks")
+    @field_validator("evidence", "risks", "blocking_items", "must_fix_before_freeze")
     @classmethod
     def normalize_lists(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         return _normalize_text_items(value)

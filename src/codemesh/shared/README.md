@@ -20,3 +20,7 @@
 - `StrictModel`
 - `MutableStrictModel`
 - `utc_now()`
+- `TerminationContract`
+- `TerminationKind`
+- `TerminationSignal`
+- `TerminationObservation`

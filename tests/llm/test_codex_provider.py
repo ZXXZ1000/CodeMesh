@@ -74,7 +74,13 @@ def test_generate_invokes_codex_exec_and_returns_json(
         command = args[0]
         message_path = Path(command[command.index("--output-last-message") + 1])
         message_path.write_text('{"summary":"ok"}', encoding="utf-8")
-        calls.append({"command": command, "input": kwargs["input"]})
+        calls.append(
+            {
+                "command": command,
+                "input": kwargs["input"],
+                "env": kwargs["env"],
+            }
+        )
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
@@ -86,6 +92,8 @@ def test_generate_invokes_codex_exec_and_returns_json(
     assert calls
     assert calls[0]["command"][:4] == ["codex", "exec", "--model", "gpt-test"]
     assert "--skip-git-repo-check" in calls[0]["command"]
+    assert "--ephemeral" in calls[0]["command"]
+    assert "CODEX_HOME" in calls[0]["env"]
     assert "System instructions:" in calls[0]["input"]
     assert "You are strict." in calls[0]["input"]
     assert "User request:" in calls[0]["input"]
@@ -153,6 +161,8 @@ def test_generate_stream_yields_chunked_json(monkeypatch: pytest.MonkeyPatch) ->
     )
 
     async def fake_create_subprocess_exec(*args: Any, **kwargs: Any) -> FakeAsyncProcess:
+        assert "--ephemeral" in args
+        assert "CODEX_HOME" in kwargs["env"]
         return process
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
@@ -180,6 +190,8 @@ def test_generate_stream_falls_back_to_output_file_when_stdout_is_empty(
         command = list(args)
         message_path = Path(command[command.index("--output-last-message") + 1])
         message_path.write_text(json.dumps(payload), encoding="utf-8")
+        assert "--ephemeral" in command
+        assert "CODEX_HOME" in kwargs["env"]
         return FakeAsyncProcess(stdout_chunks=[])
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)

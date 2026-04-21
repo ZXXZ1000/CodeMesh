@@ -2,17 +2,28 @@
 
 from __future__ import annotations
 
-import json
+import asyncio
 
-from pydantic import BaseModel
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.message import Message
 from textual.widgets import Button, Footer, Header, Input, Static
 
+from .dashboard import (
+    TuiDashboardView,
+    TuiEvidenceItem,
+    TuiMetricCard,
+    TuiTimelineEntry,
+)
 from .presenter import CodeMeshTuiPresenter, TuiCommandResult
 
 
 class CodeMeshTextualApp(App[None]):
+    class LiveMissionEvent(Message):
+        def __init__(self, summary: str) -> None:
+            super().__init__()
+            self.summary = summary
+
     _INSPECT_BUTTON_IDS = frozenset(
         {
             "action-inspect-brief",
@@ -36,37 +47,111 @@ class CodeMeshTextualApp(App[None]):
         layout: vertical;
     }
 
-    #content {
+    #shell {
         height: 1fr;
     }
 
-    #sidebar-pane, #main-pane, #output-pane, #action-pane {
+    #top-row {
+        height: 8;
+        margin-bottom: 1;
+    }
+
+    #mission-card {
+        width: 3fr;
         border: round $primary;
-        padding: 1;
-        overflow-y: auto;
+        padding: 1 2;
     }
 
-    #sidebar-pane {
-        width: 1fr;
-    }
-
-    #main-pane {
+    #metrics-row {
         width: 2fr;
     }
 
-    #action-pane {
+    .metric-card {
+        width: 1fr;
+        border: round $panel;
+        padding: 1;
+        margin-left: 1;
+    }
+
+    #dashboard-row {
+        height: 1fr;
+        margin-bottom: 1;
+    }
+
+    #left-column {
+        width: 26;
+        margin-right: 1;
+    }
+
+    #center-column {
+        width: 2fr;
+        margin-right: 1;
+    }
+
+    #right-column {
         width: 1fr;
     }
 
-    #bottom {
+    .pane {
+        border: round $panel;
+        padding: 1;
+        margin-bottom: 1;
+    }
+
+    #stage-pane {
+        height: 8;
+    }
+
+    #artifact-pane {
+        height: 1fr;
+    }
+
+    #center-bottom {
         height: 18;
     }
 
-    #action-buttons {
+    #goal-pane, #task-pane {
+        width: 1fr;
+    }
+
+    #timeline-pane {
+        height: 1fr;
+    }
+
+    #evidence-pane {
+        height: 14;
+    }
+
+    #actions-pane {
+        height: 12;
+    }
+
+    #status-row {
+        height: 7;
+        margin-bottom: 1;
+    }
+
+    #next-action-pane, #system-pane {
+        width: 1fr;
+    }
+
+    #console-pane {
+        height: 18;
+    }
+
+    #output-pane {
+        height: 1fr;
+        border: round $panel;
+        padding: 1;
+        margin-bottom: 1;
+    }
+
+    #action-buttons-top, #action-buttons-bottom {
         height: auto;
     }
 
     Button {
+        min-width: 12;
         margin-right: 1;
         margin-bottom: 1;
     }
@@ -86,59 +171,108 @@ class CodeMeshTextualApp(App[None]):
     def __init__(self, *, presenter: CodeMeshTuiPresenter) -> None:
         super().__init__()
         self._presenter = presenter
+        self._output_lines: list[str] = []
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
-        with Horizontal(id="content"):
-            with VerticalScroll(id="sidebar-pane"):
-                yield Static("📊 任务状态 (Mission Status)", classes="panel-title")
-                yield Static(id="sidebar-content")
-            with VerticalScroll(id="main-pane"):
-                yield Static("📝 主要内容 (Main Content)", classes="panel-title")
-                yield Static(id="main-content")
-            with VerticalScroll(id="action-pane"):
-                yield Static("🎯 快捷操作 (Quick Actions)", classes="panel-title")
-                yield Static(id="action-content")
-        with Vertical(id="bottom"):
-            with VerticalScroll(id="output-pane"):
-                yield Static("💬 命令输出 (Command Output)", classes="panel-title")
-                yield Static(id="output-content")
-            with Horizontal(id="action-buttons"):
-                yield Button("📊 状态", id="action-status")
-                yield Button("➡️ 下一步", id="action-next")
-                yield Button("📄 Brief", id="action-inspect-brief")
-                yield Button("🚪 Gate", id="action-inspect-gate")
-                yield Button("📋 方案", id="action-inspect-proposals")
-                yield Button("✅ QA", id="action-inspect-repository-qa")
-                yield Button("📁 工作区", id="action-inspect-workspaces")
-                yield Button("🔍 Traces", id="action-inspect-traces")
-                yield Button("🌲 Trace树", id="action-inspect-trace-tree")
-                yield Button("🔧 恢复", id="action-workspace-recovery")
-                yield Button("✅ 批准", id="action-approve")
-                yield Button("✏️ 修改", id="action-revise")
-                yield Button("❌ 拒绝", id="action-reject")
-                yield Button("👁️ 监控", id="action-watch")
-                yield Button("⚡ 干预", id="action-intervene")
-                yield Button("⬅️ 返回", id="action-back")
-                yield Button("❓ 帮助", id="action-help")
-                yield Button("🚪 退出", id="action-quit")
-            yield Input(
-                placeholder="输入命令，例如: status / inspect brief / approve",
-                id="command-input",
-            )
+        with Vertical(id="shell"):
+            with Horizontal(id="top-row"):
+                with Vertical(id="mission-card"):
+                    yield Static("CodeMesh Mission Control", classes="panel-title")
+                    yield Static(id="mission-card-content")
+                with Horizontal(id="metrics-row"):
+                    yield Static(id="metric-progress", classes="metric-card")
+                    yield Static(id="metric-total", classes="metric-card")
+                    yield Static(id="metric-completed", classes="metric-card")
+                    yield Static(id="metric-running", classes="metric-card")
+                    yield Static(id="metric-blocked", classes="metric-card")
+            with Horizontal(id="dashboard-row"):
+                with Vertical(id="left-column"):
+                    with VerticalScroll(id="pipeline-pane", classes="pane"):
+                        yield Static("Pipeline", classes="panel-title")
+                        yield Static(id="pipeline-content")
+                    with VerticalScroll(id="blockers-pane", classes="pane"):
+                        yield Static("Blockers", classes="panel-title")
+                        yield Static(id="blockers-content")
+                with Vertical(id="center-column"):
+                    with VerticalScroll(id="stage-pane", classes="pane"):
+                        yield Static("Current Stage", classes="panel-title")
+                        yield Static(id="stage-content")
+                    with VerticalScroll(id="artifact-pane", classes="pane"):
+                        yield Static("Primary Work", classes="panel-title")
+                        yield Static(id="artifact-content")
+                    with Horizontal(id="center-bottom"):
+                        with VerticalScroll(id="goal-pane", classes="pane"):
+                            yield Static("Goal Brief", classes="panel-title")
+                            yield Static(id="goal-content")
+                        with VerticalScroll(id="task-pane", classes="pane"):
+                            yield Static("Task Tree", classes="panel-title")
+                            yield Static(id="task-content")
+                with Vertical(id="right-column"):
+                    with VerticalScroll(id="timeline-pane", classes="pane"):
+                        yield Static("Timeline", classes="panel-title")
+                        yield Static(id="timeline-content")
+                    with VerticalScroll(id="evidence-pane", classes="pane"):
+                        yield Static("Evidence", classes="panel-title")
+                        yield Static(id="evidence-content")
+                    with VerticalScroll(id="actions-pane", classes="pane"):
+                        yield Static("Quick Actions", classes="panel-title")
+                        yield Static(id="actions-content")
+            with Horizontal(id="status-row"):
+                with VerticalScroll(id="next-action-pane", classes="pane"):
+                    yield Static("Next Action", classes="panel-title")
+                    yield Static(id="next-action-content")
+                with VerticalScroll(id="system-pane", classes="pane"):
+                    yield Static("System Status", classes="panel-title")
+                    yield Static(id="system-content")
+            with Vertical(id="console-pane"):
+                with VerticalScroll(id="output-pane"):
+                    yield Static("Mission Console", classes="panel-title")
+                    yield Static(id="output-content")
+                with Horizontal(id="action-buttons-top"):
+                    yield Button("Status", id="action-status")
+                    yield Button("Next", id="action-next")
+                    yield Button("Artifact", id="action-inspect-brief")
+                    yield Button("Gate", id="action-inspect-gate")
+                    yield Button("Proposals", id="action-inspect-proposals")
+                    yield Button("Trace", id="action-inspect-trace-tree")
+                    yield Button("QA", id="action-inspect-repository-qa")
+                    yield Button("Workspaces", id="action-inspect-workspaces")
+                with Horizontal(id="action-buttons-bottom"):
+                    yield Button("Timeline", id="action-watch")
+                    yield Button("Recover", id="action-workspace-recovery")
+                    yield Button("Approve", id="action-approve")
+                    yield Button("Revise", id="action-revise")
+                    yield Button("Reject", id="action-reject")
+                    yield Button("Back", id="action-back")
+                    yield Button("Help", id="action-help")
+                    yield Button("Quit", id="action-quit")
+                yield Input(
+                    placeholder="status / inspect product-document / approve / watch",
+                    id="command-input",
+                )
         yield Footer()
 
     def on_mount(self) -> None:
-        self._refresh_view(
-            output=(
-                "Textual TUI started. Use buttons or the command bar. "
-                "Workspace recovery follows "
-                "recover-workspace <task_id> <retry|cleanup> [comments...]."
-            )
+        self._append_output(
+            "Mission control started. Use buttons or the command bar. "
+            "Live mission events will refresh this dashboard automatically."
+        )
+        self._refresh_view()
+        self.run_worker(
+            self._watch_live_events(),
+            name="mission-events",
+            group="mission-events",
+            exclusive=True,
+            thread=False,
         )
 
+    def on_unmount(self) -> None:
+        self._presenter.close()
+
     def action_refresh_view(self) -> None:
-        self._refresh_view(output="view refreshed")
+        self._append_output("manual refresh")
+        self._refresh_view()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         result = self._presenter.run_command(event.value)
@@ -152,68 +286,203 @@ class CodeMeshTextualApp(App[None]):
         result = self._presenter.run_command(command)
         self._apply_command_result(result)
 
+    def on_live_mission_event(self, message: LiveMissionEvent) -> None:
+        self._append_output(f"[live] {message.summary}")
+        self._refresh_view()
+
+    async def _watch_live_events(self) -> None:
+        while True:
+            event = await self._presenter.receive_next_event(timeout=1.0)
+            if event is None:
+                await asyncio.sleep(0.2)
+                continue
+            self.post_message(self.LiveMissionEvent(self._presenter.last_live_event))
+
     def _apply_command_result(self, result: TuiCommandResult) -> None:
-        self._refresh_view(output=result.output)
+        command_label = result.command or "<empty>"
+        self._append_output(f"$ {command_label}")
+        self._append_output(str(result.output).strip() or "(no output)")
+        self._refresh_view(view=result.view)
         if result.exit_requested:
             self.exit()
 
-    def _refresh_view(self, *, output: str) -> None:
-        view = self._presenter.build_view()
-        self.title = f"CodeMesh TUI - {view.mission_id}"
+    def _refresh_view(self, *, view=None) -> None:
+        view = view or self._presenter.build_view()
+        dashboard = view.dashboard
+        self.title = f"CodeMesh Mission Control - {view.mission_id}"
         self.sub_title = (
             f"phase={view.phase} status={view.status} gate={view.current_gate or 'none'}"
         )
-        self.query_one("#sidebar-content", Static).update(view.sidebar_text)
-
-        # Format main content for human readability
-        main_content = self._format_main_content(view.main_title, view.main_text)
-        self.query_one("#main-content", Static).update(main_content)
-
-        self.query_one("#action-content", Static).update(view.actions_text)
-        self.query_one("#output-content", Static).update(output)
+        self.query_one("#mission-card-content", Static).update(
+            self._render_mission_card(dashboard)
+        )
+        self.query_one("#metric-progress", Static).update(
+            self._render_metric(dashboard.metrics, "Progress")
+        )
+        self.query_one("#metric-total", Static).update(
+            self._render_metric(dashboard.metrics, "Tasks")
+        )
+        self.query_one("#metric-completed", Static).update(
+            self._render_metric(dashboard.metrics, "Completed")
+        )
+        self.query_one("#metric-running", Static).update(
+            self._render_metric(dashboard.metrics, "Running")
+        )
+        self.query_one("#metric-blocked", Static).update(
+            self._render_metric(dashboard.metrics, "Blocked")
+        )
+        self.query_one("#pipeline-content", Static).update(
+            self._render_pipeline(dashboard)
+        )
+        self.query_one("#blockers-content", Static).update(
+            self._render_blockers(dashboard)
+        )
+        self.query_one("#stage-content", Static).update(
+            self._render_stage(dashboard)
+        )
+        self.query_one("#artifact-content", Static).update(
+            self._render_artifact(dashboard)
+        )
+        self.query_one("#goal-content", Static).update(
+            dashboard.goal_brief_text or "Goal brief not available yet."
+        )
+        self.query_one("#task-content", Static).update(
+            self._render_task_panel(dashboard)
+        )
+        self.query_one("#timeline-content", Static).update(
+            self._render_timeline(dashboard.timeline)
+        )
+        self.query_one("#evidence-content", Static).update(
+            self._render_evidence(dashboard.evidence)
+        )
+        self.query_one("#actions-content", Static).update(
+            self._render_actions(dashboard)
+        )
+        self.query_one("#next-action-content", Static).update(
+            dashboard.next_action or "No pending action."
+        )
+        self.query_one("#system-content", Static).update(
+            dashboard.system_status or "System state unavailable."
+        )
+        self.query_one("#output-content", Static).update(self._render_output())
         self._update_button_visibility(view.phase)
 
-    def _format_main_content(self, title: str, content: object) -> str:
-        """Format content for human readability instead of raw JSON."""
+    def _append_output(self, text: str) -> None:
+        for line in text.splitlines() or ("",):
+            self._output_lines.append(line)
+        self._output_lines.append("")
+        self._output_lines = self._output_lines[-120:]
 
-        formatted_title = f"[bold cyan]{title}[/bold cyan]\n{'=' * len(title)}\n\n"
+    def _render_output(self) -> str:
+        return "\n".join(self._output_lines).strip() or "No console output yet."
 
-        # If it's a string (like markdown), return as-is
-        if isinstance(content, str):
-            return formatted_title + content
+    @staticmethod
+    def _render_mission_card(dashboard: TuiDashboardView) -> str:
+        return (
+            f"Mission: {dashboard.mission_title}\n"
+            f"{dashboard.mission_subtitle}\n"
+            f"Live: {dashboard.live_status}"
+        )
 
-        # If it's a Pydantic model or dict, format nicely
-        if isinstance(content, BaseModel):
-            data = content.model_dump(mode="json")
-        elif isinstance(content, dict):
-            data = content
-        else:
-            return formatted_title + str(content)
+    @staticmethod
+    def _render_metric(
+        metrics: tuple[TuiMetricCard, ...],
+        label: str,
+    ) -> str:
+        metric = next((item for item in metrics if item.label == label), None)
+        if metric is None:
+            return f"{label}\n--"
+        hint = f"\n{metric.hint}" if metric.hint else ""
+        return f"{metric.label}\n{metric.value}{hint}"
 
-        # Format key sections with headers
-        formatted_lines = []
-        for key, value in data.items():
-            # Convert snake_case to Title Case
-            display_key = key.replace("_", " ").title()
-            formatted_lines.append(f"[bold yellow]{display_key}:[/bold yellow]")
+    @staticmethod
+    def _render_pipeline(dashboard: TuiDashboardView) -> str:
+        lines: list[str] = []
+        for item in dashboard.stages:
+            marker = ">" if item.active else "-"
+            line = f"{marker} {item.stage} {item.name} [{item.status}]"
+            lines.append(line)
+            if item.detail:
+                lines.append(f"  {item.detail}")
+        return "\n".join(lines) or "No stage data."
 
-            if isinstance(value, list):
-                for item in value:
-                    formatted_lines.append(f"  • {item}")
-            elif isinstance(value, dict):
-                formatted_lines.append(json.dumps(value, indent=2, ensure_ascii=False))
-            else:
-                formatted_lines.append(f"  {value}")
-            formatted_lines.append("")
+    @staticmethod
+    def _render_blockers(dashboard: TuiDashboardView) -> str:
+        return "\n".join(f"- {item}" for item in dashboard.blockers) or "- none"
 
-        return formatted_title + "\n".join(formatted_lines)
+    @staticmethod
+    def _render_stage(dashboard: TuiDashboardView) -> str:
+        return (
+            f"{dashboard.current_stage_title}\n"
+            f"status: {dashboard.current_stage_status}\n\n"
+            f"{dashboard.current_stage_summary}"
+        )
+
+    @staticmethod
+    def _render_artifact(dashboard: TuiDashboardView) -> str:
+        lines = [dashboard.artifact_title]
+        if dashboard.artifact_subtitle:
+            lines.append(dashboard.artifact_subtitle)
+        if dashboard.artifact_versions:
+            version_text = " ".join(
+                f"[{item.label}]" if item.current else item.label
+                for item in dashboard.artifact_versions
+            )
+            lines.append(f"versions: {version_text}")
+        if dashboard.artifact_notes:
+            lines.append("")
+            lines.extend(f"- {note}" for note in dashboard.artifact_notes)
+        if dashboard.artifact_body:
+            lines.append("")
+            lines.append(dashboard.artifact_body)
+        return "\n".join(lines)
+
+    @staticmethod
+    def _render_task_panel(dashboard: TuiDashboardView) -> str:
+        lines = [dashboard.task_tree_text or "Task tree not available yet."]
+        if dashboard.task_rows:
+            lines.append("")
+            lines.append("Current Tasks")
+            for row in dashboard.task_rows:
+                module = f" ({row.module})" if row.module else ""
+                lines.append(f"- {row.task_id} {row.title}{module} [{row.status}]")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _render_timeline(entries: tuple[TuiTimelineEntry, ...]) -> str:
+        if not entries:
+            return "Timeline is empty."
+        return "\n".join(
+            f"{item.timestamp} {item.title}\n  {item.detail}"
+            for item in entries
+        )
+
+    @staticmethod
+    def _render_evidence(entries: tuple[TuiEvidenceItem, ...]) -> str:
+        if not entries:
+            return "No evidence summary."
+        lines: list[str] = []
+        for item in entries:
+            lines.append(f"{item.label}: {item.value}")
+            if item.detail:
+                lines.append(f"  {item.detail}")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _render_actions(dashboard: TuiDashboardView) -> str:
+        lines = [f"- {item}" for item in dashboard.quick_actions]
+        lines.append("")
+        lines.append("Use the command bar for deep inspect selectors.")
+        return "\n".join(lines)
 
     def _command_for_button(self, button_id: str | None) -> str | None:
         return self._presenter.command_for_button(button_id)
 
     def _update_button_visibility(self, phase: object) -> None:
         visible_button_ids = self._visible_button_ids_for_phase(phase)
-        for button in self.query("#action-buttons Button"):
+        buttons = list(self.query("#action-buttons-top Button"))
+        buttons.extend(self.query("#action-buttons-bottom Button"))
+        for button in buttons:
             button.display = visible_button_ids is None or button.id in visible_button_ids
 
     def _visible_button_ids_for_phase(self, phase: object) -> frozenset[str] | None:

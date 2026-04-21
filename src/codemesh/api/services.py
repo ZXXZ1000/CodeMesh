@@ -43,6 +43,58 @@ class MissionApiService(Protocol):
     def get_mission(self, mission_id: str) -> Any:
         """Return a serializable mission detail payload."""
 
+    def get_stage_statuses(self, mission_id: str) -> Any:
+        """Return the front-end stage rail summary for one mission."""
+
+    def list_approvals(
+        self,
+        *,
+        status: str | None = None,
+        mission_id: str | None = None,
+    ) -> Any:
+        """Return front-end approval inbox items."""
+
+    def get_approval(self, approval_id: str) -> Any:
+        """Return one approval detail payload."""
+
+    def get_execution_summary(self, mission_id: str) -> Any:
+        """Return the front-end execution summary for one mission."""
+
+    def get_integrity_summary(self, mission_id: str) -> Any:
+        """Return the front-end integrity summary for one mission."""
+
+    def list_artifact_library(
+        self,
+        mission_id: str,
+        *,
+        artifact_type: str | None = None,
+    ) -> Any:
+        """Return the front-end artifact library list for one mission."""
+
+    def get_artifact_detail(self, artifact_id: str) -> Any:
+        """Return one artifact detail payload."""
+
+    def get_artifact_versions(self, artifact_id: str) -> Any:
+        """Return the version lineage payload for one artifact."""
+
+    def export_artifact(self, artifact_id: str, *, format: str = "json") -> Any:
+        """Return an exported artifact payload in a user-consumable format."""
+
+    def get_artifact_diff(
+        self,
+        artifact_id: str,
+        *,
+        from_version: int | None = None,
+        to_version: int | None = None,
+    ) -> Any:
+        """Return a version diff payload for one artifact lineage."""
+
+    def get_reviews_summary(self, mission_id: str) -> Any:
+        """Return the front-end review summary for one mission."""
+
+    def get_strategic_validation(self, mission_id: str) -> Any:
+        """Return the front-end strategic validation summary for one mission."""
+
     def delete_mission(self, mission_id: str) -> Any:
         """Delete one mission and return a serializable deletion payload."""
 
@@ -64,6 +116,9 @@ class MissionApiService(Protocol):
     def get_architecture_document(self, mission_id: str) -> Any:
         """Return the approved architecture document payload after Gate A approval."""
 
+    def get_product_execution_mapping(self, mission_id: str) -> Any:
+        """Return the Gate B product-to-execution traceability payload."""
+
     def get_cards(self, mission_id: str) -> Any:
         """Return the serialized viewpoint cards payload."""
 
@@ -75,6 +130,9 @@ class MissionApiService(Protocol):
 
     def get_gate_markdown(self, mission_id: str, gate_name: Any) -> Any:
         """Return the human-readable markdown for a gate review package."""
+
+    def get_gate_markdown_audit(self, mission_id: str, gate_name: Any) -> Any:
+        """Return the audit markdown for a gate review package."""
 
     def get_acceptance(self, mission_id: str) -> Any:
         """Return the mission acceptance payload."""
@@ -268,6 +326,11 @@ _GATE_MARKDOWN_METHOD_NAMES = (
     "get_gate_review_markdown",
     "get_gate_doc",
 )
+_GATE_AUDIT_MARKDOWN_METHOD_NAMES = (
+    "get_gate_markdown_audit",
+    "get_gate_review_markdown_audit",
+    "get_gate_audit_doc",
+)
 
 
 def invoke_brainstorm_markdown(
@@ -296,6 +359,22 @@ def invoke_gate_markdown(
         positional_args=(mission_id, gate_name),
         unavailable_message=(
             "gate markdown is not available for this mission/runtime yet; "
+            "run 'inspect targets' for supported selectors"
+        ),
+    )
+
+
+def invoke_gate_markdown_audit(
+    service: MissionApiService,
+    mission_id: str,
+    gate_name: Any,
+) -> str:
+    return _invoke_markdown_method(
+        service,
+        method_names=_GATE_AUDIT_MARKDOWN_METHOD_NAMES,
+        positional_args=(mission_id, gate_name),
+        unavailable_message=(
+            "gate audit markdown is not available for this mission/runtime yet; "
             "run 'inspect targets' for supported selectors"
         ),
     )
@@ -547,6 +626,8 @@ __all__ = [
     "MissionNotFoundError",
     "MissionRuntime",
     "MissionServiceUnavailableError",
+    "invoke_gate_markdown",
+    "invoke_gate_markdown_audit",
     "invoke_task_intervention",
     "invoke_workspace_recovery",
 ]

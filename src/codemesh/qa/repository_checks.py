@@ -22,22 +22,64 @@ class RepositoryCheckService:
     def __init__(self, config: RepositoryCheckConfig | None = None) -> None:
         self._config = config or RepositoryCheckConfig()
 
-    def check_unique_test_basenames(self, test_files: Iterable[Path]) -> CheckResult:
+    def check_unique_test_basenames(
+        self,
+        test_files: Iterable[Path],
+        *,
+        touched_test_files: Iterable[Path] | None = None,
+    ) -> CheckResult:
         grouped: dict[str, list[str]] = defaultdict(list)
+        normalized_touched = (
+            None
+            if touched_test_files is None
+            else {
+                Path(path).expanduser().resolve().as_posix()
+                for path in touched_test_files
+            }
+        )
         for path in test_files:
             grouped[path.name].append(path.as_posix())
 
-        duplicates = {
-            basename: sorted(paths) for basename, paths in grouped.items() if len(paths) > 1
-        }
-        if duplicates:
+        touched_duplicates: dict[str, list[str]] = {}
+        baseline_duplicates: dict[str, list[str]] = {}
+        for basename, paths in grouped.items():
+            if len(paths) <= 1:
+                continue
+            sorted_paths = sorted(paths)
+            if normalized_touched is None:
+                touched_duplicates[basename] = sorted_paths
+                continue
+            if any(
+                Path(path).expanduser().resolve().as_posix() in normalized_touched
+                for path in sorted_paths
+            ):
+                touched_duplicates[basename] = sorted_paths
+            else:
+                baseline_duplicates[basename] = sorted_paths
+
+        if touched_duplicates:
             detail = "; ".join(
-                f"{basename}: {', '.join(paths)}" for basename, paths in sorted(duplicates.items())
+                f"{basename}: {', '.join(paths)}"
+                for basename, paths in sorted(touched_duplicates.items())
             )
             return CheckResult(
                 name="test_module_uniqueness",
                 status=CheckStatus.FAIL,
                 detail=f"duplicate test basenames detected: {detail}",
+            )
+
+        if baseline_duplicates:
+            detail = "; ".join(
+                f"{basename}: {', '.join(paths)}"
+                for basename, paths in sorted(baseline_duplicates.items())
+            )
+            return CheckResult(
+                name="test_module_uniqueness",
+                status=CheckStatus.PASS,
+                detail=(
+                    "touched test basenames stayed unique; baseline debt outside touched scope: "
+                    f"{detail}"
+                ),
             )
 
         return CheckResult(
@@ -94,21 +136,47 @@ class RepositoryCheckService:
         python_files: Iterable[Path],
         *,
         max_lines: int | None = None,
+        touched_python_files: Iterable[Path] | None = None,
     ) -> CheckResult:
         effective_limit = max_lines or self._config.max_python_file_lines
-        offenders: list[str] = []
+        normalized_touched = (
+            None
+            if touched_python_files is None
+            else {
+                Path(path).expanduser().resolve().as_posix()
+                for path in touched_python_files
+            }
+        )
+        touched_offenders: list[str] = []
+        baseline_offenders: list[str] = []
         for path in python_files:
+            normalized_path = path.expanduser().resolve().as_posix()
             line_count = len(path.read_text(encoding="utf-8").splitlines())
             if line_count > effective_limit:
-                offenders.append(f"{path.as_posix()} ({line_count} lines)")
+                offender = f"{path.as_posix()} ({line_count} lines)"
+                if normalized_touched is None or normalized_path in normalized_touched:
+                    touched_offenders.append(offender)
+                else:
+                    baseline_offenders.append(offender)
 
-        if offenders:
+        if touched_offenders:
             return CheckResult(
                 name="python_file_line_limit",
                 status=CheckStatus.FAIL,
                 detail=(
                     f"python files exceeded {effective_limit} lines: "
-                    + ", ".join(sorted(offenders))
+                    + ", ".join(sorted(touched_offenders))
+                ),
+            )
+
+        if baseline_offenders:
+            return CheckResult(
+                name="python_file_line_limit",
+                status=CheckStatus.PASS,
+                detail=(
+                    "touched python files stayed within the "
+                    f"{effective_limit}-line limit; baseline debt outside touched scope: "
+                    + ", ".join(sorted(baseline_offenders))
                 ),
             )
 
@@ -209,6 +277,7 @@ class RepositoryCheckService:
         python_files: Iterable[Path],
         init_files: Iterable[Path],
         config: RepositoryCheckConfig | None = None,
+        touched_python_files: Iterable[Path] | None = None,
     ) -> RepositoryQAReport:
         effective_config = config or self._config
         working_directory = self._resolve_command_working_directory(
@@ -223,6 +292,7 @@ class RepositoryCheckService:
             init_files=init_files,
             config=effective_config,
             working_directory=working_directory,
+            touched_python_files=touched_python_files,
         )
         status = self._derive_report_status(checks)
         passed = sum(1 for check in checks if check.status == CheckStatus.PASS)
@@ -264,6 +334,7 @@ class RepositoryCheckService:
         init_files: Iterable[Path],
         config: RepositoryCheckConfig,
         working_directory: Path,
+        touched_python_files: Iterable[Path] | None,
     ) -> tuple[CheckResult, ...]:
         test_files_tuple = tuple(test_files)
         python_files_tuple = tuple(python_files)
@@ -272,12 +343,16 @@ class RepositoryCheckService:
             raise QAError("repository checks require at least one __init__.py target")
 
         return (
-            self.check_unique_test_basenames(test_files_tuple),
+            self.check_unique_test_basenames(
+                test_files_tuple,
+                touched_test_files=touched_python_files,
+            ),
             self.check_no_syspath_injection(python_files_tuple),
             self.check_public_init_exports(init_files_tuple),
             self.check_python_file_line_limit(
                 python_files_tuple,
                 max_lines=config.max_python_file_lines,
+                touched_python_files=touched_python_files,
             ),
             self.check_domain_purity(
                 python_files_tuple,

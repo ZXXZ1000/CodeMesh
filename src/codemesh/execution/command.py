@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 from dataclasses import dataclass
@@ -20,6 +21,10 @@ from codemesh.execution.models import (
     ExecutorFailureKind,
     RetryDirective,
 )
+
+DEFAULT_EXECUTOR_ENV = {
+    "PYTHONDONTWRITEBYTECODE": "1",
+}
 
 
 @dataclass(frozen=True)
@@ -94,12 +99,16 @@ class CommandCodexExecutor:
         request: ExecutionRequest,
     ) -> ExecutionReport | _AttemptFailure:
         try:
+            env = dict(os.environ)
+            for key, value in DEFAULT_EXECUTOR_ENV.items():
+                env.setdefault(key, value)
             completed = subprocess.run(
                 self._command,
                 input=json.dumps(payload, ensure_ascii=False),
                 text=True,
                 capture_output=True,
                 cwd=request.codebase_root,
+                env=env,
                 check=False,
                 timeout=self._timeout_seconds,
             )

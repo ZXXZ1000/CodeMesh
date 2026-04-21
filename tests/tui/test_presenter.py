@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,6 +10,7 @@ from codemesh.app import build_runtime
 from codemesh.execution import StubExecutor
 from codemesh.gates import GateAction, GateDecision, GateName
 from codemesh.missions import MissionControlError, MissionNotFoundError
+from codemesh.missions.events import MissionEventStore
 from codemesh.tui import CodeMeshTuiPresenter
 
 
@@ -27,6 +29,7 @@ class _TuiWorkspaceService:
         self.current_gate = current_gate
         self.recommended_surface = recommended_surface
         self.latest_trace_id = latest_trace_id
+        self._event_store = MissionEventStore()
         self._proposals = [
             {
                 "proposal_id": "P-1",
@@ -84,6 +87,11 @@ class _TuiWorkspaceService:
                 openable=False,
             ),
         }
+        self._event_store.append(
+            mission_id="mission-001",
+            event_type="mission:created",
+            payload={"mission_id": "mission-001"},
+        )
 
     def get_mission(self, mission_id: str) -> SimpleNamespace:
         del mission_id
@@ -93,9 +101,142 @@ class _TuiWorkspaceService:
                 status=SimpleNamespace(value=self.status),
                 current_gate=self.current_gate,
             ),
+            raw_request="Upgrade the mission control desk",
             planning_modules=("tui",),
             acceptance_summary=SimpleNamespace(accepted=False),
         )
+
+    def get_stage_statuses(self, mission_id: str) -> dict[str, object]:
+        del mission_id
+        return {
+            "mission_id": "mission-001",
+            "stages": (
+                {
+                    "stage": "S1",
+                    "name": "Product Convergence",
+                    "status": "completed",
+                    "main_artifact_id": "art-product",
+                    "approval_id": None,
+                    "blocked_by": None,
+                },
+                {
+                    "stage": "S2",
+                    "name": "Architecture Convergence",
+                    "status": "completed",
+                    "main_artifact_id": "art-architecture",
+                    "approval_id": None,
+                    "blocked_by": None,
+                },
+                {
+                    "stage": "S3",
+                    "name": "Task Decomposition",
+                    "status": "completed",
+                    "main_artifact_id": "art-goal",
+                    "approval_id": None,
+                    "blocked_by": None,
+                },
+                {
+                    "stage": "S4",
+                    "name": "Execution & Verification",
+                    "status": "running" if self.phase == "executing" else "waiting_human_approval",
+                    "main_artifact_id": "art-task-tree",
+                    "approval_id": "apv-001" if self.current_gate is not None else None,
+                    "blocked_by": None,
+                },
+                {
+                    "stage": "S5",
+                    "name": "Strategic Acceptance",
+                    "status": "not_started",
+                    "main_artifact_id": None,
+                    "approval_id": None,
+                    "blocked_by": None,
+                },
+            ),
+        }
+
+    def list_artifact_library(
+        self,
+        mission_id: str,
+        *,
+        artifact_type: str | None = None,
+    ) -> dict[str, object]:
+        del mission_id, artifact_type
+        return {
+            "mission_id": "mission-001",
+            "items": (
+                {
+                    "artifact_id": "art-task-tree",
+                    "artifact_type": "task_tree",
+                    "title": "Task Tree",
+                    "status": "current",
+                    "stage": "S4",
+                },
+                {
+                    "artifact_id": "art-goal",
+                    "artifact_type": "goal_brief",
+                    "title": "Goal Brief",
+                    "status": "current",
+                    "stage": "S3",
+                },
+            ),
+        }
+
+    def get_artifact_versions(self, artifact_id: str) -> dict[str, object]:
+        del artifact_id
+        return {
+            "versions": (
+                {"lineage_version": 1, "status": "superseded"},
+                {"lineage_version": 2, "status": "current"},
+            )
+        }
+
+    def get_execution_summary(self, mission_id: str) -> dict[str, object]:
+        del mission_id
+        return {
+            "mission_id": "mission-001",
+            "status": "running",
+            "summary": "execution is active with one blocked task",
+            "total_tasks": 3,
+            "completed": 1,
+            "running": 1,
+            "blocked": 1,
+            "failed": 0,
+            "not_started": 1,
+            "current_tasks": (
+                {
+                    "task_id": "T-3",
+                    "title": "Inspect retained workspace",
+                    "module": "execution",
+                    "status": "blocked",
+                },
+            ),
+        }
+
+    def get_integrity_summary(self, mission_id: str) -> dict[str, object]:
+        del mission_id
+        return {
+            "mission_id": "mission-001",
+            "status": "warning",
+            "configured_executor_kind": "codex",
+            "summary": "workspace lifecycle still needs attention",
+            "issues": ("workspace lifecycle still needs attention",),
+        }
+
+    def get_reviews_summary(self, mission_id: str) -> dict[str, object]:
+        del mission_id
+        return {
+            "mission_id": "mission-001",
+            "status": "blocked",
+            "final_decision": "rework_required",
+            "items": (
+                {
+                    "review_id": "rev-1",
+                    "title": "Repository QA",
+                    "summary": "repository QA found a blocking check",
+                    "status": "blocked",
+                },
+            ),
+        }
 
     def get_gate_packet(self, mission_id: str, gate_name: GateName) -> SimpleNamespace:
         del mission_id, gate_name
@@ -152,13 +293,11 @@ class _TuiWorkspaceService:
 
     def get_timeline(self, mission_id: str) -> list[SimpleNamespace]:
         del mission_id
-        return [
-            SimpleNamespace(
-                event_id=1,
-                event_type="mission:created",
-                payload={"mission_id": "mission-001"},
-            )
-        ]
+        return list(self._event_store.list_events("mission-001"))
+
+    def subscribe_events(self, mission_id: str):
+        del mission_id
+        return self._event_store.subscribe("mission-001")
 
     def get_operations_summary(self, mission_id: str) -> dict[str, object]:
         del mission_id
@@ -355,6 +494,35 @@ class _TuiWorkspaceService:
             ],
         }
 
+    def get_goal_brief(self, mission_id: str) -> dict[str, object]:
+        del mission_id
+        return {
+            "commander_intent": "Keep the mission desk explicit, reviewable, and auditable.",
+            "success_criteria": [
+                "Current stage is obvious",
+                "Evidence is visible",
+                "Blocked work is immediately obvious",
+            ],
+            "non_goals": [
+                "Do not hide approval state",
+            ],
+        }
+
+    def get_product_document(self, mission_id: str) -> dict[str, object]:
+        del mission_id
+        return {
+            "artifact_type": "product_document",
+            "target_user": "operator",
+            "recommended_option": "mission-control-desk",
+        }
+
+    def get_architecture_document(self, mission_id: str) -> dict[str, object]:
+        del mission_id
+        return {
+            "artifact_type": "architecture_document",
+            "responsibilities": ["tui", "api", "observability"],
+        }
+
     def get_operation_traces(self, mission_id: str) -> list[dict[str, object]]:
         del mission_id
         return deepcopy(self._operation_traces)
@@ -382,6 +550,27 @@ class _TuiWorkspaceService:
             f"Current gate: {gate_name.value}\n\n"
             "## Approval focus\n"
             "- Check whether the human-readable evidence is sufficient."
+        )
+
+    def get_gate_markdown_audit(self, mission_id: str, gate_name: GateName) -> str:
+        del mission_id
+        return (
+            "# Gate Review Audit\n\n"
+            f"Current gate: {gate_name.value}\n\n"
+            "## Role Prompt\n"
+            "Strategic Owner keeps the goal boundary explicit."
+        )
+
+    def emit_live_event(
+        self,
+        *,
+        event_type: str,
+        payload: dict[str, object],
+    ) -> None:
+        self._event_store.append(
+            mission_id="mission-001",
+            event_type=event_type,
+            payload=payload,
         )
 
     @staticmethod
@@ -473,7 +662,9 @@ def test_tui_presenter_supports_status_inspect_and_approve_flow(tmp_path) -> Non
     status_result = presenter.run_command("status")
 
     assert initial_view.phase == "gate_a_pending"
-    assert initial_view.main_title == "Gate Packet"
+    assert initial_view.main_title == "Product Document"
+    assert initial_view.dashboard.current_stage_title.startswith("S1")
+    assert initial_view.dashboard.artifact_title == "Product Document"
     assert '"artifact_type": "mission_brief"' in brief_result.output
     assert brief_result.view.main_title == "Mission Brief"
     assert gate_a_result.view.phase != "gate_a_pending"
@@ -620,7 +811,7 @@ def test_tui_presenter_back_restores_default_main_panel_after_watch(tmp_path) ->
     result = presenter.run_command("back")
 
     assert result.output == "main panel restored from watch mode"
-    assert result.view.main_title == "Gate Packet"
+    assert result.view.main_title == "Product Document"
 
 
 def test_tui_presenter_watch_back_restores_previous_explicit_focus(tmp_path) -> None:
@@ -780,6 +971,40 @@ def test_tui_presenter_next_surfaces_ranked_actions_with_reason() -> None:
     assert "next" in result.view.actions_text
 
 
+def test_tui_presenter_builds_dashboard_summary_from_observation_surfaces() -> None:
+    presenter = _build_workspace_presenter()
+
+    view = presenter.build_view()
+
+    assert view.dashboard.mission_title == "Upgrade the mission control desk"
+    assert view.dashboard.metrics[0].label == "Progress"
+    assert view.dashboard.current_stage_title == "S4 Execution & Verification"
+    assert view.dashboard.evidence[0].label == "Execution"
+    assert "workspace lifecycle still needs attention" in view.dashboard.system_status
+    assert "inspect task_tree" in view.dashboard.next_action
+    assert view.dashboard.timeline[0].title == "mission:created"
+
+
+def test_tui_presenter_receives_live_event_from_subscription() -> None:
+    presenter = _build_workspace_presenter()
+    service = presenter.runtime.mission_control_service
+
+    async def _exercise() -> dict[str, object] | None:
+        waiter = asyncio.create_task(presenter.receive_next_event(timeout=0.5))
+        await asyncio.sleep(0.01)
+        service.emit_live_event(
+            event_type="execution:blocked",
+            payload={"status": "blocked", "task_id": "T-3"},
+        )
+        return await waiter
+
+    event = asyncio.run(_exercise())
+
+    assert event is not None
+    assert event["event_type"] == "execution:blocked"
+    assert "execution:blocked" in presenter.last_live_event
+
+
 def test_tui_presenter_can_focus_runtime_health() -> None:
     presenter = _build_workspace_presenter()
 
@@ -837,6 +1062,20 @@ def test_tui_presenter_can_focus_gate_markdown() -> None:
     assert "Check whether the human-readable evidence is sufficient." in result.view.main_text
 
 
+def test_tui_presenter_can_focus_gate_markdown_audit() -> None:
+    presenter = _build_workspace_presenter(
+        phase="gate_a_pending",
+        current_gate=GateName.GATE_A,
+    )
+
+    result = presenter.run_command("inspect gate-markdown-audit")
+
+    assert result.view.main_title == "Gate Markdown Audit"
+    assert "Gate Review Audit" in result.view.main_text
+    assert "Current gate: gate_a" in result.view.main_text
+    assert "Strategic Owner keeps the goal boundary explicit." in result.view.main_text
+
+
 def test_tui_presenter_intervene_skip_outputs_structured_payload() -> None:
     presenter = _build_workspace_presenter()
 
@@ -880,3 +1119,4 @@ def test_tui_presenter_inspect_targets_lists_markdown_selectors() -> None:
 
     assert '"brainstorm-markdown"' in result.output
     assert '"gate-markdown"' in result.output
+    assert '"gate-markdown-audit"' in result.output

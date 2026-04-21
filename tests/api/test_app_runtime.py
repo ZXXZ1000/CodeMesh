@@ -3,10 +3,14 @@ from __future__ import annotations
 import asyncio
 
 from fastapi.testclient import TestClient
-from test_app import FakeMissionService, FakeRuntime
 
 from codemesh.api import create_app
-from codemesh.api.app import _build_sse_messages, _stream_sse_messages
+from codemesh.api.app import (
+    _build_sse_messages,
+    _stream_observation_messages,
+    _stream_sse_messages,
+)
+from tests.api.test_app import FakeMissionService, FakeRuntime
 
 
 def test_build_sse_messages_supports_replay_and_snapshot_fallback() -> None:
@@ -62,6 +66,44 @@ def test_stream_sse_messages_emits_live_events_after_replay() -> None:
     payload = asyncio.run(collect())
 
     assert "event: task:execution_completed" in payload
+
+
+def test_stream_observation_messages_emits_snapshot_and_live_update() -> None:
+    service = FakeMissionService()
+
+    class FakeStreamingRequest:
+        async def is_disconnected(self) -> bool:
+            return False
+
+    async def collect() -> tuple[str, str]:
+        stream = _stream_observation_messages(
+            service=service,
+            mission_id="mission-001",
+            request=FakeStreamingRequest(),
+            surface="execution",
+        )
+        first = await stream.__anext__()
+
+        async def publish() -> None:
+            await asyncio.sleep(0.05)
+            service._append_event(
+                "mission-001",
+                "task:execution_completed",
+                {"task_id": "T-1", "status": "succeeded"},
+            )
+
+        publisher = asyncio.create_task(publish())
+        second = await stream.__anext__()
+        await publisher
+        await stream.aclose()
+        return first, second
+
+    snapshot_payload, live_payload = asyncio.run(collect())
+
+    assert "event: observation:execution" in snapshot_payload
+    assert '"surface": "execution"' in snapshot_payload
+    assert "event: observation:execution" in live_payload
+    assert '"source_event_type": "task:execution_completed"' in live_payload
 
 
 def test_gate_decision_endpoint_advances_mission() -> None:

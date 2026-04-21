@@ -18,6 +18,7 @@ from codemesh.execution import (
     RetryDirective,
     StubExecutor,
     build_execution_request,
+    infer_execution_mode,
 )
 from codemesh.planning import (
     ExecutionProtocol,
@@ -71,7 +72,7 @@ def test_stub_executor_returns_success_report() -> None:
     )
 
     assert report.status == ExecutionStatus.SUCCEEDED
-    assert report.changed_files == ("src/codemesh/app/",)
+    assert report.changed_files == ("src/codemesh/app/__init__.py",)
     assert report.docs_updated == ("src/codemesh/app/PROCESS.md",)
 
 
@@ -90,7 +91,7 @@ def test_stub_executor_materializes_minimal_package_surface(tmp_path) -> None:
     assert (tmp_path / "src" / "codemesh" / "app" / "PROCESS.md").exists()
 
 
-def test_stub_executor_creates_owned_test_directory_without_placeholder_files(tmp_path) -> None:
+def test_stub_executor_creates_owned_test_directory_with_branch_evidence_file(tmp_path) -> None:
     contract = build_contract().model_copy(
         update={
             "tests": ("tests/app/",),
@@ -110,10 +111,12 @@ def test_stub_executor_creates_owned_test_directory_without_placeholder_files(tm
 
     test_root = tmp_path / "tests" / "app"
     assert test_root.exists()
-    assert tuple(test_root.iterdir()) == ()
+    assert (test_root / "test_branch_stub_app.py").exists()
 
 
-def test_stub_executor_does_not_materialize_owned_test_file_placeholders(tmp_path) -> None:
+def test_stub_executor_materializes_branch_level_test_evidence_when_test_scope_is_owned(
+    tmp_path,
+) -> None:
     contract = build_contract().model_copy(
         update={
             "filesystem_scope": FilesystemScope(
@@ -131,7 +134,7 @@ def test_stub_executor_does_not_materialize_owned_test_file_placeholders(tmp_pat
     ExecutionService().run(StubExecutor(), request)
 
     assert (tmp_path / "tests" / "app").exists()
-    assert not (tmp_path / "tests" / "app" / "test_bootstrap.py").exists()
+    assert (tmp_path / "tests" / "app" / "test_bootstrap.py").exists()
 
 
 def test_stub_executor_can_return_blocked_report() -> None:
@@ -183,6 +186,20 @@ def test_build_execution_request_carries_explicit_codebase_root(tmp_path) -> Non
     assert request.codebase_root == str(tmp_path / "workspace")
 
 
+def test_build_execution_request_infers_verify_mode_from_contract_title() -> None:
+    verify_contract = build_contract().model_copy(
+        update={"title": "verify app approved slice"}
+    )
+
+    request = build_execution_request(verify_contract)
+
+    assert request.mode == ExecutorMode.VERIFY
+
+
+def test_infer_execution_mode_defaults_to_build_for_implementation_work() -> None:
+    assert infer_execution_mode(build_contract()) == ExecutorMode.BUILD
+
+
 def test_command_executor_reads_report_from_stdout(tmp_path) -> None:
     request = ExecutionRequest(
         task_id="T-1",
@@ -223,6 +240,43 @@ def test_command_executor_reads_report_from_stdout(tmp_path) -> None:
     assert report.adapter_retry_count == 0
     assert report.adapter_attempt_count == 1
     assert report.adapter_timeout_seconds == 1.5
+
+
+def test_command_executor_sets_no_bytecode_env_for_child_process(tmp_path) -> None:
+    request = ExecutionRequest(
+        task_id="T-1",
+        contract=build_contract(),
+        mode=ExecutorMode.BUILD,
+        codebase_root=str(tmp_path),
+    )
+
+    report = ExecutionService().run(
+        CommandCodexExecutor(
+            (
+                sys.executable,
+                "-c",
+                (
+                    "import json, os, sys; "
+                    "payload=json.load(sys.stdin); "
+                    "json.dump({"
+                    "'task_id': payload['task_id'], "
+                    "'mode': payload['mode'], "
+                    "'status': 'succeeded', "
+                    "'summary': 'external executor completed task', "
+                    "'changed_files': ['src/codemesh/app/__init__.py'], "
+                    "'tests_run': payload['contract']['tests'], "
+                    "'decisions': [os.environ.get('PYTHONDONTWRITEBYTECODE', 'missing')], "
+                    "'docs_updated': ['src/codemesh/app/PROCESS.md'], "
+                    "'unresolved_risks': []"
+                    "}, sys.stdout)"
+                ),
+            ),
+        ),
+        request,
+    )
+
+    assert report.status == ExecutionStatus.SUCCEEDED
+    assert report.decisions[0] == "1"
 
 
 def test_command_executor_returns_blocked_report_on_nonzero_exit(tmp_path) -> None:

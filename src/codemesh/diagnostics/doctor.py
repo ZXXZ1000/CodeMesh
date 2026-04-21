@@ -4,6 +4,7 @@ import os
 import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal, Protocol
 
 from codemesh.decision.service import (
@@ -11,6 +12,7 @@ from codemesh.decision.service import (
     ENV_CODEX_MODEL,
     ENV_USE_LLM_DECISION,
 )
+from codemesh.shared.infra import codex_runtime_environment
 
 CheckStatus = Literal["pass", "warn", "fail"]
 _TRUTHY_VALUES = frozenset({"1", "true", "yes", "on"})
@@ -23,6 +25,8 @@ class CommandRunner(Protocol):
         command: Sequence[str],
         *,
         timeout: float | None = None,
+        env: Mapping[str, str] | None = None,
+        cwd: str | Path | None = None,
     ) -> subprocess.CompletedProcess[str]:
         ...
 
@@ -71,7 +75,11 @@ def run_doctor(
         codex_check,
         _check_model_environment(active_environ),
         _check_llm_decision_environment(active_environ),
-        _check_codex_exec(active_runner, installed=codex_path is not None),
+        _check_codex_exec(
+            active_runner,
+            installed=codex_path is not None,
+            environ=active_environ,
+        ),
     ]
     return DoctorReport(
         checks=tuple(checks),
@@ -209,7 +217,12 @@ def _check_llm_decision_environment(environ: Mapping[str, str]) -> DoctorCheck:
     )
 
 
-def _check_codex_exec(runner: CommandRunner, *, installed: bool) -> DoctorCheck:
+def _check_codex_exec(
+    runner: CommandRunner,
+    *,
+    installed: bool,
+    environ: Mapping[str, str],
+) -> DoctorCheck:
     if not installed:
         return DoctorCheck(
             label="Codex CLI 测试",
@@ -218,13 +231,33 @@ def _check_codex_exec(runner: CommandRunner, *, installed: bool) -> DoctorCheck:
             suggestion="请先修复 Codex CLI 安装问题，再重新运行 `codemesh doctor`。",
         )
     try:
-        test_result = runner(("codex", "exec", "echo test"), timeout=30.0)
+        model = environ.get(ENV_CODEX_MODEL, "").strip() or DEFAULT_CODEX_MODEL
+        with codex_runtime_environment(environ) as runtime:
+            test_result = runner(
+                (
+                    "codex",
+                    "exec",
+                    "--model",
+                    model,
+                    "--ephemeral",
+                    "--skip-git-repo-check",
+                    "--color",
+                    "never",
+                    "Print ok and exit",
+                ),
+                timeout=30.0,
+                env=runtime.env,
+                cwd="/tmp",
+            )
     except OSError as exc:
         return DoctorCheck(
             label="Codex CLI 测试",
             status="fail",
             detail=f"失败（无法启动 codex exec: {exc.strerror or exc}）",
-            suggestion="请确认 `codex exec` 可在当前 shell 中直接运行。",
+            suggestion=(
+                "请确认 `codex exec --model <model> --ephemeral` "
+                "可在当前 shell 中直接运行。"
+            ),
         )
     except subprocess.TimeoutExpired:
         return DoctorCheck(
@@ -242,7 +275,11 @@ def _check_codex_exec(runner: CommandRunner, *, installed: bool) -> DoctorCheck:
             label="Codex CLI 测试",
             status="fail",
             detail=f"失败（{detail}）",
-            suggestion="请手动执行 `codex exec \"echo test\"`，检查认证、网络和权限错误。",
+            suggestion=(
+                "请手动执行 `CODEX_HOME=/tmp/codemesh-codex-home "
+                "codex exec --model <model> --ephemeral "
+                "\"Print ok and exit\"`，检查认证、网络和权限错误。"
+            ),
         )
     return DoctorCheck(
         label="Codex CLI 测试",
@@ -255,6 +292,8 @@ def _run_command(
     command: Sequence[str],
     *,
     timeout: float | None = None,
+    env: Mapping[str, str] | None = None,
+    cwd: str | Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         tuple(command),
@@ -262,6 +301,8 @@ def _run_command(
         capture_output=True,
         check=False,
         timeout=timeout,
+        env=env,
+        cwd=cwd,
     )
 
 

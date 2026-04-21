@@ -115,9 +115,9 @@ def test_plan_foundation_stores_tree_and_contracts() -> None:
 
     assert summary.mission.phase == MissionPhase.PLANNING
     assert summary.task_tree_artifact_id.endswith(":task_tree")
-    assert len(summary.task_contract_ids) == 2
-    assert len(summary.contracts) == 2
-    assert len(summary.mission.artifact_ids) == 3
+    assert len(summary.task_contract_ids) == 3
+    assert len(summary.contracts) == 3
+    assert len(summary.mission.artifact_ids) == 4
 
 
 def test_plan_foundation_supports_multiple_modules() -> None:
@@ -132,9 +132,9 @@ def test_plan_foundation_supports_multiple_modules() -> None:
     )
 
     assert summary.mission.phase == MissionPhase.PLANNING
-    assert len(summary.task_contract_ids) == 4
-    assert len(summary.contracts) == 4
-    assert len(summary.mission.artifact_ids) == 5
+    assert len(summary.task_contract_ids) == 6
+    assert len(summary.contracts) == 6
+    assert len(summary.mission.artifact_ids) == 7
 
 
 def test_execute_foundation_marks_delivery_ready_when_all_pass() -> None:
@@ -156,8 +156,8 @@ def test_execute_foundation_marks_delivery_ready_when_all_pass() -> None:
     assert executed.ready_for_gate_b is True
     assert executed.mission.phase == MissionPhase.GOVERNING
     assert executed.mission.current_gate == GateName.GATE_C
-    assert len(executed.execution_report_ids) == 2
-    assert len(executed.qa_report_ids) == 2
+    assert len(executed.execution_report_ids) == 3
+    assert len(executed.qa_report_ids) == 3
     assert len(executed.module_delivery_bundle_ids) == 1
 
 
@@ -180,8 +180,8 @@ def test_execute_foundation_marks_delivery_ready_for_multiple_modules() -> None:
     assert executed.ready_for_gate_b is True
     assert executed.mission.phase == MissionPhase.GOVERNING
     assert executed.mission.current_gate == GateName.GATE_C
-    assert len(executed.execution_report_ids) == 4
-    assert len(executed.qa_report_ids) == 4
+    assert len(executed.execution_report_ids) == 6
+    assert len(executed.qa_report_ids) == 6
     assert len(executed.branch_acceptance_report_ids) == 2
     assert len(executed.module_delivery_bundle_ids) == 2
 
@@ -334,7 +334,7 @@ def test_execute_foundation_passes_codebase_root_to_executor(tmp_path) -> None:
         executor=RecordingExecutor(),
     )
 
-    assert captured_codebase_roots == [str(tmp_path), str(tmp_path)]
+    assert captured_codebase_roots == [str(tmp_path), str(tmp_path), str(tmp_path)]
 
 
 def test_execute_foundation_materializes_task_workspaces_when_configured(tmp_path) -> None:
@@ -470,6 +470,7 @@ def test_execute_foundation_marks_retained_workspace_when_executor_blocks(tmp_pa
     assert not (workspace_path / "src" / "codemesh" / "other" / "__init__.py").exists()
     assert "src/codemesh/shared/" in metadata["visible_paths"]
     assert "tests/app/" in metadata["visible_paths"]
+    assert "tests/app/" not in metadata["managed_paths"]
     assert "src/codemesh/app/PROCESS.md" in metadata["managed_paths"]
 
 
@@ -886,7 +887,7 @@ def test_execute_foundation_can_skip_workspace_when_merge_policy_disables_it(tmp
         executor=RecordingExecutor(),
     )
 
-    assert captured_codebase_roots == [str(project_root), str(project_root)]
+    assert captured_codebase_roots == [str(project_root)] * 3
     assert not (workspace_root / planned.mission.mission_id).exists()
 
 
@@ -901,8 +902,15 @@ def test_plan_foundation_preserves_contract_module_order_for_multiple_modules() 
         acceptance_criteria=("tests pass",),
     )
 
-    assert len(summary.task_contract_ids) == 4
-    assert [contract.module for contract in summary.contracts] == ["app", "app", "api", "api"]
+    assert len(summary.task_contract_ids) == 6
+    assert [contract.module for contract in summary.contracts] == [
+        "app",
+        "app",
+        "app",
+        "api",
+        "api",
+        "api",
+    ]
 
 
 def test_execute_foundation_blocks_branch_dependents_until_composed_pass() -> None:
@@ -1210,15 +1218,11 @@ def test_execute_foundation_runs_independent_workspace_tasks_in_parallel(tmp_pat
                 peak_calls = max(peak_calls, active_calls)
             try:
                 time.sleep(0.05)
-                return ExecutionReport(
-                    task_id=request.task_id,
-                    mode=request.mode,
-                    status=ExecutionStatus.SUCCEEDED,
-                    summary=f"completed {request.task_id}",
-                    changed_files=request.contract.filesystem_scope.owned_paths,
-                    tests_run=request.contract.tests,
-                    decisions=("executor completed task",),
-                    docs_updated=(request.contract.execution_protocol.process_doc_path,),
+                return StubExecutor().execute(request).model_copy(
+                    update={
+                        "summary": f"completed {request.task_id}",
+                        "decisions": ("executor completed task",),
+                    }
                 )
             finally:
                 with lock:

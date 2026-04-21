@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
-from test_app import FakeMissionService, FakeRuntime
 
 from codemesh.api import create_app
 from codemesh.planning import PlanTemplate
+from tests.api.test_app import FakeMissionService, FakeRuntime
 
 
 def test_health_endpoint_returns_ok() -> None:
@@ -36,7 +37,17 @@ def test_organization_blueprint_endpoint_returns_runtime_contract() -> None:
     assert "architecture_document" in payload["human_approval_artifacts"]
 
 
-def test_create_mission_endpoint_runs_with_injected_service() -> None:
+@pytest.mark.parametrize(
+    ("raw_template", "expected_template"),
+    (
+        ("cli_tool", PlanTemplate.CLI_TOOL),
+        ("contract_freeze", PlanTemplate.CONTRACT_FREEZE),
+    ),
+)
+def test_create_mission_endpoint_runs_with_injected_service(
+    raw_template: str,
+    expected_template: PlanTemplate,
+) -> None:
     service = FakeMissionService()
     client = TestClient(create_app(runtime=FakeRuntime(service)))
 
@@ -45,7 +56,7 @@ def test_create_mission_endpoint_runs_with_injected_service() -> None:
         json={
             "requirement": "Build a user service",
             "module": "api",
-            "plan_template": "cli_tool",
+            "plan_template": raw_template,
         },
     )
 
@@ -55,7 +66,7 @@ def test_create_mission_endpoint_runs_with_injected_service() -> None:
     assert payload["phase"] == "gate_a_pending"
     assert payload["current_gate"] == "gate_a"
     assert service.last_create_request is not None
-    assert service.last_create_request["plan_template"] == PlanTemplate.CLI_TOOL
+    assert service.last_create_request["plan_template"] == expected_template
 
 
 def test_create_mission_endpoint_accepts_modules_list() -> None:
@@ -130,6 +141,32 @@ def test_gate_packet_endpoint_returns_serialized_review_package() -> None:
     assert payload["review_package"]["cards"][0]["role"] == "jtbd_analyst"
 
 
+def test_gate_markdown_endpoint_returns_human_view() -> None:
+    client = TestClient(create_app(runtime=FakeRuntime(FakeMissionService())))
+
+    response = client.get("/api/v1/missions/mission-001/gates/gate_a/markdown")
+
+    assert response.status_code == 200
+    payload = response.json()["payload"]
+    assert payload["gate"] == "gate_a"
+    assert payload["view"] == "human"
+    assert "Gate Review" in payload["markdown"]
+    assert "Approval focus" in payload["markdown"]
+
+
+def test_gate_markdown_endpoint_returns_audit_view() -> None:
+    client = TestClient(create_app(runtime=FakeRuntime(FakeMissionService())))
+
+    response = client.get("/api/v1/missions/mission-001/gates/gate_a/markdown?view=audit")
+
+    assert response.status_code == 200
+    payload = response.json()["payload"]
+    assert payload["gate"] == "gate_a"
+    assert payload["view"] == "audit"
+    assert "Gate Review Audit" in payload["markdown"]
+    assert "```text" in payload["markdown"]
+
+
 def test_gate_packets_endpoint_returns_all_gate_packets() -> None:
     client = TestClient(create_app(runtime=FakeRuntime(FakeMissionService())))
 
@@ -161,6 +198,9 @@ def test_artifact_endpoints_return_serialized_payloads() -> None:
     product_document_response = client.get("/api/v1/missions/mission-001/product-document")
     architecture_document_response = client.get(
         "/api/v1/missions/mission-001/architecture-document"
+    )
+    product_execution_mapping_response = client.get(
+        "/api/v1/missions/mission-001/product-execution-mapping"
     )
     cards_response = client.get("/api/v1/missions/mission-001/cards")
     memo_response = client.get("/api/v1/missions/mission-001/option-memo")
@@ -213,6 +253,15 @@ def test_artifact_endpoints_return_serialized_payloads() -> None:
         architecture_document_response.json()["payload"]["product_document_ref"]
         == "product_document:mission-001"
     )
+    assert product_execution_mapping_response.status_code == 200
+    assert (
+        product_execution_mapping_response.json()["payload"]["artifact_type"]
+        == "product_execution_mapping"
+    )
+    assert (
+        product_execution_mapping_response.json()["payload"]["entries"][0]["product_scope_refs"]
+        == ["app"]
+    )
     assert cards_response.status_code == 200
     assert cards_response.json()["payload"][0]["role"] == "jtbd_analyst"
     assert memo_response.status_code == 200
@@ -220,6 +269,10 @@ def test_artifact_endpoints_return_serialized_payloads() -> None:
     assert acceptance_response.status_code == 200
     assert acceptance_response.json()["payload"]["accepted"] is True
     assert artifact_refs_response.status_code == 200
+    assert (
+        artifact_refs_response.json()["payload"]["product_execution_mapping_id"]
+        == "product_execution_mapping:mission-001"
+    )
     assert artifact_refs_response.json()["payload"]["task_tree_id"] == "mission-001:task_tree"
     assert task_tree_response.status_code == 200
     assert any(
@@ -355,4 +408,3 @@ def test_upward_review_chain_endpoint_returns_serialized_payload() -> None:
     assert payload["artifact_type"] == "upward_review_chain"
     assert payload["overall_status"] == "blocked"
     assert payload["layers"][0]["layer_id"] == "L4"
-

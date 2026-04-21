@@ -62,8 +62,16 @@ class FakeStrategy:
         product_document_ref: str | None = None,
         plan_template: object | None = None,
         revision_comments: tuple[str, ...] = (),
+        progress_callback=None,
     ) -> ArchitectureBundle:
-        del product_document, mission_brief, option_memo, product_document_ref, plan_template
+        del (
+            product_document,
+            mission_brief,
+            option_memo,
+            product_document_ref,
+            plan_template,
+            progress_callback,
+        )
         self.calls.append((modules, revision_comments))
         if self._error is not None:
             raise self._error
@@ -87,8 +95,11 @@ def test_architecture_service_builds_bundle_from_approved_product_document() -> 
     assert bundle.architecture_document.product_document_ref == "product_document:mission-123"
     assert bundle.architecture_document.review_synthesis
     assert bundle.architecture_document.approval_recommendation is not None
+    assert bundle.architecture_document.approval_recommendation.startswith("approve:")
     assert bundle.architecture_document.review_risks
+    assert bundle.architecture_document.architecture_invariants
     assert "Architecture integrator summary:" in bundle.architecture_document.decision_rationale
+    assert "Approval verdict: approve" in bundle.architecture_document.decision_rationale
     assert bundle.oss_leverage_memo.decision
     assert len(bundle.cards) == 7
     assert bundle.cards[0].role == ArchitectureRole.OPEN_SOURCE_LEVERAGE_ANALYST
@@ -101,7 +112,9 @@ def test_architecture_service_exposes_role_prompts() -> None:
 
     assert "delivery_architect" in prompt
     assert "Do not let atomic executors define their own scope." in prompt
+    assert "Use approval language" in prompt
     assert "response_markdown" in prompt
+    assert "required_branches" in prompt
 
 
 def test_architecture_service_supports_strategy_injection() -> None:

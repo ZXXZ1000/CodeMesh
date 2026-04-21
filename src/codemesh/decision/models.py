@@ -229,9 +229,21 @@ class GoalBrief(StrictModel):
     out_of_scope: tuple[str, ...] = ()
     acceptance_criteria: tuple[str, ...] = ()
     risk_boundaries: tuple[str, ...] = ()
+    approved_product_modules: tuple[str, ...] = ()
+    execution_modules: tuple[str, ...] = ()
+    module_traceability: tuple[str, ...] = ()
+    product_execution_mapping_ref: str | None = None
     coding_profile: CodingProfile
 
-    @field_validator("in_scope", "out_of_scope", "acceptance_criteria", "risk_boundaries")
+    @field_validator(
+        "in_scope",
+        "out_of_scope",
+        "acceptance_criteria",
+        "risk_boundaries",
+        "approved_product_modules",
+        "execution_modules",
+        "module_traceability",
+    )
     @classmethod
     def _normalize_goal_text_sequences(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(item.strip() for item in value if item.strip())
@@ -363,6 +375,28 @@ class OptionMemo(StrictModel):
         return tuple(item.strip() for item in value if item.strip())
 
 
+class UserStory(StrictModel):
+    title: NormalizedText
+    description: NormalizedText
+    acceptance_criteria: tuple[str, ...] = Field(min_length=1)
+
+    @field_validator("acceptance_criteria")
+    @classmethod
+    def _normalize_story_acceptance(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(item.strip() for item in value if item.strip())
+
+
+def _infer_primary_story_actor(goal: str) -> str:
+    lowered = goal.lower()
+    if any(token in lowered for token in ("api", "service", "sdk", "http")):
+        return "integrating developer"
+    if any(token in lowered for token in ("cli", "shell", "tui", "operator")):
+        return "operator"
+    if any(token in lowered for token in ("approval", "review", "gate")):
+        return "human approver"
+    return "operator"
+
+
 class ProductDocument(StrictModel):
     artifact_type: Literal["product_document"] = "product_document"
     version: int = 1
@@ -371,6 +405,8 @@ class ProductDocument(StrictModel):
     problem_statement: NormalizedText
     target_outcome: NormalizedText
     user_value: NormalizedText
+    product_narrative: NormalizedText = "Product narrative pending explicit convergence."
+    user_stories: tuple[UserStory, ...] = ()
     in_scope: tuple[str, ...] = ()
     out_of_scope: tuple[str, ...] = ()
     constraints: tuple[str, ...] = ()
@@ -418,6 +454,10 @@ class ProductDocument(StrictModel):
             (card for card in cards if card.role is ViewpointRole.BUSINESS_RISK_ANALYST),
             None,
         )
+        ux_card = next(
+            (card for card in cards if card.role is ViewpointRole.UX_FLOW_DESIGNER),
+            None,
+        )
         problem_statement = (
             jtbd_card.summary
             if jtbd_card is not None
@@ -454,12 +494,95 @@ class ProductDocument(StrictModel):
                 for risk in card.risks
             )
         )
+        primary_actor = _infer_primary_story_actor(brief.goal)
+        product_narrative = (
+            "The approved slice begins with a real operator need: "
+            f"{problem_statement} "
+            "The product must carry one bounded path from that trigger to a visible result: "
+            f"{target_outcome} "
+            "Human approval remains anchored to the promised user value, the explicit "
+            f"non-goals, and the acceptance checks that keep the slice honest: {user_value}"
+        )
+        user_stories = (
+            UserStory(
+                title="Primary Value Story",
+                description=(
+                    f"As an {primary_actor}, I want one bounded path for {brief.goal} "
+                    f"so that I can reach the approved outcome without waiting for a "
+                    "future rewrite."
+                ),
+                acceptance_criteria=tuple(
+                    dict.fromkeys(
+                        (
+                            *brief.acceptance_criteria[:2],
+                            f"{primary_actor} can identify the approved slice without "
+                            "reading architecture jargon",
+                            f"the delivered slice preserves the promised outcome: {target_outcome}",
+                        )
+                    )
+                ),
+            ),
+            UserStory(
+                title="Operator Flow Story",
+                description=(
+                    "As the operator, I want one complete interaction path through the "
+                    "approved slice so that I can enter, act, observe progress, and finish "
+                    "without guessing the next step."
+                ),
+                acceptance_criteria=tuple(
+                    dict.fromkeys(
+                        (
+                            *tuple(
+                                f"the approved flow keeps this step explicit: {step}"
+                                for step in (ux_card.implementation_path[:2] if ux_card else ())
+                            ),
+                            (
+                                "the first approved path includes a visible result "
+                                "and a recovery path"
+                            ),
+                            (
+                                "the interaction stays inside the approved scope "
+                                "without future-only branches"
+                            ),
+                        )
+                    )
+                ),
+            ),
+            UserStory(
+                title="Approval Story",
+                description=(
+                    "As the human approver, I want the product package to show one clear "
+                    "value promise, explicit risks, and visible non-goals so that I can "
+                    "approve or send back the slice without ambiguity."
+                ),
+                acceptance_criteria=tuple(
+                    dict.fromkeys(
+                        (
+                            *tuple(
+                                f"the approval package keeps this risk visible: {risk}"
+                                for risk in key_risks[:2]
+                            ),
+                            *tuple(
+                                f"the approval package keeps this non-goal explicit: {item}"
+                                for item in brief.out_of_scope[:2]
+                            ),
+                            (
+                                "the approval package names the first approved slice "
+                                "and the reason it is enough for now"
+                            ),
+                        )
+                    )
+                ),
+            ),
+        )
         return cls(
             title=brief.goal,
             goal=brief.goal,
             problem_statement=problem_statement,
             target_outcome=target_outcome,
             user_value=user_value,
+            product_narrative=product_narrative,
+            user_stories=user_stories,
             in_scope=brief.in_scope,
             out_of_scope=brief.out_of_scope,
             constraints=brief.constraints,

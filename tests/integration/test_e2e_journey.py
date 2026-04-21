@@ -25,6 +25,72 @@ class _FakeCodexProvider:
         self._responses = [
             json.dumps(
                 {
+                    "summary": "Start from a real decision loop, not a fake fallback.",
+                    "recommendation": "Keep the strategic goal explicit before product slicing.",
+                    "position": "Strategy must constrain the implementation shape.",
+                    "proposal": "Freeze a bounded first slice around the decision loop.",
+                    "implementation_path": ["State the mission intent", "Bound the first slice"],
+                    "critical_analysis": "Skipping strategic framing leaks scope into later gates.",
+                    "convergence_advice": "Approve a narrow strategic intent first.",
+                    "response_markdown": "# Strategic Owner View",
+                    "evidence": ["raw_request"],
+                    "risks": ["scope drift"],
+                }
+            ),
+            json.dumps(
+                {
+                    "summary": "The user value is a trustworthy decision bundle.",
+                    "recommendation": "Keep user-facing artifacts explicit and auditable.",
+                    "position": "Users need a bounded output, not hidden fallback behavior.",
+                    "proposal": "Make the loop produce one reviewable bundle.",
+                    "implementation_path": ["Name the deliverables", "Keep approvals explicit"],
+                    "critical_analysis": "Implicit value claims create review churn.",
+                    "convergence_advice": "Anchor on one user-visible outcome.",
+                    "response_markdown": "# User Value Interpreter View",
+                    "evidence": ["deliverables"],
+                    "risks": ["review ambiguity"],
+                }
+            ),
+            json.dumps(
+                {
+                    "summary": (
+                        "The first slice must stay inside strict JSON and typing "
+                        "boundaries."
+                    ),
+                    "recommendation": "Make constraints explicit before implementation details.",
+                    "position": "Constraint drift is a higher risk than missing optional polish.",
+                    "proposal": "Keep contracts and provider boundaries typed.",
+                    "implementation_path": ["State hard constraints", "Preserve typing"],
+                    "critical_analysis": "Loose constraints will force noisy rework.",
+                    "convergence_advice": "Let constraints narrow the first product slice.",
+                    "response_markdown": "# Constraint Analyst View",
+                    "evidence": ["coding_profile", "revision_comments"],
+                    "risks": ["typing drift"],
+                }
+            ),
+            json.dumps(
+                {
+                    "summary": "Synthesize the strategy into one bounded delivery loop.",
+                    "recommendation": "Approve the smallest strategic intent that still compiles.",
+                    "position": "A narrow strategic loop will survive later architecture review.",
+                    "proposal": "Ship a real LLM-backed decision bundle with strict JSON outputs.",
+                    "implementation_path": ["Freeze strategic intent", "Compile to product bundle"],
+                    "critical_analysis": "Oversized ambition will break the review chain.",
+                    "convergence_advice": "Use one explicit mission intent and one user value.",
+                    "response_markdown": "# Strategy Synthesizer View",
+                    "evidence": ["prior cards"],
+                    "risks": ["overreach"],
+                    "mission_intent": "Turn a raw request into one reviewable LLM decision bundle.",
+                    "target_users": ["repo operator"],
+                    "user_value": "A real decision loop with bounded, reviewable artifacts.",
+                    "success_criteria": ["decision output is structured"],
+                    "risk_budget": ["accept narrow scope"],
+                    "non_goals": ["full execution pipeline"],
+                    "goal": "Implement the LLM decision loop",
+                }
+            ),
+            json.dumps(
+                {
                     "goal": "Implement the LLM decision loop",
                     "constraints": ["tests_required", "json_only"],
                     "deliverables": ["mission brief", "viewpoint cards", "option memo"],
@@ -225,7 +291,7 @@ def test_decision_loop_integration_uses_llm_strategy_and_provider_bundle(
     assert bundle.option_memo.rationale == "It keeps the loop real and bounded."
     assert len(_FakeCodexProvider.instances) == 1
     assert _FakeCodexProvider.instances[0].model == "gpt-test"
-    assert len(_FakeCodexProvider.instances[0].calls) == 6
+    assert len(_FakeCodexProvider.instances[0].calls) == 10
 
 
 def test_start_command_e2e_surfaces_gate_a_prompt_and_review_path(tmp_path: Path) -> None:

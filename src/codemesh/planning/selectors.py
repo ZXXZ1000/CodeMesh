@@ -4,17 +4,50 @@ from codemesh.planning.models import PlanTemplate, PlanTemplateSelection
 
 
 class DeterministicPlanTemplateSelector:
-    _CLI_KEYWORDS = ("cli", "command", "shell", "terminal", "console", "argv")
+    _CLI_KEYWORDS = (
+        "cli",
+        "command line",
+        "command-line",
+        "console",
+        "argv",
+        "subcommand",
+    )
     _BACKEND_KEYWORDS = (
         "crud",
         "create read update delete",
         "rest",
         "endpoint",
         "database",
-        "repository",
         "persistence",
         "orm",
         "backend",
+    )
+    _CONTRACT_LANGUAGE_KEYWORDS = (
+        "semantic",
+        "semantics",
+        "definition",
+        "meaning",
+        "baseline debt",
+        "contract freeze",
+        "freeze contract",
+        "frozen contract",
+        "shared definition",
+        "reviewer rule",
+        "scope drift",
+        "契约",
+        "语义",
+        "定义",
+    )
+    _CONTRACT_STABILITY_KEYWORDS = (
+        "freeze",
+        "boundary",
+        "scope drift",
+        "reviewer rule",
+        "shared definition",
+        "explicit",
+        "frozen",
+        "边界",
+        "冻结",
     )
 
     def select(
@@ -25,29 +58,44 @@ class DeterministicPlanTemplateSelector:
         acceptance_criteria: tuple[str, ...],
     ) -> PlanTemplateSelection:
         goal_text = goal.lower()
-        module_text = " ".join(modules).lower()
         acceptance_text = " ".join(acceptance_criteria).lower()
-        combined = " ".join((goal_text, module_text, acceptance_text))
+        combined = " ".join((goal_text, acceptance_text))
+        backend_hits = sum(1 for keyword in self._BACKEND_KEYWORDS if keyword in combined)
+        has_contract_language = any(
+            keyword in combined for keyword in self._CONTRACT_LANGUAGE_KEYWORDS
+        )
+        has_contract_stability = any(
+            keyword in combined for keyword in self._CONTRACT_STABILITY_KEYWORDS
+        )
         if any(keyword in combined for keyword in self._CLI_KEYWORDS):
             return PlanTemplateSelection(
                 plan_template=PlanTemplate.CLI_TOOL,
                 template_reason=(
-                    "deterministic selector matched CLI-oriented keywords in the "
-                    "requirement or module preference"
+                    "Goal and acceptance criteria point to a command-line workflow, "
+                    "so planning uses the CLI-focused delivery pattern."
                 ),
             )
-        if any(keyword in combined for keyword in self._BACKEND_KEYWORDS):
+        if has_contract_language and has_contract_stability and backend_hits < 2:
+            return PlanTemplateSelection(
+                plan_template=PlanTemplate.CONTRACT_FREEZE,
+                template_reason=(
+                    "Goal and acceptance criteria emphasize one frozen definition, "
+                    "boundary preservation, or reviewer-enforced contract stability, "
+                    "so planning uses the contract-freeze delivery pattern."
+                ),
+            )
+        if backend_hits:
             return PlanTemplateSelection(
                 plan_template=PlanTemplate.BACKEND_CRUD,
                 template_reason=(
-                    "deterministic selector matched backend CRUD keywords in the "
-                    "requirement or module preference"
+                    "Goal and acceptance criteria point to explicit data and API "
+                    "operations, so planning uses the backend CRUD delivery pattern."
                 ),
             )
         return PlanTemplateSelection(
             plan_template=PlanTemplate.LIBRARY_PACKAGE,
             template_reason=(
-                "deterministic selector fell back to the conservative library "
-                "package template"
+                "Goal did not require a CLI or backend CRUD shape, so planning keeps "
+                "the conservative module-package delivery pattern."
             ),
         )

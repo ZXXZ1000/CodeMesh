@@ -1,5 +1,6 @@
 from codemesh.architecture.llm_strategy import LlmArchitectureStrategy
 from codemesh.architecture.models import (
+    ArchitectureApprovalVerdict,
     ArchitectureBundle,
     ArchitecturePromptContract,
     ArchitectureRole,
@@ -15,6 +16,7 @@ from codemesh.architecture.service import (
 __all__ = [
     "ArchitectureBundle",
     "ArchitectureError",
+    "ArchitectureApprovalVerdict",
     "ArchitecturePromptContract",
     "ArchitectureRole",
     "ArchitectureService",

@@ -885,7 +885,11 @@ def test_cli_create_and_gate_preserve_module_override(tmp_path, capsys) -> None:
     assert gate_b_exit_code == 0
     assert created_payload["mission"]["planning_modules"] == ["qa"]
     assert gate_a_payload["mission"]["planning_modules"] == ["qa"]
-    assert [contract["module"] for contract in gate_b_payload["task_contracts"]] == ["qa", "qa"]
+    assert [contract["module"] for contract in gate_b_payload["task_contracts"]] == [
+        "qa",
+        "qa",
+        "qa",
+    ]
     assert len(gate_b_payload["branch_acceptance_reports"]) == 1
 
 
@@ -951,6 +955,8 @@ def test_cli_create_and_gate_preserve_modules_override(tmp_path, capsys) -> None
     assert [contract["module"] for contract in gate_b_payload["task_contracts"]] == [
         "app",
         "app",
+        "app",
+        "api",
         "api",
         "api",
     ]
@@ -1047,6 +1053,51 @@ def test_cli_gate_package_command_reads_unified_review_payload(tmp_path, capsys)
     assert packet_payload["artifact_refs"]["mission_brief_id"].startswith("mission_brief:")
 
 
+def test_cli_gate_package_command_reads_audit_markdown_view(tmp_path, capsys) -> None:
+    state_root = str(tmp_path / "codemesh-state")
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+
+    create_exit_code = main(
+        [
+            "mission",
+            "create",
+            "Build a user service",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    created_payload = json.loads(capsys.readouterr().out)
+    mission_id = created_payload["mission"]["mission_snapshot"]["mission_id"]
+
+    packet_exit_code = main(
+        [
+            "mission",
+            "gate-package",
+            mission_id,
+            "gate_a",
+            "--markdown-view",
+            "audit",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    packet_payload = json.loads(capsys.readouterr().out)
+
+    assert create_exit_code == 0
+    assert packet_exit_code == 0
+    assert packet_payload["gate"] == "gate_a"
+    assert packet_payload["view"] == "audit"
+    assert "## Strategic Owner" in packet_payload["markdown"]
+    assert "```text" in packet_payload["markdown"]
+
+
 def test_cli_inspect_command_reads_named_artifact_payload(tmp_path, capsys) -> None:
     state_root = str(tmp_path / "codemesh-state")
     project_root = tmp_path / "project"
@@ -1086,6 +1137,47 @@ def test_cli_inspect_command_reads_named_artifact_payload(tmp_path, capsys) -> N
     assert inspect_exit_code == 0
     assert inspect_payload["artifact_type"] == "mission_brief"
     assert inspect_payload["goal"] == "Build a user service"
+
+
+def test_cli_inspect_command_reads_gate_markdown_audit(tmp_path, capsys) -> None:
+    state_root = str(tmp_path / "codemesh-state")
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+
+    create_exit_code = main(
+        [
+            "mission",
+            "create",
+            "Build a user service",
+            "--json",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    created_payload = json.loads(capsys.readouterr().out)
+    mission_id = created_payload["mission"]["mission_snapshot"]["mission_id"]
+
+    inspect_exit_code = main(
+        [
+            "mission",
+            "inspect",
+            mission_id,
+            "gate-markdown-audit",
+            "--project-root",
+            str(project_root),
+            "--state-root",
+            state_root,
+        ]
+    )
+    inspect_output = capsys.readouterr().out
+
+    assert create_exit_code == 0
+    assert inspect_exit_code == 0
+    assert inspect_output.startswith("# Gate A Review - ")
+    assert "#### Role System Prompt" in inspect_output
+    assert "You are the Product Strategist." in inspect_output
 
 
 def test_cli_inspect_command_reads_organization_blueprint_payload(tmp_path, capsys) -> None:

@@ -7,6 +7,7 @@ from typing import Literal, Protocol
 from pydantic import Field, field_validator, model_validator
 
 from codemesh.shared import StrictModel
+from codemesh.shared.types import TerminationContract
 
 
 def _normalize_text_items(value: tuple[str, ...]) -> tuple[str, ...]:
@@ -50,6 +51,7 @@ class PlanTemplate(StrEnum):
     BACKEND_CRUD = "backend_crud"
     CLI_TOOL = "cli_tool"
     LIBRARY_PACKAGE = "library_package"
+    CONTRACT_FREEZE = "contract_freeze"
 
 
 class ArchitectureModule(StrictModel):
@@ -59,8 +61,9 @@ class ArchitectureModule(StrictModel):
     inputs: tuple[str, ...] = ()
     outputs: tuple[str, ...] = ()
     depends_on: tuple[str, ...] = ()
+    product_scope_refs: tuple[str, ...] = ()
 
-    @field_validator("owned_paths", "inputs", "outputs", "depends_on")
+    @field_validator("owned_paths", "inputs", "outputs", "depends_on", "product_scope_refs")
     @classmethod
     def normalize_sequences(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         return _normalize_text_items(value)
@@ -94,10 +97,12 @@ class ArchitectureDocument(StrictModel):
     product_document_ref: str | None = None
     approved_product_modules: tuple[str, ...] = ()
     recommended_modules: tuple[str, ...] = ()
+    termination_contract: TerminationContract | None = None
     module_responsibilities: tuple[ArchitectureModule, ...] = Field(min_length=1)
     data_flow: tuple[ArchitectureFlowStep, ...] = Field(min_length=1)
     interface_contracts: tuple[InterfaceContract, ...] = Field(min_length=1)
     boundary_rules: tuple[BoundaryRule, ...] = Field(min_length=1)
+    architecture_invariants: tuple[str, ...] = ()
     task_decomposition_rules: tuple[str, ...] = Field(min_length=1)
     implementation_constraints: tuple[str, ...] = ()
     acceptance_alignment: tuple[str, ...] = ()
@@ -109,6 +114,7 @@ class ArchitectureDocument(StrictModel):
     @field_validator(
         "approved_product_modules",
         "recommended_modules",
+        "architecture_invariants",
         "task_decomposition_rules",
         "implementation_constraints",
         "acceptance_alignment",
@@ -120,11 +126,111 @@ class ArchitectureDocument(StrictModel):
         return _normalize_text_items(value)
 
 
+class ProductExecutionMappingStatus(StrEnum):
+    DIRECT = "direct"
+    EXPLICIT = "explicit"
+    UNMAPPED = "unmapped"
+
+
+class ProductExecutionMappingEntry(StrictModel):
+    execution_module: str
+    product_scope_refs: tuple[str, ...] = ()
+    status: ProductExecutionMappingStatus
+    rationale: str
+
+    @field_validator("product_scope_refs")
+    @classmethod
+    def normalize_scope_refs(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return _normalize_text_items(value)
+
+
+class ProductExecutionMapping(StrictModel):
+    artifact_type: Literal["product_execution_mapping"] = "product_execution_mapping"
+    version: int = 1
+    product_document_ref: str | None = None
+    architecture_document_ref: str | None = None
+    approved_product_modules: tuple[str, ...] = ()
+    execution_modules: tuple[str, ...] = Field(min_length=1)
+    entries: tuple[ProductExecutionMappingEntry, ...] = Field(min_length=1)
+    uncovered_product_modules: tuple[str, ...] = ()
+    summary: str
+
+    @field_validator(
+        "approved_product_modules",
+        "execution_modules",
+        "uncovered_product_modules",
+    )
+    @classmethod
+    def normalize_mapping_sequences(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return _normalize_text_items(value)
+
+    @model_validator(mode="after")
+    def validate_mapping(self) -> ProductExecutionMapping:
+        entry_map: dict[str, ProductExecutionMappingEntry] = {}
+        approved_product_modules = set(self.approved_product_modules)
+        unknown_scope_refs: set[str] = set()
+
+        for entry in self.entries:
+            if entry.execution_module in entry_map:
+                raise ValueError(
+                    "product execution mapping cannot repeat execution modules"
+                )
+            entry_map[entry.execution_module] = entry
+            unknown_scope_refs.update(
+                ref for ref in entry.product_scope_refs if ref not in approved_product_modules
+            )
+
+        if unknown_scope_refs:
+            raise ValueError(
+                "product execution mapping references unknown approved product modules: "
+                + ", ".join(sorted(unknown_scope_refs))
+            )
+
+        declared_execution_modules = tuple(
+            module_name for module_name in self.execution_modules if module_name in entry_map
+        )
+        if declared_execution_modules != self.execution_modules:
+            raise ValueError(
+                "product execution mapping entries must cover every execution module"
+            )
+
+        if len(entry_map) != len(self.execution_modules):
+            extra_modules = sorted(set(entry_map) - set(self.execution_modules))
+            raise ValueError(
+                "product execution mapping contains undeclared execution modules: "
+                + ", ".join(extra_modules)
+            )
+
+        covered_product_modules = {
+            ref
+            for entry in self.entries
+            for ref in entry.product_scope_refs
+        }
+        expected_uncovered = tuple(
+            module_name
+            for module_name in self.approved_product_modules
+            if module_name not in covered_product_modules
+        )
+        if self.uncovered_product_modules != expected_uncovered:
+            raise ValueError(
+                "product execution mapping uncovered_product_modules must match "
+                "the approved modules left without execution coverage"
+            )
+        return self
+
+
 class ModelTier(StrEnum):
     DEFAULT = "default"
     HIGH = "high"
     STANDARD = "standard"
     MINI = "mini"
+
+
+class TaskPhase(StrEnum):
+    CONTRACT = "contract"
+    IMPLEMENT = "implement"
+    VERIFY = "verify"
+    DOCUMENT = "document"
 
 
 class MergeStrategy(StrEnum):
@@ -210,11 +316,14 @@ class Traceability(StrictModel):
     product_document_ref: str | None = None
     goal_brief_ref: str | None = None
     architecture_document_ref: str | None = None
+    termination_contract_ref: str | None = None
+    product_execution_mapping_ref: str | None = None
     architecture_module: str
+    product_scope_refs: tuple[str, ...] = ()
     acceptance_criteria_refs: tuple[str, ...] = ()
     decision_rationale: str
 
-    @field_validator("acceptance_criteria_refs")
+    @field_validator("product_scope_refs", "acceptance_criteria_refs")
     @classmethod
     def normalize_traceability_sequences(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         return _normalize_text_items(value)
@@ -229,6 +338,8 @@ class Traceability(StrictModel):
                     self.product_document_ref,
                     self.goal_brief_ref,
                     self.architecture_document_ref,
+                    self.termination_contract_ref,
+                    self.product_execution_mapping_ref,
                 )
                 if ref
             )
@@ -243,6 +354,18 @@ class TaskContextContract(StrictModel):
     @field_validator("dependency_task_ids", "approved_artifact_refs")
     @classmethod
     def normalize_context_sequences(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return _normalize_text_items(value)
+
+
+class RollbackPlan(StrictModel):
+    trigger: str = "qa_failure_or_send_back"
+    restore_paths: tuple[str, ...] = ()
+    follow_up_task_id: str | None = None
+    notes: tuple[str, ...] = ()
+
+    @field_validator("restore_paths", "notes")
+    @classmethod
+    def normalize_rollback_sequences(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         return _normalize_text_items(value)
 
 
@@ -273,6 +396,7 @@ class TaskContract(StrictModel):
     title: str
     goal: str
     module: str
+    phase: TaskPhase = TaskPhase.IMPLEMENT
     plan_template: PlanTemplate | None = None
     template_reason: str | None = None
     scope_description: str
@@ -288,6 +412,7 @@ class TaskContract(StrictModel):
     traceability: Traceability
     context_contract: TaskContextContract = Field(default_factory=TaskContextContract)
     merge_policy: MergePolicy = Field(default_factory=MergePolicy)
+    rollback_plan: RollbackPlan = Field(default_factory=RollbackPlan)
     execution_protocol: ExecutionProtocol
 
     @model_validator(mode="before")
@@ -370,6 +495,8 @@ class TaskContract(StrictModel):
                     _normalize_optional_text(value.get("product_document_ref")),
                     _normalize_optional_text(value.get("goal_brief_ref")),
                     _normalize_optional_text(value.get("architecture_document_ref")),
+                    _normalize_optional_text(value.get("termination_contract_ref")),
+                    _normalize_optional_text(value.get("product_execution_mapping_ref")),
                 )
                 if ref
             )

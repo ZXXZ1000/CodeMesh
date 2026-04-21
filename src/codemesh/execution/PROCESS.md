@@ -1,5 +1,91 @@
 # PROCESS
 
+## 2026-04-21（StubExecutor 与 branch acceptance / touched-scope QA 对齐）
+
+- 这轮不是放宽 stub，而是让 stub 在隔离测试里至少兑现它自己声称的交付面：
+  - 对 owned test 目录会物化真实 branch-level test evidence 文件
+  - 对显式 owned test 文件会直接创建对应文件
+- `changed_files` 也不再粗暴回报整目录，而是尽量落到具体 Python 文件：
+  - source leaf 指向具体 `__init__.py`
+  - verify leaf 指向具体 test file
+- 这样 repository QA 在 touched-scope 模式下，才能判断“本轮到底动了哪些 Python 文件”，不再把整仓 baseline debt 误算到当前 mission 头上。
+
+## Verification
+
+- `UV_CACHE_DIR=/tmp/uv-cache uv run --project /Users/zhaoxiang/工作/Play/CodeMesh --extra dev python -m pytest -q tests/execution/test_execution_service.py tests/missions/test_mission_workflow.py tests/qa/test_repository_checks.py`
+- `UV_CACHE_DIR=/tmp/uv-cache uv run --project /Users/zhaoxiang/工作/Play/CodeMesh --extra dev ruff check src/codemesh/execution/service.py src/codemesh/missions/workflow.py src/codemesh/qa/repository_checks.py tests/execution/test_execution_service.py tests/missions/test_mission_workflow.py tests/qa/test_repository_checks.py`
+- 结果：通过
+
+## 2026-04-20（workspace visible scope 补齐仓内 Python 依赖闭包）
+
+- 这轮把 B-only 真实执行里的下一个硬阻断钉死了：
+  - `T1` 已经过了
+  - `T2` 不再死在 sandbox 或 scope guard
+  - 但隔离 workspace 只复制 `owned_paths + readable_paths + docs + tests` 时，`qa` 模块内部 import 到 `codemesh.execution.models` 会直接炸
+- 问题不在合同写面，而在读面太窄：
+  - task 明明只写 `src/codemesh/qa/` 和 `tests/qa/`
+  - 但执行与测试需要读取同仓依赖链
+  - 如果工作区看不到这些内部模块，Codex 即使写对代码也会被环境机械打回
+- 这次修的是 `workspace.py` 的 visible-path 构造逻辑，而不是放宽 merge scope：
+  - 先从 `owned_paths + readable_paths + docs + tests` 建初始集合
+  - 再扫描这些 Python 文件的仓内 import
+  - 把解析到的内部模块按模块边界补进 `visible_paths`
+  - 递归直到可见依赖闭包稳定
+- 关键约束没变：
+  - 只扩大读面，不扩大写面
+  - `owned_paths` 仍然是唯一 merge / scope guard 真相源
+  - 目标是修掉“读不到同仓依赖”的机械失败，而不是让原子节点跨模块写代码
+- 这轮还补了一条直指真故障的回归：
+  - 构造最小 `qa -> execution` import 链
+  - `prepare_task_workspace()` 之后直接在隔离工作区里验证 `import codemesh.qa`
+  - 明确锁住 `src/codemesh/execution/` 会被自动补进 `visible_paths`
+
+## Verification
+
+- `uv run pytest -q tests/execution/test_workspace.py`
+- `uv run pytest -q tests/execution/test_execution_service.py tests/missions/test_mission_workflow.py`
+- `uv run ruff check src/codemesh/execution/workspace.py tests/execution/test_workspace.py`
+
+## 2026-04-20（隔离验证测试，真正切到临时快照执行）
+
+- B-only 真实 execution 这轮把新的首阻断点踩实了：
+  - `CODEX_HOME` 隔离修好后，`T1` 已经能真正进入 Codex 执行
+  - 但它随后被 scope guard 拦下，不是因为 qa 代码越界，而是因为工作区里多了 `.codemesh-workspace.json` 和 `src/codemesh/app/*`
+- 这两个噪声来源不一样：
+  - `.codemesh-workspace.json` 是平台元数据，本来就不该计入合同变更
+  - `src/codemesh/app/*` 不是业务越界，而是 `tests/qa` 里 `StubExecutor` 测试在当前 workspace 下运行后生成的副作用文件
+- 这轮把 execution 语义收紧成三条硬规则：
+  - `codex_adapter` prompt 明确禁止 worker 自行执行声明测试，测试只由 CodeMesh 后置验证负责
+  - `_run_declared_tests()` 现在会把当前 task workspace 快照到 `/tmp`，只在快照里运行声明测试；真实 task workspace 不再被测试阶段写入再回滚
+  - 测试子进程会显式绑定 snapshot `src/` 到 `PYTHONPATH`，并把 `UV_PROJECT_ENVIRONMENT=.venv`、`UV_CACHE_DIR=<snapshot>/.uv-cache` 固定在 snapshot 内，避免 `uv` 再串回外层 editable install、父虚拟环境或用户家目录缓存
+- 同时把 subprocess 环境里的 `VIRTUAL_ENV / UV_RUN_RECURSION_DEPTH / UV_PROJECT / UV_PROJECT_ENVIRONMENT / PYTHONPATH` 等上游 Python 现场剥掉，避免 workspace 内的 `uv run` 又串回外层仓库环境。
+- 现在如果 Codex 退出 0，但没有写入任何 `owned_paths` 也没有更新声明 docs，execution 会直接判 `failed + retry`，不再把“零交付证据”误记成 succeeded。
+- 同时把默认测试命令改成 `uv run --project . --extra dev python -m pytest --import-mode=importlib -q`，不再假设执行器当前 Python 环境天然带 `pytest`，也不再允许 pytest 通过旧 editable 路径偷看真实仓库源码
+- 顺手把 workspace 元数据排除出 changed-path 围栏，避免 `.codemesh-workspace.json` 再制造假阳性
+
+## Verification
+
+- `uv run pytest -q tests/execution/test_codex_adapter.py tests/execution/test_codex_runtime.py tests/diagnostics/test_doctor.py`
+- `uv run ruff check src/codemesh/execution/codex_adapter.py src/codemesh/shared/infra/codex_runtime.py tests/execution/test_codex_adapter.py tests/execution/test_codex_runtime.py tests/diagnostics/test_doctor.py`
+
+## 2026-04-20（verify 合同显式切到 VERIFY 模式）
+
+- 这轮不是改 planner，而是把执行语义补回组织设计：
+  - `verify ...` 合同不该再伪装成 `build`
+  - 上层的 verify 叶子任务仍然会调用真实 Codex，但 prompt 必须明确告诉它这是验证，不是二次开发
+- 这次收了两处：
+  - `build_execution_request()` 在未显式指定 mode 时，会按合同标题推断 `build / verify / review`
+  - `codex_adapter.build_codex_prompt()` 对 `VERIFY` 模式追加更窄的约束：实现源码默认只读，优先补测试/文档证据，不得重新打开产品或架构决策
+- 直接效果很明确：
+  - `qa` 的 `T1 implement` 真实短回放成功
+  - 基于 `T1` 成果的 `T2 verify` 直接短回放也成功，且只改 docs，不再重新发明实现
+  - 这说明之前整链拖在 `T2`，不是测试环境又坏了，而是 verify 合同一直被当成 build 发给了原子 executor
+
+## Verification
+
+- `uv run pytest -q tests/execution/test_execution_service.py tests/execution/test_codex_adapter.py tests/missions/test_mission_workflow.py`
+- `uv run ruff check src/codemesh/execution/service.py src/codemesh/execution/__init__.py src/codemesh/execution/codex_adapter.py tests/execution/test_execution_service.py tests/execution/test_codex_adapter.py`
+
 ## 2026-04-19（StubExecutor 停止生成垃圾测试文件）
 
 - 这次修的不是测试表现，而是执行层的错误默认值：

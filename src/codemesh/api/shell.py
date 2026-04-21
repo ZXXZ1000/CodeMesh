@@ -19,6 +19,7 @@ from codemesh.api.services import (
     MissionServiceUnavailableError,
     invoke_brainstorm_markdown,
     invoke_gate_markdown,
+    invoke_gate_markdown_audit,
     invoke_task_intervention,
     invoke_workspace_recovery,
 )
@@ -46,12 +47,14 @@ INSPECT_SELECTORS = (
     "goal-brief",
     "product-document",
     "architecture-document",
+    "product-execution-mapping",
     "memo",
     "option-memo",
     "cards",
     "brainstorm-markdown",
     "gate_packet",
     "gate-markdown",
+    "gate-markdown-audit",
     "task_tree",
     "reports",
     "report <task_id>",
@@ -401,6 +404,12 @@ class InteractiveMissionShell:
             "architecturedocument",
         }:
             payload = self._service.get_architecture_document(self.mission_id)
+        elif selector in {
+            "product-execution-mapping",
+            "product_execution_mapping",
+            "productexecutionmapping",
+        }:
+            payload = self._service.get_product_execution_mapping(self.mission_id)
         elif selector in {"memo", "option-memo", "option_memo"}:
             payload = self._service.get_option_memo(self.mission_id)
         elif selector == "cards":
@@ -442,6 +451,27 @@ class InteractiveMissionShell:
                 )
             self._write_markdown(
                 invoke_gate_markdown(
+                    cast(MissionApiService, self._service),
+                    self.mission_id,
+                    current_gate,
+                )
+            )
+            return
+        elif selector in {
+            "gate-markdown-audit",
+            "gate_markdown_audit",
+            "gate-audit-md",
+            "gate_audit_md",
+        }:
+            record = self._service.get_mission(self.mission_id)
+            current_gate = record.mission_snapshot.current_gate
+            if current_gate is None:
+                raise MissionControlError(
+                    "mission is not waiting on a gate; try 'inspect brainstorm-markdown' "
+                    "or run 'inspect targets' for supported selectors"
+                )
+            self._write_markdown(
+                invoke_gate_markdown_audit(
                     cast(MissionApiService, self._service),
                     self.mission_id,
                     current_gate,
@@ -790,6 +820,7 @@ class InteractiveMissionShell:
     ) -> tuple[str, ...]:
         product_document = review_package.get("product_document")
         architecture_document = review_package.get("architecture_document")
+        product_execution_mapping = review_package.get("product_execution_mapping")
         goal_brief_preview = review_package.get("goal_brief_preview")
         if not isinstance(product_document, dict) or not isinstance(architecture_document, dict):
             return ()
@@ -855,6 +886,22 @@ class InteractiveMissionShell:
             goal = self._clean_text(goal_brief_preview.get("goal"))
             if goal:
                 lines.append(f"  Goal Brief Preview: {goal}")
+        if isinstance(product_execution_mapping, dict):
+            summary = self._clean_text(product_execution_mapping.get("summary"))
+            if summary:
+                lines.append(f"  Product-Execution Traceability: {summary}")
+            uncovered_modules = product_execution_mapping.get("uncovered_product_modules")
+            if isinstance(uncovered_modules, Sequence) and not isinstance(
+                uncovered_modules,
+                str | bytes | bytearray,
+            ):
+                modules = tuple(
+                    self._clean_text(entry)
+                    for entry in uncovered_modules
+                    if self._clean_text(entry)
+                )
+                if modules:
+                    lines.append(f"  Uncovered Product Modules: {', '.join(modules)}")
         return tuple(lines)
 
     def _render_gate_b_batch_progress(self) -> tuple[str, ...]:

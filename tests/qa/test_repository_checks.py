@@ -22,6 +22,26 @@ def test_repository_checks_detect_duplicate_test_basenames(tmp_path: Path) -> No
     assert "duplicate test basenames" in result.detail
 
 
+def test_repository_checks_treat_untouched_duplicate_test_basenames_as_baseline_debt(
+    tmp_path: Path,
+) -> None:
+    service = RepositoryCheckService()
+    left = _write(tmp_path / "tests" / "a" / "test_service.py", "def test_a():\n    assert True\n")
+    right = _write(tmp_path / "tests" / "b" / "test_service.py", "def test_b():\n    assert True\n")
+    touched = _write(
+        tmp_path / "tests" / "c" / "test_unique.py",
+        "def test_c():\n    assert True\n",
+    )
+
+    result = service.check_unique_test_basenames(
+        (left, right, touched),
+        touched_test_files=(touched,),
+    )
+
+    assert result.status == CheckStatus.PASS
+    assert "baseline debt outside touched scope" in result.detail
+
+
 def test_repository_checks_detect_sys_path_usage(tmp_path: Path) -> None:
     service = RepositoryCheckService()
     clean = _write(tmp_path / "src" / "good.py", "VALUE = 1\n")
@@ -71,6 +91,43 @@ def test_repository_checks_detect_python_file_length_limit(tmp_path: Path) -> No
 
     assert result.status == CheckStatus.FAIL
     assert "exceeded 3 lines" in result.detail
+
+
+def test_repository_checks_treat_untouched_line_limit_debt_as_baseline_note(
+    tmp_path: Path,
+) -> None:
+    service = RepositoryCheckService()
+    oversized = _write(
+        tmp_path / "src" / "module.py",
+        "\n".join("VALUE = 1" for _ in range(4)) + "\n",
+    )
+    touched = _write(tmp_path / "src" / "small.py", "VALUE = 1\n")
+
+    result = service.check_python_file_line_limit(
+        (oversized, touched),
+        max_lines=3,
+        touched_python_files=(),
+    )
+
+    assert result.status == CheckStatus.PASS
+    assert "baseline debt outside touched scope" in result.detail
+
+
+def test_repository_checks_fail_when_touched_file_exceeds_line_limit(tmp_path: Path) -> None:
+    service = RepositoryCheckService()
+    oversized = _write(
+        tmp_path / "src" / "module.py",
+        "\n".join("VALUE = 1" for _ in range(4)) + "\n",
+    )
+
+    result = service.check_python_file_line_limit(
+        (oversized,),
+        max_lines=3,
+        touched_python_files=(oversized,),
+    )
+
+    assert result.status == CheckStatus.FAIL
+    assert "module.py" in result.detail
 
 
 def test_repository_checks_detect_domain_purity_violations(tmp_path: Path) -> None:

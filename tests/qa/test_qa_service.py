@@ -408,6 +408,42 @@ def test_qa_service_evaluate_repository_returns_structured_report(tmp_path: Path
     assert report.config.max_python_file_lines == 5
 
 
+def test_qa_service_evaluate_repository_allows_baseline_line_limit_debt_outside_touched_scope(
+    tmp_path: Path,
+) -> None:
+    qa_service = QAService()
+    test_file = tmp_path / "tests" / "test_alpha.py"
+    source_file = tmp_path / "src" / "pkg" / "domain" / "model.py"
+    oversized_file = tmp_path / "src" / "pkg" / "legacy.py"
+    init_file = tmp_path / "src" / "pkg" / "__init__.py"
+    test_file.parent.mkdir(parents=True, exist_ok=True)
+    source_file.parent.mkdir(parents=True, exist_ok=True)
+    oversized_file.parent.mkdir(parents=True, exist_ok=True)
+    init_file.parent.mkdir(parents=True, exist_ok=True)
+    test_file.write_text("def test_alpha():\n    assert True\n", encoding="utf-8")
+    source_file.write_text("VALUE = 1\n", encoding="utf-8")
+    oversized_file.write_text(
+        "\n".join("VALUE = 1" for _ in range(6)) + "\n",
+        encoding="utf-8",
+    )
+    init_file.write_text("__all__ = ['VALUE']\n", encoding="utf-8")
+
+    report = qa_service.evaluate_repository(
+        test_files=(test_file,),
+        python_files=(source_file, oversized_file),
+        init_files=(init_file,),
+        config=RepositoryCheckConfig(max_python_file_lines=5),
+        touched_python_files=(source_file,),
+    )
+
+    line_limit_check = next(
+        check for check in report.checks if check.name == "python_file_line_limit"
+    )
+    assert report.status == QAStatus.PASS
+    assert line_limit_check.status == CheckStatus.PASS
+    assert "baseline debt outside touched scope" in line_limit_check.detail
+
+
 def test_qa_service_evaluate_repository_can_fail_on_domain_purity(tmp_path: Path) -> None:
     qa_service = QAService()
     test_file = tmp_path / "tests" / "test_alpha.py"

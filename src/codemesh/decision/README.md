@@ -10,6 +10,8 @@
 
 输出：
 - `mission_brief`
+- `goal_brief`
+- `product_document`
 - viewpoint cards
 - `option_memo`
 - `decision_bundle`
@@ -17,6 +19,8 @@
 
 公共 API：
 - `MissionBrief`
+- `ProductDocument`
+- `UserStory`
 - `ViewpointCard`
 - `ViewpointRole`
 - `PromptContract`
@@ -36,12 +40,22 @@
 - `mission_brief -> viewpoint_cards`
 - `cards -> option_memo`
 - `build_bundle()` 一键收敛
+- `ProductDocument` 现在不只是 scope 摘要，还会带：
+  - `product_narrative`
+  - `user_stories`
+  让 Gate A 审批对象更像正式产品 brief，而不是 feature checklist
 - 五角色 prompt contract：
   - `product_strategist / jtbd_analyst / ux_flow_designer / business_risk_analyst / product_integrator`
   - 字段固定为 `role / objective / allowed_inputs / forbidden_behaviors / required_output_schema / system_prompt_template / negative_example`
-  - `DecisionService.get_prompt_contracts()` 返回全部 contract
-  - `DecisionService.get_prompt_contract(role)` 返回单角色 contract，支持 enum 或字符串角色名
-  - `DecisionService.get_system_prompt(role)` 直接返回可给模型使用的角色 system prompt
+- `DecisionService.get_prompt_contracts()` 返回全部 contract
+- `DecisionService.get_prompt_contract(role)` 返回单角色 contract，支持 enum 或字符串角色名
+- `DecisionService.get_system_prompt(role)` 直接返回可给模型使用的角色 system prompt
+- `GoalBrief` 现在除了 `goal / in_scope / acceptance_criteria / risk_boundaries` 之外，还会显式携带：
+  - `approved_product_modules`
+  - `execution_modules`
+  - `module_traceability`
+  - `product_execution_mapping_ref`
+  让执行锚点不再只靠自然语言摘要，而是回链到 Gate B 的正式 traceability 工件
 - 旧角色名 `strategist / scout / explorer / critic / decider` 仅作为兼容别名保留，不再是当前主语义
 - `ViewpointCard` 已升级为“完整方案级”输出，不再只有一句摘要：
   - 保留兼容字段：`summary / recommendation / evidence / risks`

@@ -14,6 +14,7 @@ from codemesh.api.services import (
     MissionServiceUnavailableError,
     invoke_brainstorm_markdown,
     invoke_gate_markdown,
+    invoke_gate_markdown_audit,
     invoke_task_intervention,
     invoke_workspace_recovery,
 )
@@ -39,6 +40,7 @@ INSPECT_TARGETS = (
     "goal-brief",
     "product-document",
     "architecture-document",
+    "product-execution-mapping",
     "cards",
     "brainstorm-markdown",
     "option-memo",
@@ -67,6 +69,7 @@ INSPECT_TARGETS = (
     "operations-traces",
     "operation-trace-tree",
     "gate-markdown",
+    "gate-markdown-audit",
     "patch",
 )
 PLAN_TEMPLATE_CHOICES = tuple(template.value for template in PlanTemplate)
@@ -216,6 +219,12 @@ def build_parser() -> argparse.ArgumentParser:
     gate_package_parser.add_argument(
         "gate_name",
         choices=[GateName.GATE_A.value, GateName.GATE_B.value, GateName.GATE_C.value],
+    )
+    gate_package_parser.add_argument(
+        "--markdown-view",
+        choices=("human", "audit"),
+        default=None,
+        help="Return the gate markdown surface instead of the structured gate packet.",
     )
     _add_runtime_root_arguments(gate_package_parser)
     gate_package_parser.add_argument("--json", action="store_true", dest="json_output")
@@ -478,6 +487,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_gate_package(
             args.mission_id,
             gate_name=args.gate_name,
+            markdown_view=args.markdown_view,
             project_root=args.project_root,
             state_root=args.state_root,
             json_output=args.json_output,
@@ -907,6 +917,7 @@ def _run_gate_package(
     mission_id: str,
     *,
     gate_name: str,
+    markdown_view: str | None,
     project_root: str,
     state_root: str | None,
     json_output: bool,
@@ -914,7 +925,35 @@ def _run_gate_package(
 ) -> int:
     active_out = out or sys.stdout
     runtime = _build_runtime(project_root=project_root, state_root=state_root)
-    packet = runtime.mission_control_service.get_gate_packet(mission_id, GateName(gate_name))
+    gate = GateName(gate_name)
+    if markdown_view is not None:
+        markdown = (
+            invoke_gate_markdown_audit(
+                cast(MissionApiService, runtime.mission_control_service),
+                mission_id,
+                gate,
+            )
+            if markdown_view == "audit"
+            else invoke_gate_markdown(
+                cast(MissionApiService, runtime.mission_control_service),
+                mission_id,
+                gate,
+            )
+        )
+        payload = {
+            "gate": gate.value,
+            "view": markdown_view,
+            "markdown": markdown,
+        }
+        if json_output:
+            active_out.write(json.dumps(payload, ensure_ascii=False, indent=2))
+            active_out.write("\n")
+            return 0
+        active_out.write(str(markdown))
+        if not str(markdown).endswith("\n"):
+            active_out.write("\n")
+        return 0
+    packet = runtime.mission_control_service.get_gate_packet(mission_id, gate)
     payload = _to_payload(packet)
     if json_output:
         active_out.write(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -1025,7 +1064,7 @@ def _run_inspect(
         if not str(normalized["content"]).endswith("\n"):
             active_out.write("\n")
         return 0
-    if target in {"brainstorm-markdown", "gate-markdown"}:
+    if target in {"brainstorm-markdown", "gate-markdown", "gate-markdown-audit"}:
         active_out.write(str(normalized))
         if not str(normalized).endswith("\n"):
             active_out.write("\n")
@@ -1182,6 +1221,8 @@ def _resolve_inspect_payload(
         return service.get_product_document(mission_id)
     if target == "architecture-document":
         return service.get_architecture_document(mission_id)
+    if target == "product-execution-mapping":
+        return service.get_product_execution_mapping(mission_id)
     if target == "cards":
         return service.get_cards(mission_id)
     if target == "brainstorm-markdown":
@@ -1246,6 +1287,18 @@ def _resolve_inspect_payload(
                 "inspect target 'gate-markdown' requires mission to be waiting on a gate"
             )
         return invoke_gate_markdown(
+            cast(MissionApiService, service),
+            mission_id,
+            current_gate,
+        )
+    if target == "gate-markdown-audit":
+        record = service.get_mission(mission_id)
+        current_gate = record.mission_snapshot.current_gate
+        if current_gate is None:
+            raise SystemExit(
+                "inspect target 'gate-markdown-audit' requires mission to be waiting on a gate"
+            )
+        return invoke_gate_markdown_audit(
             cast(MissionApiService, service),
             mission_id,
             current_gate,

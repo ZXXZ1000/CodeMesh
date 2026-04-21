@@ -4,12 +4,14 @@ import asyncio
 import json
 import os
 import subprocess
+import sys
 from collections.abc import AsyncIterator
 from json import JSONDecodeError, JSONDecoder
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from codemesh.llm.provider import LlmProviderConfig
+from codemesh.shared.infra import codex_runtime_environment
 
 DEFAULT_CODEX_BIN = "codex"
 ENV_CODEX_BIN = "CODEMESH_CODEX_BIN"
@@ -54,13 +56,20 @@ class CodexProvider:
         command.extend(["--output-last-message", str(response_path), "-"])
 
         try:
-            process = await asyncio.create_subprocess_exec(
-                *command,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd="/tmp",  # Use /tmp to avoid UTF-8 encoding issues with Chinese paths
-            )
+            runtime_context = codex_runtime_environment()
+            runtime = runtime_context.__enter__()
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    *command,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd="/tmp",  # Use /tmp to avoid UTF-8 encoding issues with Chinese paths
+                    env=runtime.env,
+                )
+            except BaseException:
+                runtime_context.__exit__(*sys.exc_info())
+                raise
         except OSError as exc:
             self._cleanup_response_path(response_path)
             raise CodexProviderError(f"failed to start codex exec: {exc}") from exc
@@ -128,6 +137,7 @@ class CodexProvider:
         finally:
             if not stderr_task.done():
                 stderr_task.cancel()
+            runtime_context.__exit__(None, None, None)
             self._cleanup_response_path(response_path)
 
     def _run_codex(self, prompt: str, *, system_prompt: str | None) -> str:
@@ -139,19 +149,21 @@ class CodexProvider:
         original_cwd = Path.cwd()
 
         try:
-            os.chdir("/tmp")
-            try:
-                completed = subprocess.run(
-                    command,
-                    input=composed_prompt,
-                    text=True,
-                    capture_output=True,
-                    cwd="/tmp",
-                    check=False,
-                    timeout=self._config.timeout,
-                )
-            finally:
-                os.chdir(original_cwd)
+            with codex_runtime_environment() as runtime:
+                os.chdir("/tmp")
+                try:
+                    completed = subprocess.run(
+                        command,
+                        input=composed_prompt,
+                        text=True,
+                        capture_output=True,
+                        cwd="/tmp",
+                        env=runtime.env,
+                        check=False,
+                        timeout=self._config.timeout,
+                    )
+                finally:
+                    os.chdir(original_cwd)
         except subprocess.TimeoutExpired as exc:
             raise CodexProviderError(
                 f"codex exec timed out after {self._config.timeout}s"
@@ -190,6 +202,7 @@ class CodexProvider:
             "--skip-git-repo-check",
             "--color",
             "never",
+            "--ephemeral",
         ]
 
     def _compose_prompt(self, prompt: str, *, system_prompt: str | None) -> str:

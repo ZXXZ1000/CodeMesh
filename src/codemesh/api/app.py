@@ -4,22 +4,35 @@ import json
 import subprocess
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from typing import Any, TypeVar, cast
+from typing import Any, Literal, TypeVar, cast
 
-from fastapi import FastAPI, Header, HTTPException, Request, status
+from fastapi import FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 
 from codemesh import __version__
 from codemesh.api.schemas import (
+    ApprovalDetailResponse,
+    ApprovalListResponse,
+    ApprovalStatus,
+    ArtifactDetailResponse,
+    ArtifactDiffResponse,
+    ArtifactExportResponse,
+    ArtifactLibraryResponse,
     ArtifactPayloadResponse,
+    ArtifactVersionsResponse,
     GateDecisionRequest,
     MissionCreateRequest,
+    MissionExecutionSummaryResponse,
+    MissionIntegrityResponse,
     MissionListResponse,
     MissionResponse,
+    MissionReviewsResponse,
+    MissionStagesResponse,
     MissionTimelineResponse,
     ProposalDecisionRequest,
     PublicApiResponse,
+    StrategicValidationResponse,
     TaskInterventionRequest,
     WorkspaceRecoveryRequest,
 )
@@ -43,6 +56,13 @@ from codemesh.missions import MissionNotFoundError as RuntimeMissionNotFoundErro
 from codemesh.observability import OperationStatus
 
 T = TypeVar("T")
+ObservationSurface = Literal[
+    "stages",
+    "artifact-library",
+    "execution",
+    "reviews",
+    "integrity",
+]
 
 
 PUBLIC_API = (
@@ -111,6 +131,152 @@ def create_app(
         service = _get_mission_service(request)
         return _coerce_mission_response(_invoke(lambda: service.get_mission(mission_id)))
 
+    @app.get(
+        "/api/v1/missions/{mission_id}/stages",
+        response_model=MissionStagesResponse,
+    )
+    def get_stage_statuses(
+        mission_id: str,
+        request: Request,
+    ) -> MissionStagesResponse:
+        service = _get_mission_service(request)
+        payload = _coerce_payload(_invoke(lambda: service.get_stage_statuses(mission_id)))
+        return MissionStagesResponse.model_validate(payload)
+
+    @app.get("/api/v1/missions/{mission_id}/stages/stream")
+    async def stream_stage_statuses(
+        mission_id: str,
+        request: Request,
+        once: bool = Query(default=False),
+    ) -> StreamingResponse:
+        service = _get_mission_service(request)
+        return _build_observation_stream_response(
+            service=service,
+            mission_id=mission_id,
+            request=request,
+            surface="stages",
+            once=once,
+        )
+
+    @app.get("/api/v1/approvals", response_model=ApprovalListResponse)
+    def list_approvals(
+        request: Request,
+        status: ApprovalStatus | None = None,
+        mission_id: str | None = None,
+    ) -> ApprovalListResponse:
+        service = _get_mission_service(request)
+        payload = _coerce_payload(
+            _invoke(
+                lambda: service.list_approvals(
+                    status=status.value if status is not None else None,
+                    mission_id=mission_id,
+                )
+            )
+        )
+        return ApprovalListResponse.model_validate(payload)
+
+    @app.get("/api/v1/approvals/{approval_id}", response_model=ApprovalDetailResponse)
+    def get_approval(
+        approval_id: str,
+        request: Request,
+    ) -> ApprovalDetailResponse:
+        service = _get_mission_service(request)
+        payload = _coerce_payload(_invoke(lambda: service.get_approval(approval_id)))
+        return ApprovalDetailResponse.model_validate(payload)
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/artifact-library",
+        response_model=ArtifactLibraryResponse,
+    )
+    def get_artifact_library(
+        mission_id: str,
+        request: Request,
+        artifact_type: str | None = None,
+    ) -> ArtifactLibraryResponse:
+        service = _get_mission_service(request)
+        payload = _coerce_payload(
+            _invoke(
+                lambda: service.list_artifact_library(
+                    mission_id,
+                    artifact_type=artifact_type,
+                )
+            )
+        )
+        return ArtifactLibraryResponse.model_validate(payload)
+
+    @app.get("/api/v1/missions/{mission_id}/artifact-library/stream")
+    async def stream_artifact_library(
+        mission_id: str,
+        request: Request,
+        once: bool = Query(default=False),
+    ) -> StreamingResponse:
+        service = _get_mission_service(request)
+        return _build_observation_stream_response(
+            service=service,
+            mission_id=mission_id,
+            request=request,
+            surface="artifact-library",
+            once=once,
+        )
+
+    @app.get("/api/v1/artifacts/{artifact_id}", response_model=ArtifactDetailResponse)
+    def get_artifact_detail(
+        artifact_id: str,
+        request: Request,
+    ) -> ArtifactDetailResponse:
+        service = _get_mission_service(request)
+        payload = _coerce_payload(_invoke(lambda: service.get_artifact_detail(artifact_id)))
+        return ArtifactDetailResponse.model_validate(payload)
+
+    @app.get(
+        "/api/v1/artifacts/{artifact_id}/versions",
+        response_model=ArtifactVersionsResponse,
+    )
+    def get_artifact_versions(
+        artifact_id: str,
+        request: Request,
+    ) -> ArtifactVersionsResponse:
+        service = _get_mission_service(request)
+        payload = _coerce_payload(_invoke(lambda: service.get_artifact_versions(artifact_id)))
+        return ArtifactVersionsResponse.model_validate(payload)
+
+    @app.get(
+        "/api/v1/artifacts/{artifact_id}/export",
+        response_model=ArtifactExportResponse,
+    )
+    def export_artifact(
+        artifact_id: str,
+        request: Request,
+        format: Literal["json", "markdown"] = Query(default="json"),
+    ) -> ArtifactExportResponse:
+        service = _get_mission_service(request)
+        payload = _coerce_payload(
+            _invoke(lambda: service.export_artifact(artifact_id, format=format))
+        )
+        return ArtifactExportResponse.model_validate(payload)
+
+    @app.get(
+        "/api/v1/artifacts/{artifact_id}/diff",
+        response_model=ArtifactDiffResponse,
+    )
+    def get_artifact_diff(
+        artifact_id: str,
+        request: Request,
+        from_version: int | None = None,
+        to_version: int | None = None,
+    ) -> ArtifactDiffResponse:
+        service = _get_mission_service(request)
+        payload = _coerce_payload(
+            _invoke(
+                lambda: service.get_artifact_diff(
+                    artifact_id,
+                    from_version=from_version,
+                    to_version=to_version,
+                )
+            )
+        )
+        return ArtifactDiffResponse.model_validate(payload)
+
     @app.delete("/api/v1/missions/{mission_id}", response_model=ArtifactPayloadResponse)
     def delete_mission(mission_id: str, request: Request) -> ArtifactPayloadResponse:
         service = _get_mission_service(request)
@@ -132,6 +298,32 @@ def create_app(
             payload=_coerce_payload(
                 _invoke(lambda: service.get_gate_packet(mission_id, gate_name))
             ),
+        )
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/gates/{gate_name}/markdown",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_gate_markdown(
+        mission_id: str,
+        gate_name: GateName,
+        request: Request,
+        view: Literal["human", "audit"] = Query(default="human"),
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        if view == "audit":
+            markdown = _invoke(
+                lambda: service.get_gate_markdown_audit(mission_id, gate_name)
+            )
+        else:
+            markdown = _invoke(lambda: service.get_gate_markdown(mission_id, gate_name))
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload={
+                "gate": gate_name.value,
+                "view": view,
+                "markdown": _coerce_payload(markdown),
+            },
         )
 
     @app.get("/api/v1/missions/{mission_id}/gates", response_model=ArtifactPayloadResponse)
@@ -222,6 +414,22 @@ def create_app(
             mission_id=mission_id,
             payload=_coerce_payload(
                 _invoke(lambda: service.get_architecture_document(mission_id))
+            ),
+        )
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/product-execution-mapping",
+        response_model=ArtifactPayloadResponse,
+    )
+    def get_product_execution_mapping(
+        mission_id: str,
+        request: Request,
+    ) -> ArtifactPayloadResponse:
+        service = _get_mission_service(request)
+        return ArtifactPayloadResponse(
+            mission_id=mission_id,
+            payload=_coerce_payload(
+                _invoke(lambda: service.get_product_execution_mapping(mission_id))
             ),
         )
 
@@ -514,6 +722,101 @@ def create_app(
                 _invoke(lambda: service.get_runtime_health(mission_id))
             ),
         )
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/execution",
+        response_model=MissionExecutionSummaryResponse,
+    )
+    def get_execution_summary(
+        mission_id: str,
+        request: Request,
+    ) -> MissionExecutionSummaryResponse:
+        service = _get_mission_service(request)
+        payload = _coerce_payload(_invoke(lambda: service.get_execution_summary(mission_id)))
+        return MissionExecutionSummaryResponse.model_validate(payload)
+
+    @app.get("/api/v1/missions/{mission_id}/execution/stream")
+    async def stream_execution_summary(
+        mission_id: str,
+        request: Request,
+        once: bool = Query(default=False),
+    ) -> StreamingResponse:
+        service = _get_mission_service(request)
+        return _build_observation_stream_response(
+            service=service,
+            mission_id=mission_id,
+            request=request,
+            surface="execution",
+            once=once,
+        )
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/integrity",
+        response_model=MissionIntegrityResponse,
+    )
+    def get_integrity_summary(
+        mission_id: str,
+        request: Request,
+    ) -> MissionIntegrityResponse:
+        service = _get_mission_service(request)
+        payload = _coerce_payload(_invoke(lambda: service.get_integrity_summary(mission_id)))
+        return MissionIntegrityResponse.model_validate(payload)
+
+    @app.get("/api/v1/missions/{mission_id}/integrity/stream")
+    async def stream_integrity_summary(
+        mission_id: str,
+        request: Request,
+        once: bool = Query(default=False),
+    ) -> StreamingResponse:
+        service = _get_mission_service(request)
+        return _build_observation_stream_response(
+            service=service,
+            mission_id=mission_id,
+            request=request,
+            surface="integrity",
+            once=once,
+        )
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/reviews",
+        response_model=MissionReviewsResponse,
+    )
+    def get_reviews_summary(
+        mission_id: str,
+        request: Request,
+    ) -> MissionReviewsResponse:
+        service = _get_mission_service(request)
+        payload = _coerce_payload(_invoke(lambda: service.get_reviews_summary(mission_id)))
+        return MissionReviewsResponse.model_validate(payload)
+
+    @app.get("/api/v1/missions/{mission_id}/reviews/stream")
+    async def stream_reviews_summary(
+        mission_id: str,
+        request: Request,
+        once: bool = Query(default=False),
+    ) -> StreamingResponse:
+        service = _get_mission_service(request)
+        return _build_observation_stream_response(
+            service=service,
+            mission_id=mission_id,
+            request=request,
+            surface="reviews",
+            once=once,
+        )
+
+    @app.get(
+        "/api/v1/missions/{mission_id}/strategic-validation",
+        response_model=StrategicValidationResponse,
+    )
+    def get_strategic_validation(
+        mission_id: str,
+        request: Request,
+    ) -> StrategicValidationResponse:
+        service = _get_mission_service(request)
+        payload = _coerce_payload(
+            _invoke(lambda: service.get_strategic_validation(mission_id))
+        )
+        return StrategicValidationResponse.model_validate(payload)
 
     @app.get(
         "/api/v1/missions/{mission_id}/runtime-layout",
@@ -847,6 +1150,7 @@ def create_app(
         mission_id: str,
         request: Request,
         last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+        once: bool = Query(default=False),
     ) -> StreamingResponse:
         service = _get_mission_service(request)
         return StreamingResponse(
@@ -855,6 +1159,7 @@ def create_app(
                 mission_id=mission_id,
                 request=request,
                 last_event_id=last_event_id,
+                once=once,
             ),
             media_type="text/event-stream",
             headers={
@@ -1123,6 +1428,47 @@ def _build_sse_messages(
     return messages
 
 
+def _build_observation_stream_response(
+    *,
+    service: MissionApiService,
+    mission_id: str,
+    request: Request,
+    surface: ObservationSurface,
+    once: bool,
+) -> StreamingResponse:
+    return StreamingResponse(
+        _stream_observation_messages(
+            service=service,
+            mission_id=mission_id,
+            request=request,
+            surface=surface,
+            once=once,
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+def _read_observation_snapshot(
+    *,
+    service: MissionApiService,
+    mission_id: str,
+    surface: ObservationSurface,
+) -> Any:
+    if surface == "stages":
+        return _coerce_payload(_invoke(lambda: service.get_stage_statuses(mission_id)))
+    if surface == "artifact-library":
+        return _coerce_payload(_invoke(lambda: service.list_artifact_library(mission_id)))
+    if surface == "execution":
+        return _coerce_payload(_invoke(lambda: service.get_execution_summary(mission_id)))
+    if surface == "reviews":
+        return _coerce_payload(_invoke(lambda: service.get_reviews_summary(mission_id)))
+    return _coerce_payload(_invoke(lambda: service.get_integrity_summary(mission_id)))
+
+
 def _resolve_sse_replay(
     *,
     service: MissionApiService,
@@ -1156,25 +1502,82 @@ def _resolve_sse_replay(
     )
 
 
+async def _stream_observation_messages(
+    *,
+    service: MissionApiService,
+    mission_id: str,
+    request: Request,
+    surface: ObservationSurface,
+    once: bool = False,
+) -> AsyncIterator[str]:
+    timeline = _invoke(lambda: service.get_timeline(mission_id))
+    latest_event_id = int(getattr(timeline[-1], "event_id", 0)) if timeline else 0
+    yield _encode_sse_frame(
+        event_id=latest_event_id,
+        event_type=f"observation:{surface}",
+        payload={
+            "surface": surface,
+            "source_event_id": latest_event_id,
+            "snapshot": _read_observation_snapshot(
+                service=service,
+                mission_id=mission_id,
+                surface=surface,
+            ),
+        },
+    )
+    if once:
+        return
+
+    subscription = _invoke(lambda: service.subscribe_events(mission_id))
+    try:
+        while True:
+            if await request.is_disconnected():
+                break
+            try:
+                event = await subscription.receive(timeout=0.25)
+            except TimeoutError:
+                continue
+            source_event_id = int(getattr(event, "event_id", 0))
+            yield _encode_sse_frame(
+                event_id=source_event_id,
+                event_type=f"observation:{surface}",
+                payload={
+                    "surface": surface,
+                    "source_event_id": source_event_id,
+                    "source_event_type": getattr(event, "event_type", "unknown"),
+                    "snapshot": _read_observation_snapshot(
+                        service=service,
+                        mission_id=mission_id,
+                        surface=surface,
+                    ),
+                },
+            )
+    finally:
+        subscription.close()
+
+
 async def _stream_sse_messages(
     *,
     service: MissionApiService,
     mission_id: str,
     request: Request,
     last_event_id: str | None,
+    once: bool = False,
 ) -> AsyncIterator[str]:
+    timeline = _invoke(lambda: service.get_timeline(mission_id))
+    replay_messages, last_seen_event_id = _resolve_sse_replay(
+        service=service,
+        mission_id=mission_id,
+        timeline=timeline,
+        last_event_id=last_event_id,
+    )
+    for message in replay_messages:
+        yield message
+    if once:
+        return
+
     subscription = _invoke(lambda: service.subscribe_events(mission_id))
     try:
-        timeline = _invoke(lambda: service.get_timeline(mission_id))
-        replay_messages, last_seen_event_id = _resolve_sse_replay(
-            service=service,
-            mission_id=mission_id,
-            timeline=timeline,
-            last_event_id=last_event_id,
-        )
-        for message in replay_messages:
-            yield message
-
         while True:
             if await request.is_disconnected():
                 break
