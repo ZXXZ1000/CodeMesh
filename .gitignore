@@ -5,3 +5,9 @@ __pycache__/
 .venv/
 *.pyc
 *.egg-info/
+
+# CodeMesh generated state & output
+.codemesh/
+.codemesh_demo/
+codemesh_output/
+demo_target/
